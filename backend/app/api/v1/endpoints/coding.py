@@ -5059,7 +5059,8 @@ async def coding_ai_interview_chat(
     async def call(extra: str = "") -> tuple[str, str, list[str]]:
         convo = [dict(m) for m in messages]
         convo[-1]["content"] += _state(extra)
-        response = await _coding_generate(messages=convo, system_prompt=INTERVIEW_CHAT_SYSTEM_PROMPT, temperature=0.4, max_tokens=900)
+        interview_system = INTERVIEW_CHAT_SYSTEM_PROMPT + (vibe_platform_contract.PLANNING if vibe_platform_contract.MARKER in idea else "")
+        response = await _coding_generate(messages=convo, system_prompt=interview_system, temperature=0.4, max_tokens=900)
         await _record_coding_cost(
             db, provider=response.provider, model=response.model,
             prompt_tokens=response.prompt_tokens, completion_tokens=response.completion_tokens,
@@ -5129,6 +5130,12 @@ async def _run_spec(db: AsyncSession, actor: StudentOrTeacher, body: dict) -> di
     if transcript_lines:
         content += "\n\nINTERVISTA:\n" + "\n".join(transcript_lines)
     spec_md, milestones, degraded = "", [], False
+    spec_system = SPEC_ARCHITECT_SYSTEM_PROMPT
+    if vibe_platform_contract.MARKER in idea:
+        spec_system += vibe_platform_contract.PLANNING + (
+            "Nella specifica: «Ruoli e permessi» = docente (Admin.tsx) e studenti (App.tsx); «Pagine / schermate» divise in "
+            "App studenti e Pannello docente (schermate, non rotte); «Modello dati» = raccolte platform.json con mode e campi; "
+            "la milestone 1 è uno scheletro funzionante delle due app con raccolte vuote, MAI dati di esempio.\n")
     try:
         architect, _ = await _vibe_team(db, actor.is_student)
         # Streamed with hidden thinking OFF: the spec is a rewrite of known input, and a reasoning model used to sit
@@ -5139,7 +5146,7 @@ async def _run_spec(db: AsyncSession, actor: StudentOrTeacher, body: dict) -> di
             async for chunk in llm_service.generate_stream(
                 provider=architect[0], model=architect[1], allow_web_search=False, thinking=False,
                 messages=[{"role": "user", "content": content}],
-                system_prompt=SPEC_ARCHITECT_SYSTEM_PROMPT, temperature=0.3, max_tokens=16000,
+                system_prompt=spec_system, temperature=0.3, max_tokens=16000,
             ):
                 parts.append(chunk)
 

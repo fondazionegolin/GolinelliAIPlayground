@@ -27,6 +27,7 @@ import {
   Loader2,
   Maximize2,
   MessageSquare,
+  LayoutDashboard,
   MonitorPlay,
   Palette,
   Paperclip,
@@ -410,6 +411,8 @@ export default function StudentCodingLabModule({ sessionId, sharedProject, isTea
   const [visualReview, setVisualReview] = useState<{ status: 'reviewing' | 'done' | 'error'; score?: number | null; summary?: string; issues?: { severity: string; area: string; problem: string; fix: string }[]; error?: string } | null>(null)
   const [publication, setPublication] = useState<{ url: string } | null>(null)
   const [platformSessions, setPlatformSessions] = useState<ShareTarget[] | null>(null)
+  // Published managed platform of the open project: shows the «Gestisci» back-end button in the toolbar.
+  const [platformPublished, setPlatformPublished] = useState(false)
   // Camera/microphone state reported by the running app: the real browser prompt appears next to the
   // address bar, far from the preview, so the page explains it (and how to undo a refusal).
   const [mediaStatus, setMediaStatus] = useState<{ kind: string; state: string; error: string } | null>(null)
@@ -1820,6 +1823,7 @@ export default function StudentCodingLabModule({ sessionId, sharedProject, isTea
         response = await vibePlatformApi.publish(selectedProjectId, sessionId)
       }
       setPlatformSessions(null)
+      setPlatformPublished(true)
       setPublication({ url: `${window.location.origin}${response.data.url_path}` })
     } catch (cause) {
       setError(platformError(cause, tl('Pubblicazione non riuscita.')))
@@ -1827,6 +1831,18 @@ export default function StudentCodingLabModule({ sessionId, sharedProject, isTea
       setPublishing(false)
     }
   }
+
+  const isPlatformProject = files.some((file) => file.path === 'platform.json')
+  const canManagePlatform = Boolean(isTeacher && selectedProject && (selectedProject.is_owned_by_current_user || selectedProject.my_role === 'collaborator'))
+  useEffect(() => {
+    setPlatformPublished(false)
+    if (!selectedProjectId || !isPlatformProject || !canManagePlatform) return
+    let alive = true
+    vibePlatformApi.forProject(selectedProjectId)
+      .then((response) => { if (alive) setPlatformPublished(Boolean(response.data)) })
+      .catch(() => undefined)
+    return () => { alive = false }
+  }, [selectedProjectId, isPlatformProject, canManagePlatform])
 
   const handleManagedPlatform = async (publish: boolean) => {
     if (!selectedProjectId) return
@@ -2889,23 +2905,23 @@ export default function StudentCodingLabModule({ sessionId, sharedProject, isTea
                   )}
                 </>
               )}
-              <div className={`inline-flex shrink-0 rounded-[var(--selection-radius)] border p-1 ${activeWorkbench === 'code' ? 'border-white/10 bg-white/5' : 'border-slate-200 bg-slate-100'}`}>
-                <CodingToolbarIconButton
-                  icon={<FileCode2 className="h-4 w-4" />}
-                  label={tl("Codice")}
-                  active={activeWorkbench === 'code'}
-                  onClick={() => setActiveWorkbench('code')}
-                  dark={activeWorkbench === 'code'}
-                />
-                <CodingToolbarIconButton
-                  icon={<Eye className="h-4 w-4" />}
-                  label={tl("Anteprima")}
-                  active={activeWorkbench === 'preview'}
-                  onClick={() => setActiveWorkbench('preview')}
-                  dark={activeWorkbench === 'code'}
-                />
-              </div>
               <div className="ml-auto flex min-w-0 items-center gap-2">
+                <div className={`inline-flex shrink-0 rounded-[var(--selection-radius)] border p-1 ${activeWorkbench === 'code' ? 'border-white/10 bg-white/5' : 'border-slate-200 bg-slate-100'}`}>
+                  <CodingToolbarIconButton
+                    icon={<FileCode2 className="h-4 w-4" />}
+                    label={tl("Codice")}
+                    active={activeWorkbench === 'code'}
+                    onClick={() => setActiveWorkbench('code')}
+                    dark={activeWorkbench === 'code'}
+                  />
+                  <CodingToolbarIconButton
+                    icon={<Eye className="h-4 w-4" />}
+                    label={tl("Anteprima")}
+                    active={activeWorkbench === 'preview'}
+                    onClick={() => setActiveWorkbench('preview')}
+                    dark={activeWorkbench === 'code'}
+                  />
+                </div>
               {activeWorkbench === 'code' && selectedProjectId && (
                 <div className="text-[11px] font-semibold text-slate-400">
                   {draftSaving
@@ -2989,6 +3005,20 @@ export default function StudentCodingLabModule({ sessionId, sharedProject, isTea
                     title={tl("Pagina intera")}
                   />
                 </div>
+              )}
+              {platformPublished && (
+                <Button
+                  tone="accent"
+                  surface="solid"
+                  size="sm"
+                  className="shrink-0 gap-1.5"
+                  disabled={publishing}
+                  onClick={() => void handleManagedPlatform(false)}
+                  title={tl("Pannello docente della piattaforma: contenuti, studenti e progressi")}
+                >
+                  <LayoutDashboard className="h-4 w-4" />
+                  {tl("Gestisci")}
+                </Button>
               )}
               {selectedProject && (
                 <div className="flex shrink-0 items-center gap-1.5">
