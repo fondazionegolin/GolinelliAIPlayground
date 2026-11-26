@@ -1802,7 +1802,7 @@ export const teacherbotsApi = {
     api.get(`/teacherbots/${teacherbotId}/conversations/${conversationId}/messages`),
 
   // Share links (public link + access code + expiry)
-  createShareLink: (teacherbotId: string, data: { expires_at: string; label?: string; access_code?: string }) =>
+  createShareLink: (teacherbotId: string, data: { expires_at?: string; label?: string; access_code?: string }) =>
     api.post(`/teacherbots/${teacherbotId}/share-links`, data),
   listShareLinks: (teacherbotId: string) =>
     api.get(`/teacherbots/${teacherbotId}/share-links`),

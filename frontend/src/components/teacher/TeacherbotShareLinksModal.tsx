@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import QRCode from 'qrcode'
 import { createPortal } from 'react-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
@@ -22,6 +23,7 @@ interface ShareLink {
   expires_at: string
   is_active: boolean
   created_at: string
+  session_id?: string | null
 }
 
 interface ShareConversation {
@@ -43,13 +45,6 @@ function generateAccessCode(length = 6): string {
   let code = ''
   for (let i = 0; i < length; i++) code += CODE_CHARS[Math.floor(Math.random() * CODE_CHARS.length)]
   return code
-}
-
-function defaultExpiryLocal(): string {
-  const d = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000) // +7 days
-  d.setSeconds(0, 0)
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`
 }
 
 function isExpired(link: ShareLink): boolean {
@@ -88,7 +83,7 @@ export default function TeacherbotShareLinksModal({ teacherbotId, teacherbotName
   const queryClient = useQueryClient()
   const [view, setView] = useState<View>('list')
   const [label, setLabel] = useState('')
-  const [expiresAt, setExpiresAt] = useState(defaultExpiryLocal())
+  const navigate = useNavigate()
   const [accessCode, setAccessCode] = useState(() => generateAccessCode())
   const [selectedLink, setSelectedLink] = useState<ShareLink | null>(null)
   const [selectedConversation, setSelectedConversation] = useState<ShareConversation | null>(null)
@@ -114,7 +109,6 @@ export default function TeacherbotShareLinksModal({ teacherbotId, teacherbotName
 
   const createMutation = useMutation({
     mutationFn: () => teacherbotsApi.createShareLink(teacherbotId, {
-      expires_at: new Date(expiresAt).toISOString(),
       label: label.trim() || undefined,
       access_code: accessCode.trim() || undefined,
     }),
@@ -123,7 +117,6 @@ export default function TeacherbotShareLinksModal({ teacherbotId, teacherbotName
       toast({ title: tl("Link creato") })
       setLabel('')
       setAccessCode(generateAccessCode())
-      setExpiresAt(defaultExpiryLocal())
       // Land on the QR straight away: that's what gets projected or printed.
       setQrLink(res.data as ShareLink)
       setView('qr')
@@ -187,7 +180,7 @@ export default function TeacherbotShareLinksModal({ teacherbotId, teacherbotName
           {view === 'list' && (
             <>
               <p className="text-sm text-slate-600 mb-4">
-                {tl("Chi apre il link deve inserire il codice di accesso. Il link smette di funzionare dopo la scadenza.")}
+                {tl("Chi apre il link deve inserire il codice di accesso. Il link vale 7 giorni e smette di funzionare dopo la scadenza.")}
               </p>
               {linksQuery.isLoading ? (
                 <div className="flex items-center justify-center py-8"><Loader2 className="h-6 w-6 animate-spin text-slate-400" /></div>
@@ -221,6 +214,14 @@ export default function TeacherbotShareLinksModal({ teacherbotId, teacherbotName
                               className="text-xs flex items-center gap-1 font-semibold text-slate-800 hover:text-black"
                             >
                               <QrCode className="h-3 w-3" /> QR code
+                            </button>
+                          )}
+                          {link.session_id && (
+                            <button
+                              onClick={() => { onClose(); navigate(`/teacher/sessions/${link.session_id}`) }}
+                              className="text-xs flex items-center gap-1 font-semibold text-slate-800 hover:text-black"
+                            >
+                              <User className="h-3 w-3" /> {tl("Controllo sessione")}
                             </button>
                           )}
                           <button
@@ -274,15 +275,7 @@ export default function TeacherbotShareLinksModal({ teacherbotId, teacherbotName
                   className="w-full px-3 py-2 border border-slate-200 rounded-xl text-sm focus:ring-2 focus:ring-[#181b1e] focus:border-transparent"
                 />
               </div>
-              <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1">{tl("Scadenza")}</label>
-                <input
-                  type="datetime-local"
-                  value={expiresAt}
-                  onChange={(e) => setExpiresAt(e.target.value)}
-                  className="w-full px-3 py-2 border border-slate-200 rounded-xl text-sm focus:ring-2 focus:ring-[#181b1e] focus:border-transparent"
-                />
-              </div>
+              <p className="rounded-xl bg-slate-50 p-3 text-xs text-slate-600">{tl("Il link resta valido 7 giorni, poi smette di funzionare. Puoi revocarlo in qualsiasi momento. Tutte le conversazioni degli ospiti le trovi nel controllo sessione.")}</p>
               <div>
                 <label className="block text-sm font-medium text-slate-700 mb-1">{tl("Codice di accesso")}</label>
                 <div className="flex gap-2">
@@ -303,7 +296,7 @@ export default function TeacherbotShareLinksModal({ teacherbotId, teacherbotName
                 <Button variant="ghost" onClick={() => setView('list')}>{tl("Annulla")}</Button>
                 <Button
                   onClick={() => createMutation.mutate()}
-                  disabled={!expiresAt || !accessCode.trim() || createMutation.isPending}
+                  disabled={!accessCode.trim() || createMutation.isPending}
                   tone="accent"
                   surface="solid"
                 >

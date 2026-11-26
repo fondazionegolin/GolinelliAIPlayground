@@ -882,6 +882,66 @@ async def check_model_source(data_url: str, on_usage: Callable[[LLMResponse, str
     return reply.model_dump()
 
 
+ISOLATE_PROMPT = ("Isola il soggetto principale di questa immagine per ricavarne un modello 3D. Rimuovi completamente lo sfondo e ogni altro elemento "
+                  "(testo, ombre proiettate, oggetti vicini, mani) lasciando uno sfondo bianco puro (#FFFFFF), perfettamente uniforme e senza ombre. Non cambiare forma, proporzioni, colori e dettagli del "
+                  "soggetto; non aggiungere nulla. Soggetto intero, centrato, con un piccolo margine, illuminazione neutra e uniforme.")
+
+
+async def isolate_subject(data_url: str) -> str:
+    """The picture with its background removed: an image-edit model repaints it on flat white, then the white connected to the
+    border becomes transparent. PNG as base64 without a data-URI prefix."""
+    import base64
+    import io
+
+    from PIL import Image
+
+    from app.services.llm_service import llm_service
+    from app.services.model_roles import openai_image_model
+
+    client = llm_service.openai_client
+    if client is None:
+        raise ValueError("La pulizia dell'immagine non è configurata")
+    clean = await asyncio.to_thread(_normalize, data_url)
+    raw = base64.b64decode(clean.split(",", 1)[1])
+
+    def _png(data: bytes) -> bytes:
+        with Image.open(io.BytesIO(data)) as im:
+            im = im.convert("RGBA")
+            im.thumbnail((1536, 1536))
+            out = io.BytesIO()
+            im.save(out, format="PNG")
+            return out.getvalue()
+
+    source = await asyncio.to_thread(_png, raw)
+    response = await client.images.edit(model=openai_image_model(), image=("source.png", source, "image/png"), prompt=ISOLATE_PROMPT,
+                                        n=1, size="auto", quality="medium")
+    b64 = response.data[0].b64_json
+    if not b64:
+        raise RuntimeError("Il modello non ha restituito l'immagine pulita")
+
+    def _cut(data: bytes) -> str:
+        from PIL import ImageDraw
+
+        with Image.open(io.BytesIO(data)) as im:
+            rgb = im.convert("RGB")
+            w, h = rgb.size
+            key = (255, 0, 255)
+            for point in ((0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1), (w // 2, 0), (w // 2, h - 1), (0, h // 2), (w - 1, h // 2)):
+                if sum(rgb.getpixel(point)) > 700:  # only seeds that are (nearly) white
+                    ImageDraw.floodfill(rgb, point, key, thresh=40)
+            rgba = rgb.convert("RGBA")
+            px = rgba.load()
+            for y in range(h):
+                for x in range(w):
+                    if px[x, y][:3] == key:
+                        px[x, y] = (255, 255, 255, 0)
+            out = io.BytesIO()
+            rgba.save(out, format="PNG")
+            return base64.b64encode(out.getvalue()).decode("ascii")
+
+    return await asyncio.to_thread(_cut, base64.b64decode(b64))
+
+
 def _normalize(data_url: str) -> str:
     from app.services.visual_comprehension import normalize_image
 

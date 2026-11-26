@@ -527,7 +527,8 @@ async def list_classes(
         .where(Class.teacher_id == teacher.id)
         .order_by(Class.created_at.desc())
     )
-    owned_query = owned_query.where(Class.is_system.is_(False))
+    # public teacherbot links host their guests in a system class: shown, so the teacher can follow every interaction
+    owned_query = owned_query.where(or_(Class.is_system.is_(False), Class.name.startswith("Link pubblico · ")))
     if not include_archived:
         owned_query = owned_query.where(Class.archived_at.is_(None))
     result = await db.execute(owned_query)

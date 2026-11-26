@@ -28,6 +28,7 @@ from app.services.llm_service import llm_service
 from app.services.credit_service import credit_service
 from app.services.chatbot_profiles import get_profile
 from app.services.education_level import get_school_grade_instruction
+from app.services.bot_prompt import bot_temperature, finalize_bot_prompt
 from app.services.ui_language import apply_output_language_instruction, resolve_ui_language
 from app.services.environmental_impact import enrich_usage_with_environmental_impact
 from app.realtime.gateway import sio
@@ -379,7 +380,7 @@ async def send_room_message(
             raise HTTPException(status_code=404, detail="Assistente non trovato")
         base_prompt = bot.system_prompt
         provider, model = bot.llm_provider, bot.llm_model
-        temperature = bot.temperature
+        temperature = bot_temperature(bot.temperature)
     else:
         profile = get_profile(room.profile_key) or {}
         base_prompt = profile.get("system_prompt", "")
@@ -397,9 +398,12 @@ async def send_room_message(
         "Ogni messaggio degli studenti è preceduto dal nome di chi parla tra parentesi quadre. "
         "Rispondi al gruppo in modo chiaro e, quando utile, rivolgiti a uno studente specifico per nome."
     )
-    system_prompt = apply_output_language_instruction(
-        f"{base_prompt}{grade_instruction}{collab_note}", _ui_language(http_request)
-    )
+    if room.kind == "teacherbot":
+        system_prompt = finalize_bot_prompt(f"{base_prompt}{grade_instruction}{collab_note}", _ui_language(http_request) or "it")
+    else:
+        system_prompt = apply_output_language_instruction(
+            f"{base_prompt}{grade_instruction}{collab_note}", _ui_language(http_request)
+        )
 
     # History: skip peer-only side messages so the bot only sees what's addressed to it.
     history_result = await db.execute(

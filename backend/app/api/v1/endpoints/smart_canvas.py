@@ -501,6 +501,30 @@ async def model_check(canvas_id: uuid.UUID, body: ModelCheckBody, actor: Actor, 
         raise HTTPException(status_code=502, detail="Non sono riuscito a valutare l'immagine, riprova.")
 
 
+@router.post("/{canvas_id}/model-prepare")
+async def model_prepare(canvas_id: uuid.UUID, body: ModelCheckBody, actor: Actor, db: Db):
+    """Clean the source picture for image-to-3D: an image-edit model isolates the subject (transparent background)."""
+    await load(db, canvas_id, actor)
+    if not settings.OPENAI_API_KEY:
+        raise HTTPException(status_code=503, detail="La pulizia dell'immagine non è configurata")
+    scope = credit_scope(actor)
+    from app.services.model_roles import openai_image_model
+    model = openai_image_model()
+    cost = credit_service.calculate_cost_for_model("openai", model, 0, 0, image_count=1)
+    if not await credit_service.check_availability(db, tenant_id(actor), estimated_cost=cost, **scope):
+        raise HTTPException(status_code=402, detail="Crediti AI esauriti.")
+    try:
+        async with asyncio.timeout(150):
+            image = await ai.isolate_subject(body.image)
+    except Exception as exc:
+        logger.exception("Smart canvas model-prepare failed")
+        raise HTTPException(status_code=504 if isinstance(exc, TimeoutError) else 502, detail="Non sono riuscito a pulire l'immagine, riprova.") from exc
+    async with AsyncSessionLocal() as db2:
+        await safe_track_usage(db2, tenant_id(actor), "openai", model, cost,
+                               {"type": "smart_canvas", "stage": "model_isolate", "image_count": 1}, **scope)
+    return {"image": image, "mime": "image/png"}
+
+
 MESHY_ASSET_HOSTS = {"assets.meshy.ai", "cdn.meshy.ai"}
 MAX_MODEL_BYTES = 60 * 1024 * 1024
 

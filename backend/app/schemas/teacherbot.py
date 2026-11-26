@@ -347,7 +347,7 @@ class StudentTeacherbotResponse(BaseModel):
 # ==================== Share Link Schemas ====================
 
 class ShareLinkCreate(BaseModel):
-    expires_at: datetime
+    expires_at: Optional[datetime] = None  # default and maximum: 7 days from now
     label: Optional[str] = Field(None, max_length=120)
     access_code: Optional[str] = Field(None, min_length=4, max_length=12)
 
@@ -362,6 +362,7 @@ class ShareLinkResponse(BaseModel):
     is_active: bool
     created_at: datetime
     revoked_at: Optional[datetime] = None
+    session_id: Optional[UUID] = None  # hidden session hosting the guests: opens in the teacher's session control
 
     class Config:
         from_attributes = True

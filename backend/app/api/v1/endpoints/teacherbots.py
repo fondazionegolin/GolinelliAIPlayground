@@ -57,6 +57,7 @@ from app.core.config import settings
 from app.services.chat_attachments import route_image_intent, save_image_thumbnail, save_document_thumbnail, message_with_attachment_context
 from app.services.web_search_service import augment_chat_messages_with_urls
 from app.services.ui_language import apply_output_language_instruction, resolve_ui_language
+from app.services.bot_prompt import bot_temperature, finalize_bot_prompt
 from app.services.teacherbot_escape_room import answers_match, generate_plan, judge_semantic_answer, public_state
 from app.api.v1.endpoints.stt import transcribe_with_whisper
 from app.models.rag import RAGDocument
@@ -660,8 +661,7 @@ async def test_teacherbot(
     system_prompt = request.system_prompt if request.system_prompt is not None else bot.system_prompt
     if kb_context:
         system_prompt = f"{system_prompt}\n\n{kb_context}"
-    system_prompt = apply_output_language_instruction(system_prompt, get_ui_language(http_request))
-    system_prompt += "\n\nPer le formule matematiche usa LaTeX: $...$ nel testo e $$ su righe separate per le equazioni in blocco. Non racchiudere le formule in blocchi di codice."
+    system_prompt = finalize_bot_prompt(system_prompt, get_ui_language(http_request))
 
     # Call LLM
     llm_response = await llm_service.generate(
@@ -669,7 +669,7 @@ async def test_teacherbot(
         system_prompt=system_prompt,
         provider=request.llm_provider or bot.llm_provider,
         model=request.llm_model or bot.llm_model,
-        temperature=request.temperature if request.temperature is not None else bot.temperature,
+        temperature=bot_temperature(request.temperature if request.temperature is not None else bot.temperature),
     )
 
     # Track usage (Context: Teacher only)
@@ -1491,14 +1491,13 @@ async def test_studentbot(
     system_prompt = request.system_prompt if request.system_prompt is not None else bot.system_prompt
     if kb_context:
         system_prompt = f"{system_prompt}\n\n{kb_context}"
-    system_prompt = apply_output_language_instruction(system_prompt, get_ui_language(http_request))
-    system_prompt += "\n\nPer le formule matematiche usa LaTeX: $...$ nel testo e $$ su righe separate per le equazioni in blocco. Non racchiudere le formule in blocchi di codice."
+    system_prompt = finalize_bot_prompt(system_prompt, get_ui_language(http_request))
     llm_response = await llm_service.generate(
         messages=messages,
         system_prompt=system_prompt,
         provider=request.llm_provider or bot.llm_provider,
         model=request.llm_model or bot.llm_model,
-        temperature=request.temperature if request.temperature is not None else bot.temperature,
+        temperature=bot_temperature(request.temperature if request.temperature is not None else bot.temperature),
     )
     cost = credit_service.calculate_cost_for_model(
         llm_response.provider, llm_response.model,
@@ -2156,8 +2155,7 @@ async def send_teacherbot_message(
     system_prompt = bot.system_prompt + grade_instruction
     if kb_context:
         system_prompt = f"{system_prompt}\n\n{kb_context}"
-    system_prompt = apply_output_language_instruction(system_prompt, get_ui_language(http_request))
-    system_prompt += "\n\nPer le formule matematiche usa LaTeX: $...$ nel testo e $$ su righe separate per le equazioni in blocco. Non racchiudere le formule in blocchi di codice."
+    system_prompt = finalize_bot_prompt(system_prompt, get_ui_language(http_request))
 
     # history already includes user_msg because of db.add and flush
     llm_response = await llm_service.generate(
@@ -2165,7 +2163,7 @@ async def send_teacherbot_message(
         system_prompt=system_prompt,
         provider=chat_provider,
         model=chat_model,
-        temperature=bot.temperature,
+        temperature=bot_temperature(bot.temperature),
     )
 
     # Track usage
@@ -2537,8 +2535,7 @@ async def send_teacherbot_message_with_files(
     kb_context = await _build_kb_context(db, bot, content, student.tenant_id)
     if kb_context:
         system_prompt = f"{system_prompt}\n\n{kb_context}"
-    system_prompt = apply_output_language_instruction(system_prompt, get_ui_language(http_request))
-    system_prompt += "\n\nPer le formule matematiche usa LaTeX: $...$ nel testo e $$ su righe separate per le equazioni in blocco. Non racchiudere le formule in blocchi di codice."
+    system_prompt = finalize_bot_prompt(system_prompt, get_ui_language(http_request))
 
     # Generate response
     llm_response = await llm_service.generate(
@@ -2546,7 +2543,7 @@ async def send_teacherbot_message_with_files(
         system_prompt=system_prompt,
         provider=chat_provider,
         model=chat_model,
-        temperature=bot.temperature,
+        temperature=bot_temperature(bot.temperature),
     )
     
     # Track usage (Response)
@@ -2720,6 +2717,9 @@ async def _get_owned_teacherbot(db: AsyncSession, teacherbot_id: UUID, teacher: 
     return bot
 
 
+SHARE_LINK_MAX_DAYS = 7
+
+
 @router.post("/teacherbots/{teacherbot_id}/share-links", response_model=ShareLinkResponse)
 async def create_teacherbot_share_link(
     teacherbot_id: UUID,
@@ -2730,11 +2730,14 @@ async def create_teacherbot_share_link(
     """Create a public link (token + access code + expiry) for this teacherbot"""
     bot = await _get_owned_teacherbot(db, teacherbot_id, teacher)
 
-    expires_at = request.expires_at
+    now = datetime.now(timezone.utc)
+    latest = now + timedelta(days=SHARE_LINK_MAX_DAYS)
+    expires_at = request.expires_at or latest
     if expires_at.tzinfo is None:
         expires_at = expires_at.replace(tzinfo=timezone.utc)
-    if expires_at <= datetime.now(timezone.utc):
+    if expires_at <= now:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="expires_at must be in the future")
+    expires_at = min(expires_at, latest)  # public links are short-lived: a week at most
 
     access_code = (request.access_code or "").strip().upper() or generate_join_code(6)
 
@@ -3144,15 +3147,14 @@ async def send_public_teacherbot_message(
     system_prompt = bot.system_prompt
     if kb_context:
         system_prompt = f"{system_prompt}\n\n{kb_context}"
-    system_prompt = apply_output_language_instruction(system_prompt, get_ui_language(http_request))
-    system_prompt += "\n\nPer le formule matematiche usa LaTeX: $...$ nel testo e $$ su righe separate per le equazioni in blocco. Non racchiudere le formule in blocchi di codice."
+    system_prompt = finalize_bot_prompt(system_prompt, get_ui_language(http_request))
 
     llm_response = await llm_service.generate(
         messages=await augment_chat_messages_with_urls(messages),
         system_prompt=system_prompt,
         provider=bot.llm_provider,
         model=bot.llm_model,
-        temperature=bot.temperature,
+        temperature=bot_temperature(bot.temperature),
     )
 
     cost = credit_service.calculate_cost_for_model(llm_response.provider, llm_response.model, llm_response.prompt_tokens, llm_response.completion_tokens)
@@ -3331,15 +3333,14 @@ async def send_public_teacherbot_message_with_files(
     system_prompt = bot.system_prompt
     if kb_context:
         system_prompt = f"{system_prompt}\n\n{kb_context}"
-    system_prompt = apply_output_language_instruction(system_prompt, get_ui_language(http_request))
-    system_prompt += "\n\nPer le formule matematiche usa LaTeX: $...$ nel testo e $$ su righe separate per le equazioni in blocco. Non racchiudere le formule in blocchi di codice."
+    system_prompt = finalize_bot_prompt(system_prompt, get_ui_language(http_request))
 
     llm_response = await llm_service.generate(
         messages=await augment_chat_messages_with_urls(messages),
         system_prompt=system_prompt,
         provider=bot.llm_provider,
         model=bot.llm_model,
-        temperature=bot.temperature,
+        temperature=bot_temperature(bot.temperature),
     )
 
     cost = credit_service.calculate_cost_for_model(llm_response.provider, llm_response.model, llm_response.prompt_tokens, llm_response.completion_tokens)

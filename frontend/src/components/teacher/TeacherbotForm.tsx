@@ -453,6 +453,16 @@ interface LivePreviewMessage {
   content: string
 }
 
+// The preview paints its own light tints (`meta.soft`), so its ink must not follow the dark-mode remap of text-slate-*.
+const PREVIEW_INK = '#1f2937'
+const PREVIEW_INK_SOFT = '#64748b'
+const PREVIEW_PROSE = {
+  color: PREVIEW_INK,
+  '--tw-prose-body': PREVIEW_INK, '--tw-prose-headings': '#111827', '--tw-prose-bold': '#111827', '--tw-prose-links': '#1d4ed8',
+  '--tw-prose-bullets': PREVIEW_INK_SOFT, '--tw-prose-counters': PREVIEW_INK_SOFT, '--tw-prose-code': '#111827', '--tw-prose-quotes': PREVIEW_INK,
+  '--tw-prose-hr': '#cbd5e1', '--tw-prose-th-borders': '#cbd5e1', '--tw-prose-td-borders': '#e2e8f0',
+} as React.CSSProperties
+
 function TeacherbotLivePreview({ teacherbotId, formData, variant = 'teacherbot' }: { teacherbotId?: string; formData: FormData; variant?: 'teacherbot' | 'studentbot' }) {
   const { toast } = useToast()
   const meta = colorMeta(formData.color)
@@ -505,8 +515,8 @@ function TeacherbotLivePreview({ teacherbotId, formData, variant = 'teacherbot' 
           <TeacherbotPreviewIcon iconValue={formData.icon} className="h-4 w-4" />
         </div>
         <div className="min-w-0">
-          <div className="truncate text-sm font-semibold text-slate-950">{formData.name.trim() || (variant === 'studentbot' ? 'Studentbot' : 'Teacherbot')}</div>
-          <div className="text-[11px] text-slate-500">{tl("Anteprima chat")}</div>
+          <div className="truncate text-sm font-semibold" style={{ color: '#0f172a' }}>{formData.name.trim() || (variant === 'studentbot' ? 'Studentbot' : 'Teacherbot')}</div>
+          <div className="text-[11px]" style={{ color: PREVIEW_INK_SOFT }}>{tl("Anteprima chat")}</div>
         </div>
       </div>
       {teacherbotId && (
@@ -514,7 +524,7 @@ function TeacherbotLivePreview({ teacherbotId, formData, variant = 'teacherbot' 
           type="button"
           onClick={handleReset}
           title={tl("Ricomincia la chat")}
-          className="flex h-7 w-7 items-center justify-center rounded-lg text-slate-500 transition-colors hover:bg-white/70"
+          className="flex h-7 w-7 items-center justify-center rounded-lg transition-colors hover:bg-white/70" style={{ color: PREVIEW_INK_SOFT }}
         >
           <RefreshCw className="h-3.5 w-3.5" />
         </button>
@@ -551,8 +561,8 @@ function TeacherbotLivePreview({ teacherbotId, formData, variant = 'teacherbot' 
         {messages.map((msg) => (
           <div key={msg.id} className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}>
             <div
-              className={`max-w-[85%] rounded-xl px-3 py-2 text-xs leading-5 ${msg.role === 'user' ? 'text-white' : 'text-slate-800'}`}
-              style={msg.role === 'user' ? { backgroundColor: meta.hex } : { backgroundColor: meta.soft, border: `1px solid ${meta.border}` }}
+              className="max-w-[85%] rounded-xl px-3 py-2 text-xs leading-5"
+              style={msg.role === 'user' ? { backgroundColor: meta.hex, color: '#ffffff' } : { backgroundColor: meta.soft, border: `1px solid ${meta.border}`, ...PREVIEW_PROSE }}
             >
               {msg.role === 'assistant' ? (
                 <ReactMarkdown
@@ -571,7 +581,7 @@ function TeacherbotLivePreview({ teacherbotId, formData, variant = 'teacherbot' 
         {testMutation.isPending && (
           <div className="flex justify-start">
             <div className="rounded-xl px-3 py-2" style={{ backgroundColor: meta.soft, border: `1px solid ${meta.border}` }}>
-              <Loader2 className="h-3.5 w-3.5 animate-spin text-slate-500" />
+              <Loader2 className="h-3.5 w-3.5 animate-spin" style={{ color: PREVIEW_INK_SOFT }} />
             </div>
           </div>
         )}
