@@ -16,23 +16,55 @@ const BRIDGE = `
   }
   var tick = function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); };
   window.GolinelliAI = {
-    platform: {
-      list: async function (key) { rec('platform.list'); return { items: platformRecords.get(key) || [], has_more: false }; },
-      save: async function (key, values, options) {
-        rec('platform.save');
-        var record = { id: (options && options.id) || 'test-' + (++platformId), values: values, own: true, published: false };
-        platformRecords.set(key, [record].concat((platformRecords.get(key) || []).filter(function (row) { return row.id !== record.id; })));
-        return record;
-      },
-      remove: async function (key, id) { rec('platform.remove'); platformRecords.set(key, (platformRecords.get(key) || []).filter(function (row) { return row.id !== id; })); },
-      upload: async function (key, file) {
-        rec('platform.upload'); var id = 'file-' + (++platformId); platformAssets.set(id, file);
-        return { id: id, name: file.name, media_type: file.type };
-      },
-      mediaUrl: async function (id) { rec('platform.mediaUrl'); return URL.createObjectURL(platformAssets.get(id)); },
-      track: async function () { rec('platform.track'); },
-      me: async function () { return { role: 'participant' }; },
-    },
+    // Same semantics as the published platform: window.__qaMode = 'app' (student) | 'admin' (teacher panel), shared
+    // records seeded from window.__qaSeed. Content saved by the teacher is live unless {draft:true}; edits keep the
+    // visibility; students list only visible records plus their own.
+    platform: (function () {
+      var mode = window.__qaMode === 'admin' ? 'admin' : 'app';
+      var seed = window.__qaSeed || {};
+      Object.keys(seed).forEach(function (key) { platformRecords.set(key, seed[key].slice()); });
+      window.__qaStore = platformRecords;
+      var uuid = function () { return 'xxxxxxxx-xxxx-4xxx-8xxx-xxxxxxxxxxxx'.replace(/x/g, function () { return (Math.random() * 16 | 0).toString(16); }); };
+      var isUuid = function (v) { return typeof v === 'string' && /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(v); };
+      var view = function (row) { return Object.assign({}, row, { own: mode === 'admin' ? row.owner === 'teacher' : row.owner === 'student' }); };
+      return {
+        list: async function (key) {
+          rec('platform.list');
+          var rows = (platformRecords.get(key) || []).filter(function (row) { return mode === 'admin' || row.published || row.owner === 'student'; });
+          return { items: rows.map(view), has_more: false };
+        },
+        save: async function (key, values, options) {
+          rec('platform.save');
+          options = options || {};
+          var rows = platformRecords.get(key) || [];
+          var id = isUuid(options.id) ? options.id : null;
+          var existing = id ? rows.find(function (row) { return row.id === id; }) : null;
+          var record = existing
+            ? Object.assign({}, existing, { values: values, updated_at: new Date().toISOString() })
+            : { id: id || uuid(), values: values, owner: mode === 'admin' ? 'teacher' : 'student', author: mode === 'admin' ? 'Docente' : 'Studente di prova',
+                published: mode === 'admin' ? options.draft !== true : false, updated_at: new Date().toISOString() };
+          platformRecords.set(key, [record].concat(rows.filter(function (row) { return row.id !== record.id; })));
+          return view(record);
+        },
+        remove: async function (key, id) { rec('platform.remove'); platformRecords.set(key, (platformRecords.get(key) || []).filter(function (row) { return row.id !== id; })); },
+        publish: async function (key, id, visible) {
+          rec('platform.publish');
+          if (mode !== 'admin') throw new Error('[403] Operazione non disponibile');
+          var row = (platformRecords.get(key) || []).find(function (item) { return item.id === id; });
+          if (!row) throw new Error('[404] Record non disponibile');
+          row.published = visible !== false; return view(row);
+        },
+        activity: async function () { rec('platform.activity'); if (mode !== 'admin') throw new Error('[403] Operazione non disponibile'); return [{ key: 's1', name: 'Studente di prova', opens: 3, events: 5, last_at: new Date().toISOString() }]; },
+        events: async function () { rec('platform.events'); if (mode !== 'admin') throw new Error('[403] Operazione non disponibile'); return { items: [], has_more: false }; },
+        upload: async function (key, file) {
+          rec('platform.upload'); var id = uuid(); platformAssets.set(id, file);
+          return { id: id, name: file.name, media_type: file.type };
+        },
+        mediaUrl: async function (id) { rec('platform.mediaUrl'); return URL.createObjectURL(platformAssets.get(id)); },
+        track: async function () { rec('platform.track'); },
+        me: async function () { return { role: mode === 'admin' ? 'owner' : 'participant', mode: mode, name: mode === 'admin' ? 'Docente' : 'Studente di prova' }; },
+      };
+    })(),
     chat: function (a) { rec('chat'); return tick(30).then(function () { return { response: 'Risposta di prova dell\\'assistente.' }; }); },
     chatStream: function (a) { rec('chatStream'); var t = 'Risposta di prova dell\\'assistente.'; if (a && a.onToken) a.onToken(t, t); return tick(30).then(function () { return { response: t }; }); },
     json: function (a) { rec('json'); return tick(30).then(function () { return { items: [], text: 'dato di prova', ok: true }; }); },
@@ -40,7 +72,7 @@ const BRIDGE = `
     generateImage: function (a) { rec('generateImage'); return tick(40).then(function () { return { image_url: svg(a && a.prompt) }; }); },
     places: function (a) { rec('places'); return tick(30).then(function () { return [{ name: 'Luogo di prova', label: 'Luogo di prova, Milano', lat: 45.4642, lon: 9.19, type: 'place' }]; }); },
     speak: function () { rec('speak'); return Promise.resolve(); }, stopSpeaking: function () {}, listen: function () { rec('listen'); return Promise.resolve('testo di prova'); },
-    me: function () { return Promise.resolve({ name: 'Utente di prova', role: 'teacher' }); },
+    me: function () { return window.__qaMode ? window.GolinelliAI.platform.me() : Promise.resolve({ name: 'Utente di prova', role: 'teacher' }); },
     saveData: function (a) { rec('saveData'); store[a.key] = a.value; return Promise.resolve({ key: a.key, value: a.value }); },
     loadData: function (a) { rec('loadData'); return Promise.resolve({ key: a.key, value: a.key in store ? store[a.key] : null }); },
     deleteData: function (a) { delete store[a.key]; return Promise.resolve({}); },

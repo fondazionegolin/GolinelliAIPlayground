@@ -333,7 +333,8 @@ export function TeacherNavbar({ currentSession, onSessionChange }: TeacherNavbar
   })
 
   const betaItems = [
-    ...(boardAccess?.has_access ? [{ path: '/teacher/feedback-board', label: 'Backlog', description: t('navbar.desc_backlog'), icon: ShieldCheck }] : []),
+    // Admins reach the backlog from the admin panel: the Beta section is only for invited collaborators.
+    ...(boardAccess?.has_access && !isAdmin && !boardAccess?.is_admin ? [{ path: '/teacher/feedback-board', label: 'Backlog', description: t('navbar.desc_backlog'), icon: ShieldCheck }] : []),
   ]
   // Classes row: the session being worked on first, then the other running sessions.
   const sessionRecents: NavRecent[] = [

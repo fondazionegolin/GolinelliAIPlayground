@@ -155,6 +155,10 @@ def static_issues(files: list[dict], allowed_packages: set[str] | None = None) -
     declared = declared_dependencies(files)
     available = BUILTIN_PACKAGES | declared
 
+    if "platform.json" in paths:
+        from app.services import vibe_platform_contract
+        issues.extend(Issue(path, message, line=line, rule="platform") for path, line, message in vibe_platform_contract.generation_issues(files))
+
     app = next((f for f in files if str(f.get("path") or "") in {"App.tsx", "App.jsx"}), None)
     if app is None:
         issues.append(Issue("App.tsx", "manca App.tsx nella radice del progetto (la piattaforma monta `./App`)", rule="missing-app"))

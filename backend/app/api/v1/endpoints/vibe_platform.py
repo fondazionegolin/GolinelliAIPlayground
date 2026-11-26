@@ -24,7 +24,7 @@ from app.models.session import SessionStudent
 from app.models.user import User
 from app.models.vibe_platform import VibePlatform, VibePlatformAsset, VibePlatformEvent, VibePlatformMember, VibePlatformRecord, VibePlatformState
 from app.schemas.vibe_platform import PlatformCollection, PlatformEventInput, PlatformMemberInput, PlatformPublishInput, PlatformRecordInput, PlatformSchema, PlatformSettings, PlatformStateInput
-from app.services import vibe_attachments, vibe_gate, vibe_qa
+from app.services import vibe_attachments, vibe_gate, vibe_platform_contract, vibe_qa
 from app.services.storage_service import storage_service
 
 router = APIRouter()
@@ -172,25 +172,12 @@ async def _validate_values(db, platform, collection, access, values, *, complete
     return values
 
 
-_CODE_EXT = (".tsx", ".ts", ".jsx", ".js")
-_PLATFORM_RULES = (
-    (re.compile(r"""type\s*=\s*\{?\s*["']password["']"""), "Il login è gestito da Golinelli.ai: togli i form con password dall'app"),
-    (re.compile(r"\b(?:DEMO_[A-Z0-9_]+|[A-Z0-9_]+_DEMO)\b"), "Dati o credenziali demo non ammessi: leggi e scrivi con GolinelliAI.platform"),
-    (re.compile(r"modalit[àa]\s+demo|account\s+demo", re.I), "Niente modalità demo: la piattaforma usa gli accessi e i dati reali di Golinelli.ai"),
-    (re.compile(r"\b(?:localStorage|sessionStorage)\b"), "localStorage non è condiviso né persistente: usa GolinelliAI.platform o saveData/loadData"),
-)
-
-
 def _platform_rules(files: list[dict]) -> None:
     """The generated apps must sit on the platform services: no own login, demo data or browser-only storage."""
-    for file in files:
-        path = str(file.get("path") or "")
-        if not path.endswith(_CODE_EXT):
-            continue
-        content = str(file.get("content") or "")
-        for pattern, message in _PLATFORM_RULES:
-            if pattern.search(content):
-                raise HTTPException(422, f"{path}: {message}")
+    violations = vibe_platform_contract.rule_violations(files)
+    if violations:
+        path, _, message = violations[0]
+        raise HTTPException(422, f"{path}: {message}")
 
 
 def _publication_input(version: CodingVersion | None):
@@ -395,7 +382,16 @@ async def list_records(platform_id: UUID, key: str, db: Db, actor: Actor, manage
         .offset(offset).limit(limit + 1))).scalars().all()
     db.add(_event(platform, access, "records.read", object_key=key, details={"count": min(len(rows), limit)}))
     await db.commit()
-    return {"items": [_record_view(row, collection, access, manage) for row in rows[:limit]], "has_more": len(rows) > limit}
+    items = [_record_view(row, collection, access, manage) for row in rows[:limit]]
+    if manage and items:
+        # Readable author for the teacher panel (author is the technical key «student:<uuid>»).
+        keys = {row.actor_key for row in rows[:limit]}
+        names = dict((await db.execute(select(VibePlatformEvent.actor_key, func.max(VibePlatformEvent.actor_label))
+            .where(VibePlatformEvent.platform_id == platform.id, VibePlatformEvent.actor_key.in_(keys))
+            .group_by(VibePlatformEvent.actor_key))).all())
+        for item in items:
+            item["author_name"] = names.get(item.get("author")) or "—"
+    return {"items": items, "has_more": len(rows) > limit}
 
 
 @router.get("/{platform_id}/state")
@@ -450,11 +446,17 @@ async def _save_record(platform_id, key, body, db, actor, manage, record_id=None
     action = "record.update" if record_id else "record.create"
     previous = await _previous_request(db, platform, access, body.request_id)
     if previous:
-        if previous.action != action or previous.object_key != key or (record_id and previous.object_id != record_id):
+        # a retry of a create made with a client-side id arrives as an update of that same id
+        same_action = previous.action == action or (record_id and previous.action == "record.create" and previous.object_id == record_id)
+        if not same_action or previous.object_key != key or (record_id and previous.object_id != record_id):
             raise HTTPException(409, "Identificativo richiesta già usato")
         row = await _one_record(db, platform_id, key, previous.object_id)
         return _record_view(row, collection, access, manage)
     values = await _validate_values(db, platform, collection, access, body.values, complete=collection.mode == "personal", manage=manage)
+    new_id = None
+    if record_id and await db.get(VibePlatformRecord, record_id) is None:
+        # Generated apps often mint the id client-side (crypto.randomUUID) and save with it: create that record.
+        new_id, record_id, action = record_id, None, "record.create"
     if record_id:
         row = await _one_record(db, platform_id, key, record_id)
         if not manage and row.actor_key != access.key:
@@ -465,7 +467,8 @@ async def _save_record(platform_id, key, body, db, actor, manage, record_id=None
         count = (await db.execute(select(func.count(VibePlatformRecord.id)).where(VibePlatformRecord.platform_id == platform_id))).scalar_one()
         if count >= 10000:
             raise HTTPException(413, "Limite di record della piattaforma raggiunto")
-        row = VibePlatformRecord(platform_id=platform_id, collection_key=key, actor_key=access.key, values_json=values)
+        row = VibePlatformRecord(platform_id=platform_id, collection_key=key, actor_key=access.key, values_json=values,
+                                 **({"id": new_id} if new_id else {}))
         db.add(row)
         await db.flush()
     # Content: a new teacher record is live at once (unless created as a draft); editing a live record updates what

@@ -1200,7 +1200,7 @@ export default function StudentCodingLabModule({ sessionId, sharedProject, isTea
         if (data.action === 'json') {
           const payload = data.payload || {}
           const schema = payload.schema === undefined ? '' : (typeof payload.schema === 'string' ? payload.schema : JSON.stringify(payload.schema))
-          const instruction = `${String(payload.prompt || '')}\n\nRispondi SOLO con JSON valido${schema ? `, con esattamente questa struttura (schema o esempio): ${schema}` : ''}. Nessun testo, commento o markdown fuori dal JSON.`
+          const instruction = `${String(payload.prompt || '')}\n\nRispondi SOLO con JSON valido${schema ? `, con esattamente questa struttura (schema o esempio): ${schema}` : ''}. Nessun testo, commento o markdown fuori dal JSON. Dentro le stringhe solo testo semplice leggibile: niente LaTeX (\\frac, $...$) né markdown; frazioni come 3/4.`
           const history = Array.isArray(payload.history) ? payload.history as { role: string; content: string }[] : []
           let lastError = ''
           for (let attempt = 0; attempt < 2; attempt++) {
@@ -1397,7 +1397,10 @@ export default function StudentCodingLabModule({ sessionId, sharedProject, isTea
       `Obiettivo: ${m.goal}${features}`,
       hasSpec ? 'La fonte di verità è spec.md (knowledge base): rispettala senza ridurre i requisiti.' : '',
       index === 0
-        ? 'Crea lo scheletro funzionante: struttura file, navigazione, dati di esempio e la funzione principale. Mantieni i file compatti.'
+        ? (platformMode || filesRef.current.some((file) => file.path === 'platform.json')
+          // Platforms: real data lives in the collections, which start empty: example data would be rejected at publish.
+          ? 'Crea lo scheletro funzionante di App.tsx (studenti) e Admin.tsx (docente) con platform.json, schermate e la funzione principale; nessun dato di esempio nel codice, stati vuoti curati. Mantieni i file compatti.'
+          : 'Crea lo scheletro funzionante: struttura file, navigazione, dati di esempio e la funzione principale. Mantieni i file compatti.')
         : 'Estendi il progetto esistente: modifica solo i file necessari e non riscrivere ciò che già funziona.',
     ].filter(Boolean).join('\n')
   }

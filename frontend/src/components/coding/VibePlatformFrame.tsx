@@ -106,7 +106,7 @@ async function aiCall(action: 'chat' | 'json', payload: Record<string, unknown>)
     return (await codingApi.aiChat({ content: content.slice(0, 8000), history: history(payload.history) })).data
   }
   const schema = payload.schema === undefined ? '' : (typeof payload.schema === 'string' ? payload.schema : JSON.stringify(payload.schema))
-  const instruction = `${String(payload.prompt || '').slice(0, 12000)}\n\nRispondi SOLO con JSON valido${schema ? `, con esattamente questa struttura (schema o esempio): ${schema.slice(0, 4000)}` : ''}. Nessun testo, commento o markdown fuori dal JSON.`
+  const instruction = `${String(payload.prompt || '').slice(0, 12000)}\n\nRispondi SOLO con JSON valido${schema ? `, con esattamente questa struttura (schema o esempio): ${schema.slice(0, 4000)}` : ''}. Nessun testo, commento o markdown fuori dal JSON. Dentro le stringhe solo testo semplice leggibile: niente LaTeX (\\frac, $...$) né markdown; frazioni come 3/4.`
   let lastError = ''
   for (let attempt = 0; attempt < 2; attempt++) {
     const content = attempt === 0 ? instruction : `${instruction}\n\nIl tentativo precedente non era JSON valido (${lastError}). Restituisci solo il JSON.`
@@ -191,7 +191,8 @@ export default function VibePlatformFrame({ launch }: { launch: PlatformLaunch }
         case 'save': {
           const values = payload.values
           if (!values || typeof values !== 'object' || Array.isArray(values) || JSON.stringify(values).length > 100000) throw new Error('Record non valido')
-          const recordId = payload.recordId === undefined ? undefined : checked(payload.recordId, idPattern)
+          // An id the app invented itself (not a platform UUID) means «new record»: create it, the reply carries the real id.
+          const recordId = typeof payload.recordId === 'string' && idPattern.test(payload.recordId) ? payload.recordId : undefined
           const requestId = payload.requestId === undefined ? undefined : checked(payload.requestId, idPattern)
           return (await vibePlatformApi.save(id, key, values as PlatformValues, manage, recordId, requestId ?? platformRequestId(), payload.draft === true)).data
         }
