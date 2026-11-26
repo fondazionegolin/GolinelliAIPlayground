@@ -25,11 +25,31 @@ class Boundary extends React.Component<{ children: React.ReactNode }, { error: a
 createRoot(document.getElementById('root')!).render(<React.StrictMode><Boundary><App /></Boundary></React.StrictMode>)
 `
 
+// The model often imports a module by default while exporting it by name (hooks/usePlatform.ts).
+// When a file has no default export and exports a name equal to its file name, expose it as default too.
+function addMissingDefaults(root) {
+  const walk = (dir) => {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (e.name === 'node_modules' || e.name.startsWith('__')) continue
+      const full = path.join(dir, e.name)
+      if (e.isDirectory()) { walk(full); continue }
+      const m = /^(.+)\.(tsx?|jsx?)$/.exec(e.name)
+      if (!m) continue
+      const src = fs.readFileSync(full, 'utf8')
+      if (/export\s+default\b/.test(src) || /export\s*\{[^}]*\bas\s+default\b/.test(src)) continue
+      const named = new RegExp('export\\s+(?:async\\s+)?(?:function\\*?|const|let|class)\\s+' + m[1] + '\\b').test(src)
+      if (named) fs.writeFileSync(full, src + '\nexport default ' + m[1] + '\n')
+    }
+  }
+  try { walk(root) } catch (_) { /* best effort */ }
+}
+
 async function bundleProject(ws, files, { production = false, entry = 'App' } = {}) {
   if (!/^[A-Za-z][A-Za-z0-9_]*$/.test(entry)) entry = 'App'
   const packages = importedPackages(files)
   const heavyMissing = packages.filter((pkg) => !installed(pkg) && HEAVY.has(pkg))
   if (heavyMissing.length) return { ok: false, skipped: true, reason: 'librerie pesanti non disponibili nel QA: ' + heavyMissing.join(', '), errors: [] }
+  addMissingDefaults(ws.root)
   const hasCss = fs.existsSync(path.join(ws.root, 'styles.css'))
   fs.writeFileSync(path.join(ws.root, '__qa_entry.tsx'), ENTRY.replace('${ENTRY}', entry).replace("${STYLES}", hasCss ? "import './styles.css'" : ''))
   try {
