@@ -14,6 +14,7 @@ from app.api.v1.endpoints import platform_api
 from app.api.v1.endpoints import presentation_studio
 from app.api.v1.endpoints import document_shares
 from app.api.v1.endpoints import teaching_protocol
+from app.api.v1.endpoints import vibe_platform
 
 api_router = APIRouter()
 api_router.include_router(document_shares.router, prefix="/document-shares", tags=["document-shares"])
@@ -66,6 +67,7 @@ api_router.include_router(live_student_router, prefix="/student", tags=["live-in
 api_router.include_router(live_public_router, prefix="/public", tags=["live-interaction-public"])
 api_router.include_router(toy_lm.router, prefix="/toy-lm", tags=["toy-lm"])
 api_router.include_router(coding.router, prefix="/coding", tags=["coding"])
+api_router.include_router(vibe_platform.router, prefix="/vibe-platforms", tags=["vibe-platforms"])
 api_router.include_router(hardware.router, prefix="/hardware", tags=["hardware"])
 api_router.include_router(collaboration.router, tags=["collaboration"])
 api_router.include_router(turing.router, prefix="/turing", tags=["turing-test"])

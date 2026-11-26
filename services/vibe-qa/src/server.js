@@ -60,14 +60,22 @@ async function qa(input) {
 const server = http.createServer(async (req, res) => {
   const send = (status, body) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(body)) }
   if (req.method === 'GET' && req.url === '/health') return send(200, { ok: true, active, queued: queue.length })
-  if (req.method !== 'POST' || req.url !== '/qa') return send(404, { error: 'not found' })
+  if (req.method !== 'POST' || !['/qa', '/bundle'].includes(req.url)) return send(404, { error: 'not found' })
   let size = 0
   const chunks = []
   req.on('data', (chunk) => { size += chunk.length; if (size > MAX_BODY) req.destroy(); else chunks.push(chunk) })
   req.on('end', async () => {
     let input
     try { input = JSON.parse(Buffer.concat(chunks).toString('utf8')) } catch (_) { return send(400, { error: 'invalid json' }) }
-    try { send(200, await withSlot(() => qa(input))) } catch (error) { send(500, { error: String(error && error.message || error) }) }
+    try {
+      const result = await withSlot(async () => {
+        if (req.url === '/qa') return qa(input)
+        const files = Array.isArray(input.files) ? input.files : []
+        const ws = createWorkspace(files)
+        try { return await bundleProject(ws, files, { production: true }) } finally { ws.cleanup() }
+      })
+      send(200, result)
+    } catch (error) { send(500, { error: String(error && error.message || error).slice(0, 300) }) }
   })
 })
 server.listen(PORT, () => console.log('vibe-qa listening on ' + PORT))

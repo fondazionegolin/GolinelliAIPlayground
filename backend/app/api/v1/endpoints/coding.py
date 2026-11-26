@@ -62,6 +62,7 @@ from app.schemas.coding import (
     DesignSystemUpdate,
 )
 from app.services import background_jobs
+from app.services import vibe_platform_contract
 from app.services.credit_service import credit_service
 from app.services.environmental_impact import (
     build_estimated_token_usage,
@@ -6062,6 +6063,9 @@ async def _generate_project_code_stream(
     request_label = "Revisione visiva" if is_visual else "Esito dell'esecuzione" if is_fix else "Richiesta studente"
     references = vibe_attachments.project_context(project_attachments)
     base_context = f"Titolo progetto: {project_title}{brief_context}\n\n{request_label}:\n{user_prompt}{references}{brief_reminder}"
+    if (vibe_platform_contract.MARKER in (original_prompt + user_prompt)
+            or any(file["path"] == "platform.json" for file in previous_files)):
+        base_context += "\n\n" + vibe_platform_contract.CONTRACT
     architect_pair, writer_pair = await _vibe_team(db, actor.is_student)
     gen_provider, gen_model = writer_pair
     fallback_pair = architect_pair
@@ -7492,6 +7496,8 @@ async def publish_project(
     files = (version.source_manifest_json or {}).get("files") if version else None
     if not version or not files:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No generated files to publish")
+    if any(file.get("path") == "platform.json" for file in files):
+        raise HTTPException(status_code=422, detail="Usa «Pubblica come piattaforma» per questo progetto.")
 
     publication_slug = await _publication_slug(db, project)
     url_path = f"/students/{publication_slug}"

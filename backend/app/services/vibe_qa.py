@@ -48,6 +48,20 @@ def available() -> bool:
     return bool(getattr(settings, "VIBE_QA_URL", ""))
 
 
+async def build_publication(files: list[dict]) -> dict | None:
+    url = getattr(settings, "VIBE_QA_URL", "")
+    if not url:
+        return None
+    try:
+        async with httpx.AsyncClient(timeout=75) as client:
+            response = await client.post(url.rstrip("/") + "/bundle", json={"files": files})
+            response.raise_for_status()
+            return response.json()
+    except (httpx.HTTPError, ValueError) as exc:
+        logger.warning("Vibe platform build unavailable (%s)", exc)
+        return None
+
+
 async def run(files: list[dict], tests: list[dict] | None = None, budget_ms: int = 70000) -> dict | None:
     """Run the project in the QA service. None when the service is absent or fails: callers degrade to the static gate."""
     url = getattr(settings, "VIBE_QA_URL", "")

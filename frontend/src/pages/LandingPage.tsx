@@ -1,3 +1,4 @@
+import { platformReturnPath } from '@/lib/vibePlatform'
 import { useState } from 'react'
 import { PRIVACY_DOCUMENT_VIEWER_URL } from '@/lib/legalDocuments'
 import { Link, useNavigate } from 'react-router-dom'
@@ -299,7 +300,7 @@ function useTeacherLogin() {
       const response = await authApi.login(email, password)
       const { access_token, user_id, role, tenant_id } = response.data
       setUser({ id: user_id, email, role, tenant_id }, access_token)
-      navigate('/teacher')
+      navigate(platformReturnPath(window.location.search) ?? '/teacher')
     } catch (error: any) {
       const detail = error.response?.data?.detail
       toast({

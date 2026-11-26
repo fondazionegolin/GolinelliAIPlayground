@@ -72,9 +72,10 @@ api.interceptors.response.use(
       const isPublicTeacherbotLink = url.includes('/public/teacherbot-links')
       const isPublicLiveLink = url.includes('/public/live/')
       const isPublicLivePage = window.location.pathname.startsWith('/live/') || window.location.pathname.startsWith('/bot/')
+      const isVibePlatformPage = window.location.pathname.startsWith('/vibe/')
       // In preview/subjective mode StudentDashboard restores the backed-up teacher
       // session. A hard redirect here would win that race and land on /login.
-      if (!isTeacherStudentMode && !url.includes('/auth/login') && !isContentCall && !isStudentAccessFlow && !isPublicTeacherbotLink && !isPublicLiveLink && !isPublicLivePage) {
+      if (!isTeacherStudentMode && !url.includes('/auth/login') && !isContentCall && !isStudentAccessFlow && !isPublicTeacherbotLink && !isPublicLiveLink && !isPublicLivePage && !isVibePlatformPage) {
         // The HTTP-only cookie can expire while Zustand still has a persisted
         // authenticated user. Clear both the in-memory and persisted state before
         // navigating, otherwise /login mounts authenticated-only queries which

@@ -64,6 +64,8 @@ Admin supports dark mode (sidebar action «Tema scuro/chiaro», shared `ui_theme
 
 Vibe Lab's new-project form offers one shared «Allega documenti e immagini» button beneath the brief. List selected files by name, show image thumbnails, provide an accessible remove action and show when only part of a document was read. Use the existing illustrated heading and normal button styles. Documents inform the interview, specification and later project turns. The brief or a later request tells Vibe Lab where to use an uploaded image.
 
+Use the «Mini-piattaforma» toggle for managed apps. Keep the project admin inside Golinelli.ai with the Vibe Lab illustration and shared controls. Its tabs cover content, files, activity and access. Editing a published record creates a draft. Publishing the record makes that draft visible at the existing user link. The activity register shows whether an event came from Golinelli.ai or the app.
+
 ## Section illustrations
 
 Use the existing section asset instead of adding another header icon or generating a replacement illustration:

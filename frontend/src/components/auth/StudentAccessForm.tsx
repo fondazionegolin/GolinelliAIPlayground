@@ -1,3 +1,4 @@
+import { platformReturnPath } from '@/lib/vibePlatform'
 import { useMemo, useState } from 'react'
 import type { CSSProperties, FormEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
@@ -78,7 +79,7 @@ export function StudentAccessForm({ submitButtonClassName, submitButtonStyle }: 
     const effectiveNickname = accessInfo?.normalized_nickname || nickname.trim()
     setStudentSession({ student_id, session_id, session_title, nickname: effectiveNickname }, join_token)
     connectSocket(join_token)
-    navigate('/student')
+    navigate(platformReturnPath(window.location.search) ?? '/student')
   }
 
   const handleSubmit = async (e: FormEvent) => {

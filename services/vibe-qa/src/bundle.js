@@ -25,7 +25,7 @@ class Boundary extends React.Component<{ children: React.ReactNode }, { error: a
 createRoot(document.getElementById('root')!).render(<React.StrictMode><Boundary><App /></Boundary></React.StrictMode>)
 `
 
-async function bundleProject(ws, files) {
+async function bundleProject(ws, files, { production = false } = {}) {
   const packages = importedPackages(files)
   const heavyMissing = packages.filter((pkg) => !installed(pkg) && HEAVY.has(pkg))
   if (heavyMissing.length) return { ok: false, skipped: true, reason: 'librerie pesanti non disponibili nel QA: ' + heavyMissing.join(', '), errors: [] }
@@ -36,7 +36,8 @@ async function bundleProject(ws, files) {
       entryPoints: [path.join(ws.root, '__qa_entry.tsx')], bundle: true, write: false, format: 'iife', platform: 'browser',
       jsx: 'automatic', outdir: path.join(ws.root, '__out'), logLevel: 'silent', sourcemap: false, target: 'es2020',
       loader: { '.png': 'dataurl', '.jpg': 'dataurl', '.svg': 'dataurl', '.woff2': 'dataurl' },
-      define: { 'process.env.NODE_ENV': '"development"', global: 'window' },
+      define: { 'process.env.NODE_ENV': JSON.stringify(production ? 'production' : 'development'), global: 'window' },
+      minify: production,
       nodePaths: [path.join(__dirname, '..', 'node_modules')],
     })
     const js = result.outputFiles.find((f) => f.path.endsWith('.js'))

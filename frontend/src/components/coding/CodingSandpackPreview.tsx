@@ -271,6 +271,15 @@ if (nativeGetUserMedia) {
   try { (navigator.mediaDevices as any).getUserMedia = (constraints: any) => requestMedia(constraints || { video: true }) } catch (e) { /* read-only in some browsers */ }
 }
 ;(window as any).GolinelliAI = {
+  platform: {
+    list: (collection: string, options: any = {}) => callHost('platformPreview', { action: 'list', collection, offset: options.offset }),
+    save: (collection: string, values: any, options: any = {}) => callHost('platformPreview', { action: 'save', collection, values, id: options.id }),
+    remove: (collection: string, id: string) => callHost('platformPreview', { action: 'remove', collection, id }),
+    upload: (collection: string, file: File) => callHost('platformPreview', { action: 'upload', collection, file }),
+    mediaUrl: (id: string) => callHost('platformPreview', { action: 'asset', id }).then((blob: Blob) => URL.createObjectURL(blob)),
+    track: () => Promise.resolve(null),
+    me: () => Promise.resolve({ role: 'participant' }),
+  },
   // Ready-made vision (face + facial features, hands, body pose), self-hosted by the platform and run locally.
   ml: {
     tracker: (kind: string, options: any = {}) => loadVisionRuntime().then((runtime: any) => runtime.tracker(kind, options)),

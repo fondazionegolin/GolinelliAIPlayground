@@ -3,6 +3,8 @@ import inspectorSparkles from '@/components/icons/inspector-sparkles.generated'
 import { imageToDataUrl, extractDocument, isImageFile, isVibeProjectAttachment, VIBE_DOC_ACCEPT, VIBE_MAX_DOCS, VIBE_MAX_IMAGES, type VibeDocument, type VibeProjectImage } from '@/lib/vibeAttachments'
 import { vibeValidationLabel, observationVerdict, type VibeValidation } from '@/lib/vibeValidation'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
+import { platformError, platformRequestId, vibePlatformApi, type PlatformRecord, type PlatformValues } from '@/lib/vibePlatform'
 import type { ReactNode } from 'react'
 import { EditorView } from '@codemirror/view'
 import CodeMirror, { type ReactCodeMirrorRef } from '@uiw/react-codemirror'
@@ -178,7 +180,7 @@ type UpstreamStatus = {
 type PreviewApiRequest = {
   source?: 'golinelli-coding-preview'
   id?: string
-  action?: 'chat' | 'chatStream' | 'json' | 'vision' | 'places' | 'me' | 'sharedGet' | 'sharedSet' | 'sharedAppend' | 'captureResult' | 'mediaStatus' | 'mlStatus' | 'generateImage' | 'saveData' | 'loadData' | 'deleteData' | 'askAgent' | 'openExternalLink' | 'reportError'
+  action?: 'chat' | 'chatStream' | 'json' | 'vision' | 'places' | 'me' | 'sharedGet' | 'sharedSet' | 'sharedAppend' | 'captureResult' | 'mediaStatus' | 'mlStatus' | 'generateImage' | 'saveData' | 'loadData' | 'deleteData' | 'askAgent' | 'openExternalLink' | 'reportError' | 'platformPreview'
   payload?: Record<string, unknown>
 }
 
@@ -231,6 +233,7 @@ function DeepSeekDisclaimer({ consent, onAccept, className = '' }: {
 
 export default function StudentCodingLabModule({ sessionId, sharedProject, isTeacher = false }: { sessionId: string; sharedProject?: { projectId: string; nonce: number } | null; isTeacher?: boolean }) {
   const { isMobile } = useMobile()
+  const navigate = useNavigate()
   const [projects, setProjects] = useState<CodingProject[]>([])
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null)
   // Kept in sync below so the message-bridge handler (mounted once, deps []) always reads the
@@ -242,6 +245,9 @@ export default function StudentCodingLabModule({ sessionId, sharedProject, isTea
   const [projectDetail, setProjectDetail] = useState<CodingProjectDetail | null>(null)
   const [title, setTitle] = useState('')
   const [prompt, setPrompt] = useState('')
+  const [platformMode, setPlatformMode] = useState(false)
+  const platformPreview = useRef({ records: new Map<string, PlatformRecord[]>(), assets: new Map<string, File>() })
+  useEffect(() => { platformPreview.current = { records: new Map(), assets: new Map() } }, [selectedProjectId])
   const [message, setMessage] = useState('')
   // Screenshots (data URLs) and documents (extracted text) attached to the next chat request.
   const [attachedImages, setAttachedImages] = useState<string[]>([])
@@ -608,6 +614,7 @@ export default function StudentCodingLabModule({ sessionId, sharedProject, isTea
     setMessage('')
     setTitle('')
     setPrompt('')
+    setPlatformMode(false)
     setCreatePanelOpen(true)
     setPromptPanelOpen(true)
     setActiveWorkbench('code')
@@ -1009,6 +1016,34 @@ export default function StudentCodingLabModule({ sessionId, sharedProject, isTea
       }
 
       try {
+        if (data.action === 'platformPreview') {
+          const payload = data.payload || {}
+          const state = platformPreview.current
+          const key = String(payload.collection || '')
+          const id = String(payload.id || '')
+          const rows = state.records.get(key) ?? []
+          let result: unknown = null
+          if (payload.action === 'list') {
+            const offset = Math.max(0, Number(payload.offset) || 0)
+            result = { items: rows.slice(offset, offset + 50), has_more: rows.length > offset + 50 }
+          } else if (payload.action === 'save') {
+            const record: PlatformRecord = { id: id || platformRequestId(), values: payload.values as PlatformValues, published: false, draft_changed: false, own: true, updated_at: new Date().toISOString() }
+            state.records.set(key, [record, ...rows.filter((item) => item.id !== record.id)].slice(0, 100))
+            result = record
+          } else if (payload.action === 'remove') {
+            state.records.set(key, rows.filter((item) => item.id !== id))
+          } else if (payload.action === 'upload' && payload.file instanceof File && payload.file.size <= 10 * 1024 * 1024 && state.assets.size < 10) {
+            const assetId = platformRequestId()
+            state.assets.set(assetId, payload.file)
+            result = { id: assetId, name: payload.file.name, media_type: payload.file.type }
+          } else if (payload.action === 'asset' && state.assets.has(id)) {
+            result = state.assets.get(id)
+          } else {
+            throw new Error(tl('Operazione non disponibile in anteprima.'))
+          }
+          reply({ ok: true, result })
+          return
+        }
         if (data.action === 'chat') {
           const payload = data.payload || {}
           const response = await codingApi.aiChat({
@@ -1262,7 +1297,7 @@ export default function StudentCodingLabModule({ sessionId, sharedProject, isTea
     try {
       const response = await codingApi.interviewChat({
         title: projectTitle,
-        prompt: prompt.trim(),
+        prompt: platformMode ? `[VIBE_PLATFORM] ${prompt.trim()}` : prompt.trim(),
         force_confirm: forceConfirm || undefined,
         messages: turns.map(({ role, content, kind }) => ({ role, content, kind })),
         ...planningAttachments(),
@@ -1367,9 +1402,9 @@ export default function StudentCodingLabModule({ sessionId, sharedProject, isTea
 
   const createAndGenerate = async (turns: InterviewTurn[] = []) => {
     if (!prompt.trim() || projectAttachmentRun.current.active || creating) return
-    const idea = prompt.trim()
-    const projectTitle = title.trim() || idea.slice(0, 56)
-    const needsSpec = turns.length > 0 || idea.length > SPEC_PROMPT_THRESHOLD || projectDocuments.length > 0 || projectImages.length > 0
+    const idea = platformMode ? `[VIBE_PLATFORM] ${prompt.trim()}` : prompt.trim()
+    const projectTitle = title.trim() || prompt.trim().slice(0, 56)
+    const needsSpec = platformMode || turns.length > 0 || idea.length > SPEC_PROMPT_THRESHOLD || projectDocuments.length > 0 || projectImages.length > 0
     setCreating(true)
     setError(null)
     try {
@@ -1759,6 +1794,23 @@ export default function StudentCodingLabModule({ sessionId, sharedProject, isTea
       setPublication({ url: `${window.location.origin}${response.data.url_path}` })
     } catch (err: any) {
       setError(err?.response?.data?.detail || tl("Pubblicazione non riuscita."))
+    } finally {
+      setPublishing(false)
+    }
+  }
+
+  const handleManagedPlatform = async (publish: boolean) => {
+    if (!selectedProjectId) return
+    const projectId = selectedProjectId
+    setPublishing(true)
+    setError(null)
+    try {
+      if (publish) await saveCurrentFilesVersion(tl('Versione salvata prima della pubblicazione.'))
+      const response = publish ? await vibePlatformApi.publish(projectId) : await vibePlatformApi.forProject(projectId)
+      if (response.data) navigate(response.data.admin_path)
+      else setError(tl('Pubblica prima il progetto come piattaforma.'))
+    } catch (cause) {
+      setError(platformError(cause, tl('Piattaforma non disponibile.')))
     } finally {
       setPublishing(false)
     }
@@ -2496,6 +2548,13 @@ export default function StudentCodingLabModule({ sessionId, sharedProject, isTea
                 {showDeepSeekDisclaimer && deepSeekConsent && (
                   <DeepSeekDisclaimer consent={deepSeekConsent} onAccept={acceptDeepSeekConsent} className="mt-3" />
                 )}
+                {isTeacher && !chatTurns && <div className="mt-3 flex flex-wrap items-center gap-2">
+                  <Button type="button" variant="ghost" density="compact" aria-pressed={platformMode} onClick={() => setPlatformMode((value) => !value)}
+                    className={platformMode ? 'ds-selected' : ''} disabled={creating || interviewing}>
+                    <Check className={platformMode ? 'h-4 w-4' : 'invisible h-4 w-4'} />{tl('Mini-piattaforma')}
+                  </Button>
+                  {platformMode && <span className="text-xs text-[var(--text-secondary)]">{tl('Dati persistenti, pannello docente e accessi Golinelli.ai.')}</span>}
+                </div>}
                 {!chatTurns ? (
                   <div className="mt-6 flex flex-wrap items-center gap-2">
                     <button
@@ -2870,7 +2929,15 @@ export default function StudentCodingLabModule({ sessionId, sharedProject, isTea
                     label={tl("Condividi")}
                     items={[
                       { key: 'class', icon: <Users className="h-4 w-4" />, label: tl("Condividi in classe"), hint: tl("I compagni possono aprirlo e copiarlo"), disabled: !selectedProjectId || publishing, onSelect: () => void handleShareProject() },
-                      { key: 'publish', icon: <Globe className="h-4 w-4" />, label: tl("Pubblica con un link"), hint: tl("Link pubblico e codice da incorporare"), disabled: !selectedProjectId || publishing, onSelect: () => void handlePublishProject() },
+                      ...(!files.some((file) => file.path === 'platform.json') ? [
+                        { key: 'publish', icon: <Globe className="h-4 w-4" />, label: tl("Pubblica con un link"), hint: tl("Link pubblico e codice da incorporare"), disabled: !selectedProjectId || publishing, onSelect: () => void handlePublishProject() },
+                      ] : []),
+                      ...(isTeacher && selectedProject?.is_owned_by_current_user ? [
+                        files.some((file) => file.path === 'platform.json')
+                          ? { key: 'platform-publish', icon: <Globe className="h-4 w-4" />, label: tl('Pubblica come piattaforma'), disabled: publishing || generating, onSelect: () => void handleManagedPlatform(true) }
+                          : { key: 'platform-prepare', icon: <Wand2 className="h-4 w-4" />, label: tl('Prepara come piattaforma'), disabled: publishing || generating || !files.length, onSelect: () => void generateCode(selectedProjectId!, '[VIBE_PLATFORM] Adatta il progetto alla pubblicazione gestita. Definisci platform.json e collega il frontend a GolinelliAI.platform preservando le funzioni esistenti.') },
+                        { key: 'platform-admin', icon: <Code2 className="h-4 w-4" />, label: tl('Amministra piattaforma'), disabled: publishing, onSelect: () => void handleManagedPlatform(false) },
+                      ] : []),
                       { key: 'zip', icon: <Download className="h-4 w-4" />, label: tl("Scarica ZIP"), hint: tl("Sorgenti e Docker compose"), disabled: !selectedProjectId || downloadingZip || publishing, onSelect: () => void handleDownloadZip() },
                     ]}
                     trigger={({ open, toggle }) => (

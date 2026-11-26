@@ -5,6 +5,8 @@ const BRIDGE = `
 (function () {
   var calls = (window.__qaCalls = []);
   var store = {};
+  var platformRecords = new Map(), platformAssets = new Map();
+  var platformId = 0;
   function rec(name, args) { calls.push({ name: name, at: Date.now() }); }
   // Stand-in for a generated photo: a soft, text-free gradient so layout and crops can be judged (the real image arrives in production).
   function svg(label) {
@@ -14,6 +16,23 @@ const BRIDGE = `
   }
   var tick = function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); };
   window.GolinelliAI = {
+    platform: {
+      list: async function (key) { rec('platform.list'); return { items: platformRecords.get(key) || [], has_more: false }; },
+      save: async function (key, values, options) {
+        rec('platform.save');
+        var record = { id: (options && options.id) || 'test-' + (++platformId), values: values, own: true, published: false };
+        platformRecords.set(key, [record].concat((platformRecords.get(key) || []).filter(function (row) { return row.id !== record.id; })));
+        return record;
+      },
+      remove: async function (key, id) { rec('platform.remove'); platformRecords.set(key, (platformRecords.get(key) || []).filter(function (row) { return row.id !== id; })); },
+      upload: async function (key, file) {
+        rec('platform.upload'); var id = 'file-' + (++platformId); platformAssets.set(id, file);
+        return { id: id, name: file.name, media_type: file.type };
+      },
+      mediaUrl: async function (id) { rec('platform.mediaUrl'); return URL.createObjectURL(platformAssets.get(id)); },
+      track: async function () { rec('platform.track'); },
+      me: async function () { return { role: 'participant' }; },
+    },
     chat: function (a) { rec('chat'); return tick(30).then(function () { return { response: 'Risposta di prova dell\\'assistente.' }; }); },
     chatStream: function (a) { rec('chatStream'); var t = 'Risposta di prova dell\\'assistente.'; if (a && a.onToken) a.onToken(t, t); return tick(30).then(function () { return { response: t }; }); },
     json: function (a) { rec('json'); return tick(30).then(function () { return { items: [], text: 'dato di prova', ok: true }; }); },

@@ -42,6 +42,7 @@ const ToyLMPage = lazy(() => import('./ToyLMPage'))
 const TeacherFeedbackBoardPage = lazy(() => import('./FeedbackBoardPage'))
 const BoardManagerPage = lazy(() => import('./BoardManagerPage'))
 const StudentCodingLabModule = lazy(() => import('../student/StudentCodingLabModule'))
+const VibePlatformAdminPage = lazy(() => import('./VibePlatformAdminPage'))
 const AgenticWorkflowStudioPage = lazy(() => import('./AgenticWorkflowStudioPage'))
 const AgenticWorkflowLibraryPage = lazy(() => import('./AgenticWorkflowLibraryPage'))
 const TeacherFilesPage = lazy(() => import('./TeacherFilesPage'))
@@ -377,6 +378,7 @@ export default function TeacherDashboard() {
               <Route path="agentic" element={<AgenticWorkflowLibraryPage />} />
               <Route path="agentic/new" element={<AgenticWorkflowStudioPage sessionId={activeSessionId ?? undefined} />} />
               <Route path="agentic/:workflowId" element={<AgenticWorkflowStudioPage sessionId={activeSessionId ?? undefined} />} />
+              <Route path="vibe-platform/:platformId" element={<VibePlatformAdminPage />} />
               <Route path="coding" element={
                 activeSessionId ? (
                   <div className="h-full min-h-0 overflow-hidden">

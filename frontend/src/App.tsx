@@ -26,6 +26,7 @@ import { BackgroundAudioProvider } from '@/components/voice-lab/BackgroundAudio'
 import { GlobalDictation } from '@/components/GlobalDictation'
 const StudentDashboard = lazy(() => import('@/pages/student/StudentDashboard'))
 const PublicCodingSitePage = lazy(() => import('@/pages/PublicCodingSitePage'))
+const VibePlatformPage = lazy(() => import('@/pages/VibePlatformPage'))
 const PublicTeacherbotChatPage = lazy(() => import('@/pages/PublicTeacherbotChatPage'))
 const PublicLiveInteractionPage = lazy(() => import('@/pages/PublicLiveInteractionPage'))
 const PublicSolidModelPage = lazy(() => import('@/pages/PublicSolidModelPage'))
@@ -74,6 +75,7 @@ function App() {
           <Route path="/privacy" element={<PrivacyPage />} />
           <Route path="/terms" element={<TermsPage />} />
           <Route path="/students/:slug" element={<PublicCodingSitePage />} />
+          <Route path="/vibe/:platformId" element={<VibePlatformPage />} />
           <Route path="/bot/:token" element={<PublicTeacherbotChatPage />} />
           <Route path="/live/:token" element={<PublicLiveInteractionPage />} />
           <Route path="/3d/:token" element={<PublicSolidModelPage />} />
