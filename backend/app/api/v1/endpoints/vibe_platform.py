@@ -1,6 +1,7 @@
 """Role-scoped APIs for managed Vibe Lab publications."""
 import asyncio
 import io
+import json
 import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -20,8 +21,8 @@ from app.models.coding import CodingProject, CodingVersion
 from app.models.enums import UserRole
 from app.models.session import SessionStudent
 from app.models.user import User
-from app.models.vibe_platform import VibePlatform, VibePlatformAsset, VibePlatformEvent, VibePlatformMember, VibePlatformRecord
-from app.schemas.vibe_platform import PlatformCollection, PlatformEventInput, PlatformMemberInput, PlatformRecordInput, PlatformSchema, PlatformSettings
+from app.models.vibe_platform import VibePlatform, VibePlatformAsset, VibePlatformEvent, VibePlatformMember, VibePlatformRecord, VibePlatformState
+from app.schemas.vibe_platform import PlatformCollection, PlatformEventInput, PlatformMemberInput, PlatformRecordInput, PlatformSchema, PlatformSettings, PlatformStateInput
 from app.services import vibe_attachments, vibe_gate, vibe_qa
 from app.services.storage_service import storage_service
 
@@ -32,6 +33,7 @@ EDITORS = frozenset({"owner", "editor"})
 MANAGERS = EDITORS | {"reviewer"}
 MAX_ASSET_BYTES = 10 * 1024 * 1024
 MAX_ASSET_TOTAL = 128 * 1024 * 1024
+StateKey = Annotated[str, Query(min_length=1, max_length=200, pattern=r"^[^\x00]+$")]
 
 
 @dataclass(frozen=True)
@@ -320,7 +322,8 @@ async def launch(platform_id: UUID, request_id: UUID, db: Db, actor: Actor):
     ).on_conflict_do_nothing(constraint="uq_vibe_platform_event_request"))
     await db.commit()
     return {"id": platform.id, "title": platform.title, "role": access.role,
-            "revision": platform.revision, "bundle": platform.bundle_json}
+            "revision": platform.revision, "bundle": platform.bundle_json,
+            **({"admin_path": f"/teacher/vibe-platform/{platform.id}"} if access.role in MANAGERS else {})}
 
 
 @router.get("/{platform_id}/records/{key}")
@@ -334,6 +337,51 @@ async def list_records(platform_id: UUID, key: str, db: Db, actor: Actor, manage
     db.add(_event(platform, access, "records.read", object_key=key, details={"count": min(len(rows), limit)}))
     await db.commit()
     return {"items": [_record_view(row, collection, access, manage) for row in rows[:limit]], "has_more": len(rows) > limit}
+
+
+@router.get("/{platform_id}/state")
+async def load_state(platform_id: UUID, key: StateKey, db: Db, actor: Actor, response: Response):
+    platform, access = await _access(db, actor, platform_id)
+    row = await db.get(VibePlatformState, (platform.id, access.key, key))
+    response.headers["Cache-Control"] = "no-store"
+    return {"key": key, "value": row.value_json if row else None}
+
+
+@router.put("/{platform_id}/state")
+async def save_state(platform_id: UUID, key: StateKey, body: PlatformStateInput, db: Db, actor: Actor):
+    try:
+        size = len(json.dumps(body.value, ensure_ascii=False, allow_nan=False).encode("utf-8"))
+    except (ValueError, RecursionError) as exc:
+        raise HTTPException(422, "Valore di stato non valido") from exc
+    if size > 200_000:
+        raise HTTPException(413, "Valore di stato troppo grande")
+    platform, access = await _access(db, actor, platform_id, write=True)
+    state = VibePlatformState
+    count, total = (await db.execute(select(func.count(state.key), func.coalesce(func.sum(state.size_bytes), 0)).where(
+        state.platform_id == platform.id, state.actor_key == access.key, state.key != key,
+    ))).one()
+    if count >= 128 or total + size > 1_000_000:
+        raise HTTPException(413, "Archivio personale pieno")
+    row = await db.get(state, (platform.id, access.key, key))
+    if row is None:
+        row = state(platform_id=platform.id, actor_key=access.key, key=key)
+        db.add(row)
+    row.value_json = body.value
+    row.size_bytes = size
+    db.add(_event(platform, access, "state.save"))
+    await db.commit()
+    return {"key": key, "value": body.value}
+
+
+@router.delete("/{platform_id}/state", status_code=204)
+async def delete_state(platform_id: UUID, key: StateKey, db: Db, actor: Actor):
+    platform, access = await _access(db, actor, platform_id, write=True)
+    row = await db.get(VibePlatformState, (platform.id, access.key, key))
+    if row is not None:
+        await db.delete(row)
+        db.add(_event(platform, access, "state.delete"))
+        await db.commit()
+    return Response(status_code=204)
 
 
 async def _save_record(platform_id, key, body, db, actor, manage, record_id=None):

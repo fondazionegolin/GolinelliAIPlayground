@@ -59,6 +59,18 @@ class VibePlatformAsset(Base):
     size_bytes = Column(Integer, nullable=False)
 
 
+class VibePlatformState(Base):
+    """Private compatibility storage for published apps using the original data bridge."""
+
+    __tablename__ = "vibe_platform_state"
+
+    platform_id = Column(UUID(as_uuid=True), ForeignKey("vibe_platforms.id", ondelete="CASCADE"), primary_key=True)
+    actor_key = Column(String(48), primary_key=True)
+    key = Column(String(200), primary_key=True)
+    value_json = Column(JSONB, nullable=False)
+    size_bytes = Column(Integer, nullable=False)
+
+
 class VibePlatformEvent(Base):
     __tablename__ = "vibe_platform_events"
     __table_args__ = (

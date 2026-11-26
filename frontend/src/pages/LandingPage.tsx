@@ -1,4 +1,4 @@
-import { platformReturnPath } from '@/lib/vibePlatform'
+import { platformReturnPath } from '@/lib/vibePlatformRoutes'
 import { useState } from 'react'
 import { PRIVACY_DOCUMENT_VIEWER_URL } from '@/lib/legalDocuments'
 import { Link, useNavigate } from 'react-router-dom'
@@ -35,7 +35,8 @@ import { LandingFaq } from '@/components/landing/LandingFaq'
 
 export default function LandingPage() {
   const { t } = useTranslation()
-  const [activeTab, setActiveTab] = useState<'home' | 'teachers' | 'students'>('home')
+  const [activeTab, setActiveTab] = useState<'home' | 'teachers' | 'students'>(() =>
+    platformReturnPath(window.location.search) ? 'teachers' : 'home')
   const [openDocument, setOpenDocument] = useState<null | 'privacy' | 'ai-act'>(null)
 
   const documentMeta = {
@@ -299,6 +300,7 @@ function useTeacherLogin() {
     try {
       const response = await authApi.login(email, password)
       const { access_token, user_id, role, tenant_id } = response.data
+      localStorage.removeItem('student_token')
       setUser({ id: user_id, email, role, tenant_id }, access_token)
       navigate(platformReturnPath(window.location.search) ?? '/teacher')
     } catch (error: any) {

@@ -6,6 +6,7 @@ import type { EnvironmentalFootprintResponse } from '@/lib/environmentalImpact'
 import { LANG_STORAGE_KEY, normalizeLanguageCode } from '@/i18n/i18n'
 import { useAuthStore } from '@/stores/auth'
 import type { VibeDocument, VibePlanningAttachments, VibeProjectImage } from '@/lib/vibeAttachments'
+import { platformAdminLogin } from '@/lib/vibePlatformRoutes'
 
 let isHandlingUnauthorized = false
 
@@ -84,7 +85,7 @@ api.interceptors.response.use(
 
         if (window.location.pathname !== '/login' && !isHandlingUnauthorized) {
           isHandlingUnauthorized = true
-          window.location.replace('/login')
+          window.location.replace(platformAdminLogin(window.location.pathname))
         }
       }
     }

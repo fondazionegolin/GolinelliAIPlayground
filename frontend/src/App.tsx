@@ -1,6 +1,7 @@
 import { lazy, Suspense } from 'react'
 import { Routes, Route, Navigate, useLocation } from 'react-router-dom'
 import { useAuthStore } from '@/stores/auth'
+import { platformAdminLogin } from '@/lib/vibePlatformRoutes'
 import { useUiThemeRouteGuard } from '@/stores/uiTheme'
 import { useShellFullscreenSync } from '@/stores/shellFullscreen'
 import { Toaster } from '@/components/ui/toaster'
@@ -37,9 +38,10 @@ const CallPage = lazy(() => import('@/pages/CallPage'))
 
 function ProtectedRoute({ children, allowedRoles }: { children: React.ReactNode; allowedRoles: string[] }) {
   const { user, isAuthenticated } = useAuthStore()
+  const { pathname } = useLocation()
   
   if (!isAuthenticated) {
-    return <Navigate to="/login" replace />
+    return <Navigate to={platformAdminLogin(pathname)} replace />
   }
   
   if (user && !allowedRoles.includes(user.role)) {

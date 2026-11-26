@@ -1,5 +1,5 @@
 import math
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -88,6 +88,10 @@ class PlatformMemberInput(BaseModel):
 class PlatformRecordInput(BaseModel):
     values: dict[Key, FieldValue] = Field(max_length=30)
     request_id: UUID
+
+
+class PlatformStateInput(BaseModel):
+    value: Any = None
 
 
 class PlatformEventInput(BaseModel):

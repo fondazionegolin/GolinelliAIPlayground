@@ -5,7 +5,7 @@ import os
 from uuid import uuid4
 
 import pytest
-from fastapi import HTTPException, UploadFile
+from fastapi import HTTPException, Response, UploadFile
 from PIL import Image
 
 from app.api.deps import StudentOrTeacher
@@ -14,7 +14,7 @@ from app.models.coding import CodingVersion
 from app.models.session import SessionStudent
 from app.models.user import User
 from app.models.enums import UserRole
-from app.schemas.vibe_platform import PlatformEventInput, PlatformMemberInput, PlatformRecordInput, PlatformSettings
+from app.schemas.vibe_platform import PlatformEventInput, PlatformMemberInput, PlatformRecordInput, PlatformSettings, PlatformStateInput
 from test_vibe_generation_database import isolated
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.skipif(os.getenv("VIBE_DB_TESTS") != "1", reason="Opt-in development database")]
@@ -98,6 +98,7 @@ async def test_platform_publication_content_access_and_activity(monkeypatch):
         launch_id = uuid4()
         first_launch = await api.launch(pid, launch_id, db, learner)
         assert first_launch["role"] == "participant" and first_launch["bundle"]["js"]
+        assert "admin_path" not in first_launch
         await api.launch(pid, launch_id, db, learner)
         await api.report_event(pid, PlatformEventInput(action="level_complete", value=10, request_id=uuid4()), db, learner)
         ledger = await api.events(pid, db, owner, None, None, 0, 50)
@@ -106,8 +107,18 @@ async def test_platform_publication_content_access_and_activity(monkeypatch):
         activity = {entry["name"]: entry["opens"] for entry in await api.activity(pid, db, owner)}
         assert activity["Ada"] == 1 and activity["Bruno"] == 0
 
+        assert (await api.launch(pid, uuid4(), db, owner))["admin_path"] == info["admin_path"]
+        key = "corso/progresso"
+        progress = {"lezione": 3}
+        assert await api.save_state(pid, key, PlatformStateInput(value=progress), db, learner) == {"key": key, "value": progress}
+        for actor in (classmate, owner, not_owner):
+            assert (await api.load_state(pid, key, db, actor, Response()))["value"] is None
+
         updated = await api.publish(project.id, db, owner)
         assert updated["id"] == pid and updated["revision"] == 2
+        assert (await api.load_state(pid, key, db, learner, Response()))["value"] == progress
+        await api.delete_state(pid, key, db, learner)
+        assert (await api.load_state(pid, key, db, learner, Response()))["value"] is None
         assert (await api.list_records(pid, "materials", db, learner, False, 0, 50))["items"][0]["values"] == values
         await api.settings(pid, PlatformSettings(active=False, session_access=True), db, owner)
         with pytest.raises(HTTPException):

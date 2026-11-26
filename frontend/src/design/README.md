@@ -66,6 +66,8 @@ Vibe Lab's new-project form offers one shared «Allega documenti e immagini» bu
 
 Use the «Mini-piattaforma» toggle for managed apps. Keep the project admin inside Golinelli.ai with the Vibe Lab illustration and shared controls. Its tabs cover content, files, activity and access. Editing a published record creates a draft. Publishing the record makes that draft visible at the existing user link. The activity register shows whether an event came from Golinelli.ai or the app.
 
+The published platform link offers the Golinelli.ai student and teacher sign-in flows. After teacher sign-in, managers land on the platform administration page. Keep the management link in the trusted page around the iframe. The sandbox runs form handlers while native form navigation stays blocked. Legacy app progress is private to the signed-in user and platform.
+
 ## Section illustrations
 
 Use the existing section asset instead of adding another header icon or generating a replacement illustration:

@@ -4,7 +4,7 @@ MARKER = "[VIBE_PLATFORM]"
 
 CONTRACT = """
 PUBBLICAZIONE COME PIATTAFORMA GESTITA GOLINELLI.AI
-- Costruisci l'interfaccia utenti con React. Il pannello amministrativo viene generato da Golinelli.ai.
+- Costruisci l'interfaccia utenti con React. Login e pannello amministrativo appartengono alla pagina Golinelli.ai che ospita l'app. Mostra i contenuti appena la sessione è disponibile e usa schermate di caricamento ed errore per il ripristino. Evita form di login, account dimostrativi e password nell'app generata.
 - Scrivi nella radice platform.json (JSON valido, pubblicato separatamente dal codice app), per esempio:
 {"collections":[
   {"key":"materiali","label":"Materiali","mode":"content","fields":[
@@ -28,6 +28,7 @@ PUBBLICAZIONE COME PIATTAFORMA GESTITA GOLINELLI.AI
   await platform.upload("consegne", file) → {id, name, media_type}; salva id in un campo file o image.
   await platform.mediaUrl(assetId) → URL blob per img o link di download. Revoca l'URL al termine.
   await platform.track("lezione_aperta", {item: id, value: "facoltativo"}); usa solo eventi dichiarati.
+- I ruoli restituiti da platform.me() sono owner, editor, reviewer, participant e viewer. L'accesso amministrativo è nel pannello Golinelli.ai. Per preferenze e progressi privati sono disponibili anche GolinelliAI.loadData({key}), saveData({key,value}) e deleteData({key}).
 - Il registro server conserva aperture e operazioni persistenti. I punteggi o stati registrati dall'app sono
   dichiarazioni dell'app. Non inserire credenziali, dati personali, soluzioni riservate o testi integrali negli eventi.
 - Evita fetch esterni, iframe, CDN, font remoti o servizi AI dal browser. Gestisci dati vuoti, caricamento

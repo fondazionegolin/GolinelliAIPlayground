@@ -15,6 +15,7 @@ function documentSource(bundle: PlatformLaunch['bundle'], nonce: string) {
 (() => {
   const nonce = ${JSON.stringify(nonce)};
   const origin = ${origin};
+  document.addEventListener('submit', event => event.preventDefault(), true);
   const ready = new Promise(resolve => {
     function link(event) {
       if (event.source !== parent || event.origin !== origin || event.data?.source !== "${marker}" || event.data.nonce !== nonce || !event.ports[0]) return;
@@ -56,6 +57,9 @@ function documentSource(bundle: PlatformLaunch['bundle'], nonce: string) {
     me: () => call("me")
   }};
   window.GolinelliAI.me = window.GolinelliAI.platform.me;
+  window.GolinelliAI.loadData = ({key} = {}) => call("loadData", {key});
+  window.GolinelliAI.saveData = ({key, value} = {}) => call("saveData", {key, value});
+  window.GolinelliAI.deleteData = ({key} = {}) => call("deleteData", {key});
 })();
 </script><script nonce="${nonce}">${js}</script></body></html>`
 }
@@ -79,6 +83,17 @@ export default function VibePlatformFrame({ launch }: { launch: PlatformLaunch }
     const run = async (action: string, payload: Record<string, unknown>) => {
       const id = launch.id
       if (action === 'me') return { role: launch.role }
+      if (['loadData', 'saveData', 'deleteData'].includes(action)) {
+        const key = checked(payload.key, /^[^\0]{1,200}$/u)
+        if (action === 'loadData') return (await vibePlatformApi.loadState(id, key)).data
+        if (action === 'deleteData') {
+          await vibePlatformApi.deleteState(id, key)
+          return {}
+        }
+        const serialized = JSON.stringify(payload.value ?? null)
+        if (serialized.length > 200000) throw new Error('Valore di stato troppo grande')
+        return (await vibePlatformApi.saveState(id, key, payload.value ?? null)).data
+      }
       if (action === 'asset') return (await vibePlatformApi.asset(id, checked(payload.assetId, idPattern), false)).data
       if (action === 'track') {
         if (payload.item !== undefined && typeof payload.item !== 'string') throw new Error('Evento non valido')
@@ -139,6 +154,6 @@ export default function VibePlatformFrame({ launch }: { launch: PlatformLaunch }
     }
   }, [launch, nonce])
 
-  return <iframe ref={frame} srcDoc={srcDoc} sandbox="allow-scripts allow-downloads" referrerPolicy="no-referrer"
+  return <iframe ref={frame} srcDoc={srcDoc} sandbox="allow-scripts allow-downloads allow-forms" referrerPolicy="no-referrer"
     title={launch.title} className="min-h-0 w-full flex-1 border-0 bg-white" />
 }
