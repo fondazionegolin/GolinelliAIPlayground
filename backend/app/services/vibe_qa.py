@@ -160,7 +160,8 @@ def clean_tests(data) -> list[dict]:
         steps = [s for s in (item.get("steps") or []) if isinstance(s, dict) and s.get("do") in _ACTIONS][:14]
         if steps:
             tests.append({"id": str(item.get("id") or f"T{index + 1}")[:12], "feature": str(item.get("feature") or "")[:12],
-                          "title": str(item.get("title") or "")[:120], "steps": steps})
+                          "title": str(item.get("title") or "")[:120], "steps": steps,
+                          "app": "admin" if str(item.get("app") or "").lower() in {"admin", "docente", "teacher"} else "app"})
     return tests[:8]
 
 
@@ -173,6 +174,43 @@ def _owner_of(files: list[dict], needle: str, default: str = "App.tsx") -> str:
             if str(f.get("path") or "").lower().endswith((".tsx", ".jsx")) and needle in str(f.get("content") or "").lower():
                 return str(f["path"])
     return default
+
+
+# Type errors that mean two files disagree (or a name does not exist): the build gate repairs these before saving.
+# Null-safety codes (TS18047/18048/2531/2532) and `X | undefined` assignments are left to the quality loop: usually harmless.
+GATE_TS = {"TS2304", "TS2305", "TS2339", "TS2345", "TS2349", "TS2353", "TS2367", "TS2551", "TS2554", "TS2555", "TS2561", "TS2614",
+           "TS2724", "TS2739", "TS2740", "TS2741", "TS2769", "TS2322"}
+
+
+async def typecheck(files: list[dict], timeout_ms: int = 30000) -> dict | None:
+    """Real `tsc` on the project (vibe-qa /typecheck, no browser). None when the service is absent or fails."""
+    url = getattr(settings, "VIBE_QA_URL", "")
+    if not url:
+        return None
+    payload = {"files": [{"path": f.get("path"), "content": f.get("content")} for f in files if not str(f.get("path") or "").lower().endswith(".md")],
+               "timeoutMs": timeout_ms}
+    try:
+        async with httpx.AsyncClient(timeout=timeout_ms / 1000 + 15) as client:
+            response = await client.post(url.rstrip("/") + "/typecheck", json=payload)
+            response.raise_for_status()
+            return response.json()
+    except Exception as exc:
+        logger.warning("vibe-qa typecheck unavailable (%s)", exc)
+        return None
+
+
+def gate_type_errors(result: dict | None) -> list[dict]:
+    """The contract-breaking subset of a typecheck result (see GATE_TS)."""
+    out = []
+    for err in (result or {}).get("errors") or []:
+        code = err.get("code")
+        if code not in GATE_TS:
+            continue
+        message = str(err.get("message") or "")
+        if code == "TS2322" and re.search(r"\| undefined'|\| null'|'undefined'|'null'", message):
+            continue
+        out.append(err)
+    return out
 
 
 def defects_from_report(report: dict, files: list[dict]) -> list[Defect]:
@@ -196,12 +234,12 @@ def defects_from_report(report: dict, files: list[dict]) -> list[Defect]:
             continue
         if vp.get("blank") or vp.get("crash"):
             crash = (vp.get("crash") or {}).get("message", "")
-            found.append(Defect("blocker", "runtime", f"Pagina vuota o in errore su {name}" + (f": {crash}" if crash else ""), "App.tsx",
+            found.append(Defect("blocker", "runtime", f"Pagina vuota o in errore su {name}" + (f": {crash}" if crash else ""), "Admin.tsx" if name.startswith("docente-") else "App.tsx",
                                 fix="il primo render deve mostrare contenuto e non lanciare eccezioni"))
         for message in (vp.get("pageErrors") or []) + (vp.get("consoleErrors") or []):
-            found.append(Defect("blocker" if name == "desktop" else "major", "runtime", f"Errore in console ({name}): {message}"))
+            found.append(Defect("blocker" if name.endswith("desktop") else "major", "runtime", f"Errore in console ({name}): {message}"))
             break
-        if vp.get("overflowX") and name in ("mobile", "tablet"):
+        if vp.get("overflowX") and name.removeprefix("docente-") in ("mobile", "tablet"):
             found.append(Defect("major", "responsive", f"Scorrimento orizzontale su {name}: elementi oltre la larghezza ({', '.join(vp.get('overflowing') or [])})",
                                 "styles.css", fix="usa max-width:100%, flex-wrap/grid collassabili, niente larghezze fisse"))
         if name == "mobile" and vp.get("smallTapTargets"):

@@ -19,11 +19,13 @@ Stai costruendo una vera piattaforma che usa i servizi interni di Golinelli.ai: 
   App.tsx (studenti) e Admin.tsx (docente) = solo la scelta della schermata; screens/ = schermate (StudentHome, ItemDetail,
   AdminDashboard, ItemEditor...); components/ = parti riusabili; data/platform.ts = l'UNICO modulo che parla con
   GolinelliAI.platform (funzioni con nome: listItems, saveItem, removeItem, publishItem, track) e converte i record
-  {id, values} nei tipi di types.ts; hooks/ = hook React che usano data/platform.ts (es. useCollection(coll) con polling).
+  {id, values} nei tipi di types.ts; hooks/useCollection.ts lo fornisce la piattaforma (non riscriverlo): si usa con una FUNZIONE
+  di data/platform.ts, es. `const { items, loading, error, reload } = useCollection(() => listItems(), { pollMs: 10000 })`.
   Il campo che collega due raccolte (es. reading_id nelle domande) contiene l'`id` del record collegato.
 - L'accesso lo gestisce Golinelli.ai (come «Accedi con Google»): lo studente apre il link e, se è già connesso, entra; altrimenti
   vede il login di piattaforma. Dentro le app l'utente è SEMPRE già autenticato. VIETATO: form di login o registrazione,
-  campi password, utenti o credenziali demo, costanti DEMO_*, modalità demo, localStorage/sessionStorage. Nessun dato inventato
+  campi password, utenti o credenziali demo, costanti DEMO_*/SEED_*/MOCK_*/SAMPLE_*, file data/seed o mock, modalità demo,
+  localStorage/sessionStorage. Nessun dato inventato
   nel codice: contenuti e risultati vivono nelle raccolte, che all'inizio possono essere vuote (mostra uno stato vuoto chiaro;
   nel pannello docente un invito a creare il primo contenuto).
 - Scrivi nella radice platform.json (JSON valido), per esempio:
@@ -109,7 +111,8 @@ CODE_EXT = (".tsx", ".ts", ".jsx", ".js")
 # is saved) and by publication (last line of defence).
 RULES = (
     (re.compile(r"""type\s*=\s*\{?\s*["']password["']"""), "Il login è gestito da Golinelli.ai: togli i form con password dall'app"),
-    (re.compile(r"\b(?:DEMO_[A-Z0-9_]+|[A-Z0-9_]+_DEMO)\b"), "Dati o credenziali demo non ammessi: leggi e scrivi con GolinelliAI.platform"),
+    (re.compile(r"\b(?:(?:DEMO|SEED|MOCK|SAMPLE|FAKE|DUMMY)_[A-Z0-9_]+|[A-Z0-9_]+_(?:DEMO|SEED|MOCK|SAMPLE|FAKE|DUMMY))\b"),
+     "Dati di esempio o demo non ammessi: le raccolte partono vuote e si riempiono con GolinelliAI.platform (mostra uno stato vuoto)"),
     (re.compile(r"modalit[àa]\s+demo|account\s+demo", re.I), "Niente modalità demo: la piattaforma usa gli accessi e i dati reali di Golinelli.ai"),
     (re.compile(r"\b(?:localStorage|sessionStorage)\b"), "localStorage non è condiviso né persistente: usa GolinelliAI.platform o saveData/loadData"),
 )
@@ -120,11 +123,17 @@ NAVIGATION_RULES = (
 )
 
 
+_SAMPLE_FILE = re.compile(r"(?:^|/)(?:seed|seeds|mock|mocks|demo|sample|samples|fixtures?)(?:[-_.][^/]*)?\.(?:tsx?|jsx?|json)$", re.I)
+
+
 def rule_violations(files: list[dict], *, navigation: bool = False) -> list[tuple[str, int, str]]:
     found = []
     rules = RULES + (NAVIGATION_RULES if navigation else ())
     for file in files:
         path = str(file.get("path") or "")
+        if _SAMPLE_FILE.search(path) and len(str(file.get("content") or "").strip()) > 40:
+            found.append((path, 0, "File di dati di esempio non ammesso: eliminalo (scrivi il file vuoto) e togli gli import; i contenuti li crea il docente dal pannello"))
+            continue
         if not path.endswith(CODE_EXT):
             continue
         content = str(file.get("content") or "")
@@ -135,6 +144,69 @@ def rule_violations(files: list[dict], *, navigation: bool = False) -> list[tupl
     return found
 
 
+def is_platform(files: list[dict]) -> bool:
+    """A managed platform project: has the manifest, the teacher panel or talks to GolinelliAI.platform."""
+    paths = {str(f.get("path") or "") for f in files}
+    if paths & {"platform.json", "Admin.tsx", "Admin.jsx"}:
+        return True
+    return any(".platform." in str(f.get("content") or "") and "GolinelliAI" in str(f.get("content") or "") for f in files if str(f.get("path") or "").endswith(CODE_EXT))
+
+
+# Platform-provided hook: every screen loads its lists the same way, so parallel writers cannot disagree on its signature.
+USE_COLLECTION_PATH = "hooks/useCollection.ts"
+USE_COLLECTION = """import { useCallback, useEffect, useRef, useState } from 'react'
+
+/** Fornito dalla piattaforma (non riscriverlo). Carica una lista con `load` (una funzione di data/platform.ts),
+ *  la ricarica ogni `pollMs` mentre la pagina è visibile e quando chiami `reload()` (es. dopo un salvataggio). */
+export function useCollection<T>(load: () => Promise<T[]>, options: { pollMs?: number; deps?: unknown[] } = {}) {
+  const [items, setItems] = useState<T[]>([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
+  const loadRef = useRef(load)
+  loadRef.current = load
+  const reload = useCallback(async () => {
+    try {
+      if (typeof loadRef.current !== 'function') throw new Error('useCollection vuole una funzione, es. useCollection(() => listItems())')
+      setItems(await loadRef.current())
+      setError(null)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setLoading(false)
+    }
+  }, [])
+  const pollMs = options.pollMs ?? 10000
+  const deps = options.deps ?? []
+  useEffect(() => {
+    setLoading(true)
+    void reload()
+    if (!pollMs) return
+    const timer = window.setInterval(() => { if (document.visibilityState === 'visible') void reload() }, pollMs)
+    return () => window.clearInterval(timer)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [reload, pollMs, ...deps])
+  return { items, loading, error, reload, setItems }
+}
+"""
+
+# Added to the architect's format in platform mode: the whole data layer is written ONCE, as shared files every writer sees.
+ARCHITECT_ADDENDUM = """
+
+PIATTAFORMA — STRATO DATI (obbligatorio, sostituisce le indicazioni su data.ts e dati demo):
+Tra i FILE CONDIVISI del punto 5 scrivi TU, completi e coerenti tra loro:
+- platform.json: tutte le raccolte (key, label, mode, fields) e gli events; chiavi solo minuscole/cifre/_.
+- types.ts: per ogni raccolta un tipo con gli STESSI nomi di campo di platform.json (più `id: string` e `published?: boolean`).
+- data/platform.ts: l'UNICO modulo che chiama (window as any).GolinelliAI.platform. Per ogni raccolta funzioni con nome e
+  tipi espliciti (es. `listLetture(): Promise<Lettura[]>`, `saveLettura(values: Omit<Lettura,'id'|'published'>, id?: string): Promise<Lettura>`,
+  `removeLettura(id: string)`, `publishLettura(id: string, visible: boolean)`), più `track(event, data)`; convertono {id, values, published}
+  nei tipi di types.ts e propagano l'errore «[codice] motivo».
+- hooks/useCollection.ts è GIÀ fornito dalla piattaforma: non scriverlo e non metterlo nel piano. Firma:
+  `useCollection<T>(load: () => Promise<T[]>, options?: { pollMs?: number; deps?: unknown[] }) → { items, loading, error, reload, setItems }`,
+  si usa SOLO con una funzione: `useCollection(() => listLetture())`.
+Nel piano NON mettere data.ts, seed, mock o dati di esempio: le raccolte partono vuote. Admin.tsx (pannello docente) va nel piano
+come App.tsx, con le sue schermate."""
+
+
 def generation_issues(files: list[dict]) -> list[tuple[str, int, str]]:
     """Platform checks for the generation gate: platform.json valid, both apps present, no forbidden patterns."""
     from pydantic import ValidationError
@@ -142,7 +214,10 @@ def generation_issues(files: list[dict]) -> list[tuple[str, int, str]]:
 
     manifest = next((f for f in files if str(f.get("path") or "") == "platform.json"), None)
     if manifest is None:
-        return []
+        if not is_platform(files):
+            return []
+        return [("platform.json", 0, "manca platform.json nella radice: dichiara ogni raccolta usata dal codice (key, label, mode, fields) "
+                                     "con le STESSE chiavi usate in data/platform.ts")]
     issues: list[tuple[str, int, str]] = []
     try:
         PlatformSchema.model_validate_json(str(manifest.get("content") or ""))

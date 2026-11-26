@@ -1927,7 +1927,9 @@ spaziatura e allineamenti, immagini (presenti, pertinenti, non sgranate), mobile
 completezza rispetto alle funzioni F1..Fn del brief visibili in schermata, e segni di pagina "da template AI" (card tutte uguali, contenuto a
 filo bordo, bottoni senza gerarchia, emoji al posto di icone, numeri nudi senza visualizzazione).
 Nel QA i servizi AI sono finti: le immagini generate sono SEGNAPOSTO a gradiente (la foto vera arriva in produzione) e le risposte AI sono testi
-di prova. NON penalizzare il segnaposto in se', ma giudica spazio, formato e cornice riservati e che sia gestito con eleganza. I font web
+di prova. NON penalizzare il segnaposto in se', ma giudica spazio, formato e cornice riservati e che sia gestito con eleganza.
+Nelle piattaforme (App.tsx studenti + Admin.tsx docente, screenshot «docente-…») i contenuti delle raccolte sono record di prova del QA
+(«Titolo 1», «Titolo 2», testi brevi e campi immagine vuoti): non sono dati inventati dall'app, NON penalizzarli; giudica come li presenta. I font web
 vengono caricati davvero: se il carattere non e' quello del brief e' un difetto reale. Hai anche gli screenshot degli schermi raggiunti
 usando l'app (esito dei flussi): giudica anche quelli, non solo la prima pagina.
 Rispondi SOLO con JSON valido:
@@ -1942,7 +1944,10 @@ Scrivi fino a 6 test di accettazione end-to-end, ognuno un percorso d'uso reale 
 {"do":"expectNotText","text":"..."} | {"do":"expectVisible","text":"..."|"selector":"..."} | {"do":"expectCount","selector":"...","min":N}.
 USA SOLO testi, etichette e placeholder che compaiono nel codice, copiati alla lettera. Niente azioni distruttive (elimina/reset).
 Ogni test: 3-10 passi e almeno un expect finale che prova l'esito (risultato mostrato, elemento comparso, schermata cambiata).
-Rispondi SOLO con un array JSON: [{"id":"T1","feature":"F1","title":"...","steps":[...]}]"""
+Se il progetto ha Admin.tsx (piattaforma: App.tsx = studenti, Admin.tsx = pannello docente) ogni test dichiara "app": "admin" per i
+percorsi del docente (usa le etichette di Admin.tsx e delle sue schermate) o "app" per quelli degli studenti; scrivi test per entrambe.
+Nel controllo le raccolte «content» contengono gia' due elementi di prova (testi come «Titolo 1», «Titolo 2»): gli studenti possono aprirli.
+Rispondi SOLO con un array JSON: [{"id":"T1","feature":"F1","app":"app","title":"...","steps":[...]}]"""
 
 
 def _image_parts(provider: str, shots: list[tuple[str, str]]) -> list[dict]:
@@ -2520,7 +2525,8 @@ async def _parallel_build(user_context: str, provider: str, model: str, *, write
         return events
 
     yield ("sse", {"type": "status", "message": "L'architetto definisce il contratto del progetto..."})
-    architect_prompt = user_context + ARCHITECT_FORMAT_INSTRUCTIONS
+    platform_mode = vibe_platform_contract.MARKER in user_context or "PIATTAFORMA GOLINELLI.AI (progetto gestito)" in user_context
+    architect_prompt = user_context + ARCHITECT_FORMAT_INSTRUCTIONS + (vibe_platform_contract.ARCHITECT_ADDENDUM if platform_mode else "")
     thinking_buffer: list[str] = []
 
     def _think(text: str) -> None:
@@ -2569,6 +2575,11 @@ async def _parallel_build(user_context: str, provider: str, model: str, *, write
     architect_raw = "".join(raw_parts)
     plan = _parse_architect_plan(plan_lines)
     shared = list(shared_parser.files)
+    if platform_mode:
+        # the list hook is the platform's, not a writer's: one signature for every screen
+        hook = vibe_platform_contract.USE_COLLECTION_PATH
+        shared = [f for f in shared if f["path"] != hook] + [{"path": hook, "content": vibe_platform_contract.USE_COLLECTION}]
+        plan = [item for item in plan if item["path"] != hook]
     if not plan or not any(item["path"] == "App.tsx" for item in plan):
         logger.warning("parallel architect plan unusable (state=%s, plan_lines=%d); tail: %r", state, len(plan_lines), "".join(raw_parts)[-600:])
         yield ("result", {"ok": False, "raw": "".join(raw_parts)})

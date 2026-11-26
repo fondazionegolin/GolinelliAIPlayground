@@ -28,13 +28,13 @@ async def test_section_choice_must_be_enabled_for_that_section(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_vibelab_falls_back_to_default_for_disabled_or_legacy_choices(monkeypatch):
-    monkeypatch.setattr(model_selection, "scoped_models", AsyncMock(return_value=[SimpleNamespace(provider="deepseek", model_id="deepseek-v4-pro")]))
-    monkeypatch.setattr(model_selection, "default_pair", lambda scope: ("x", scope))
-    assert await coding._resolve_vibelab_model(None, "deepseek|deepseek-v4-pro", is_student=True) == ("deepseek", "deepseek-v4-pro")
-    assert await coding._resolve_vibelab_model(None, "deepseek-pro", is_student=False) == ("deepseek", "deepseek-v4-pro")  # legacy key
-    assert await coding._resolve_vibelab_model(None, "openai|gpt-off", is_student=True) == ("x", "vibelab_students")
-    assert await coding._resolve_vibelab_model(None, "", is_student=False) == ("x", "vibelab")
+async def test_vibelab_ignores_stored_choice_and_uses_admin_roles(monkeypatch):
+    # The Vibe Lab model selector was removed: generation always follows the admin roles (architect per audience).
+    from app.services import model_roles
+    monkeypatch.setattr(model_roles, "pair_for", lambda role: ("role", role))
+    for choice in ("deepseek|deepseek-v4-pro", "deepseek-pro", "openai|gpt-off", ""):
+        assert await coding._resolve_vibelab_model(None, choice, is_student=True) == ("role", "coding.student")
+        assert await coding._resolve_vibelab_model(None, choice, is_student=False) == ("role", "coding.teacher")
 
 
 @pytest.mark.asyncio

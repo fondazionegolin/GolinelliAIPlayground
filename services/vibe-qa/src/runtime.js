@@ -61,13 +61,13 @@ async function screenshot(page) {
   return { image: 'data:image/jpeg;base64,' + buffer.toString('base64'), pageHeight: height }
 }
 
-async function inspectViewport(browser, bundle, viewport) {
-  const { context, page, errors } = await openPage(browser, bundle, viewport)
+async function inspectViewport(browser, bundle, viewport, options = {}) {
+  const { context, page, errors } = await openPage(browser, bundle, viewport, options)
   try {
     const metrics = await measure(page, viewport)
     const axe = await axeScan(page)
     const shot = viewport.shot ? await screenshot(page) : null
-    return { name: viewport.name, width: viewport.width, ...metrics, axe, screenshot: shot ? shot.image : null,
+    return { name: (options.prefix || '') + viewport.name, width: viewport.width, ...metrics, axe, screenshot: shot ? shot.image : null,
       consoleErrors: errors.console.slice(0, 8), pageErrors: errors.page.slice(0, 8) }
   } finally {
     await context.close().catch(() => {})
@@ -86,8 +86,8 @@ const snapshot = (page) => page.evaluate(() => {
 const SKIP_CLICK = /elimin|cancell|svuota|reset|azzera|logout|esci|chiudi|rimuov|delete/i
 
 // Use the app like a user: fill the fields, then press every visible control once and see whether anything happens.
-async function crawl(browser, bundle, deadlineMs) {
-  const { context, page, errors } = await openPage(browser, bundle, VIEWPORTS[2])
+async function crawl(browser, bundle, deadlineMs, options = {}) {
+  const { context, page, errors } = await openPage(browser, bundle, VIEWPORTS[2], options)
   const report = { clicked: 0, filled: 0, deadControls: [], crashes: [], errorsAfterClick: [], states: 0, controls: [], stateShots: [] }
   const seenStates = new Set()
   const started = Date.now()

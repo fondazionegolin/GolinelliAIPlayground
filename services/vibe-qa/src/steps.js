@@ -39,14 +39,17 @@ function describe(step) {
   return [step.do, step.text || step.label || step.placeholder || step.selector || step.key || '', step.value ?? ''].filter((v) => v !== '').join(' ')
 }
 
+// `bundle` is one bundle, or a picker test => {bundle, options} (platform runs: student app vs teacher panel).
 async function runAcceptance(browser, bundle, tests, deadlineMs) {
+  const pick = typeof bundle === 'function' ? bundle : () => ({ bundle, options: {} })
   const results = []
   const started = Date.now()
   let shots = 0
   for (const test of (tests || []).slice(0, 12)) {
     if (Date.now() - started > deadlineMs) { results.push({ id: test.id, title: test.title, feature: test.feature, passed: false, skipped: true, error: 'tempo del QA esaurito' }); continue }
-    const { context, page } = await openPage(browser, bundle, VIEWPORTS[2])
-    const result = { id: test.id, title: test.title, feature: test.feature, passed: true, steps: (test.steps || []).length }
+    const target = pick(test)
+    const { context, page } = await openPage(browser, target.bundle, VIEWPORTS[2], target.options)
+    const result = { id: test.id, title: test.title, feature: test.feature, app: test.app || 'app', passed: true, steps: (test.steps || []).length }
     try {
       for (const [index, step] of (test.steps || []).slice(0, 30).entries()) {
         try { await runStep(page, step, 3500) } catch (error) {

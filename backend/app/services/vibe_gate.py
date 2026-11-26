@@ -155,8 +155,8 @@ def static_issues(files: list[dict], allowed_packages: set[str] | None = None) -
     declared = declared_dependencies(files)
     available = BUILTIN_PACKAGES | declared
 
-    if "platform.json" in paths:
-        from app.services import vibe_platform_contract
+    from app.services import vibe_platform_contract
+    if vibe_platform_contract.is_platform(files):
         issues.extend(Issue(path, message, line=line, rule="platform") for path, line, message in vibe_platform_contract.generation_issues(files))
 
     app = next((f for f in files if str(f.get("path") or "") in {"App.tsx", "App.jsx"}), None)
@@ -287,6 +287,15 @@ async def check_project(files: list[dict], allowed_packages: set[str] | None = N
     built, ran = await build_check(files)
     known = {(i.file, i.line) for i in issues}
     issues.extend(i for i in built if (i.file, i.line) not in known)
+    if ran and not blocking(built):  # tsc output is noise on code esbuild cannot even parse
+        # esbuild only strips types: a component called with the wrong props, a hook given a string instead of a function,
+        # a missing `useState` import all bundle fine and crash in the browser. The real type checker catches them.
+        from app.services import vibe_qa
+        result = await vibe_qa.typecheck(files)
+        for err in vibe_qa.gate_type_errors(result)[:20]:
+            issues.append(Issue(str(err.get("file") or ""), f"TypeScript {err.get('code')}: {err.get('message')} "
+                                "(allinea il codice al contratto: nomi, props e tipi devono coincidere con il file che li esporta)",
+                                line=int(err.get("line") or 0), rule="typecheck"))
     return issues, ran
 
 
