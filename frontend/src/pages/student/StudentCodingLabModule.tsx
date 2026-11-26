@@ -1034,9 +1034,17 @@ export default function StudentCodingLabModule({ sessionId, sharedProject, isTea
             const offset = Math.max(0, Number(payload.offset) || 0)
             result = { items: rows.slice(offset, offset + 50), has_more: rows.length > offset + 50 }
           } else if (payload.action === 'save') {
-            const record: PlatformRecord = { id: id || platformRequestId(), values: payload.values as PlatformValues, published: false, draft_changed: false, own: true, updated_at: new Date().toISOString() }
+            // Same rule as the published platform: a new record is live unless saved as a draft; edits keep visibility.
+            const existing = id ? rows.find((item) => item.id === id) : undefined
+            const published = existing ? existing.published : payload.draft !== true
+            const record: PlatformRecord = { id: id || platformRequestId(), values: payload.values as PlatformValues, published, draft_changed: false, own: true, updated_at: new Date().toISOString() }
             state.records.set(key, [record, ...rows.filter((item) => item.id !== record.id)].slice(0, 100))
             result = record
+          } else if (payload.action === 'publish') {
+            const row = rows.find((item) => item.id === id)
+            if (!row) throw new Error(tl('Record non disponibile'))
+            row.published = payload.visible !== false
+            result = row
           } else if (payload.action === 'remove') {
             state.records.set(key, rows.filter((item) => item.id !== id))
           } else if (payload.action === 'upload' && payload.file instanceof File && payload.file.size <= 10 * 1024 * 1024 && state.assets.size < 10) {
@@ -1841,6 +1849,34 @@ export default function StudentCodingLabModule({ sessionId, sharedProject, isTea
     setPlatformPublished(false)
     setPlatformOutdated(false)
   }, [selectedProjectId])
+  // A published platform follows the code: when a generation ends with new code, republish it automatically so
+  // students and «Gestisci» run the latest version. On failure the «Pubblica modifiche» button stays as fallback.
+  const wasGeneratingRef = useRef(false)
+  useEffect(() => {
+    const finished = wasGeneratingRef.current && !generating
+    wasGeneratingRef.current = generating
+    if (!finished || !selectedProjectId || !platformPublished || !canManagePlatform) return
+    const projectId = selectedProjectId
+    const timer = window.setTimeout(() => {
+      vibePlatformApi.forProject(projectId)
+        .then(async (response) => {
+          if (!response.data?.outdated || selectedProjectIdRef.current !== projectId) return
+          setPublishing(true)
+          try {
+            await vibePlatformApi.publish(projectId)
+            setPlatformOutdated(false)
+            setShareUrl(tl('Piattaforma aggiornata: studenti e «Gestisci» usano l’ultima versione.'))
+          } catch (cause) {
+            setPlatformOutdated(true)
+            setError(platformError(cause, tl('Aggiornamento della piattaforma non riuscito.')))
+          } finally {
+            setPublishing(false)
+          }
+        })
+        .catch(() => undefined)
+    }, 2500)
+    return () => window.clearTimeout(timer)
+  }, [generating, selectedProjectId, platformPublished, canManagePlatform])
   useEffect(() => {
     if (!selectedProjectId || !isPlatformProject || !canManagePlatform || generating) return
     let alive = true

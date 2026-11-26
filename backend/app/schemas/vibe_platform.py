@@ -92,6 +92,8 @@ class PlatformMemberInput(BaseModel):
 class PlatformRecordInput(BaseModel):
     values: dict[Key, FieldValue] = Field(max_length=30)
     request_id: UUID
+    # content collections: a new record saved by the teacher is live at once unless created as a draft
+    draft: bool = False
 
 
 class PlatformStateInput(BaseModel):

@@ -21,6 +21,7 @@ export type PlatformInfo = {
   session_access: boolean
   has_admin?: boolean
   outdated?: boolean
+  project_id?: string | null
   session_id?: string | null
   revision: number
   url_path: string
@@ -48,8 +49,8 @@ export const vibePlatformApi = {
   removeMember: (id: string, key: string) => api.delete(`${platformPath(id)}/members/${encodeURIComponent(key)}`),
   records: (id: string, key: string, manage: boolean, offset = 0, limit = 50) =>
     api.get<Page<PlatformRecord>>(recordsPath(id, key), { params: { manage, offset, limit } }),
-  save: (id: string, key: string, values: PlatformValues, manage: boolean, recordId?: string, requestId: string = platformRequestId()) => {
-    const data = { values, request_id: requestId }
+  save: (id: string, key: string, values: PlatformValues, manage: boolean, recordId?: string, requestId: string = platformRequestId(), draft = false) => {
+    const data = { values, request_id: requestId, draft }
     const options = { params: { manage } }
     return recordId ? api.put<PlatformRecord>(recordPath(id, key, recordId), data, options) : api.post<PlatformRecord>(recordsPath(id, key), data, options)
   },

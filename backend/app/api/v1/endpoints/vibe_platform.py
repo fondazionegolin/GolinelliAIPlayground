@@ -90,6 +90,7 @@ def _view(platform: VibePlatform, role: str):
     return {"id": platform.id, "title": platform.title, "role": role, "active": platform.active,
             "session_access": platform.session_access, "revision": platform.revision,
             "has_admin": bool(platform.admin_bundle_json), "session_id": platform.session_id,
+            "project_id": platform.project_id if role in MANAGERS else None,
             "url_path": f"/vibe/{platform.id}", "admin_path": f"/teacher/vibe-platform/{platform.id}",
             "schema": platform.schema_json}
 
@@ -467,8 +468,10 @@ async def _save_record(platform_id, key, body, db, actor, manage, record_id=None
         row = VibePlatformRecord(platform_id=platform_id, collection_key=key, actor_key=access.key, values_json=values)
         db.add(row)
         await db.flush()
-    if manage and collection.mode == "content":
-        # What the teacher saves is what students see, right away (incomplete drafts stay hidden until valid).
+    # Content: a new teacher record is live at once (unless created as a draft); editing a live record updates what
+    # students see right away; a draft or a withdrawn record stays hidden until publish(coll, id, true).
+    live = (not record_id and not body.draft) or (record_id and row.published_json is not None)
+    if manage and collection.mode == "content" and live:
         try:
             row.published_json = await _validate_values(db, platform, collection, access, values, complete=True, manage=True)
         except HTTPException:

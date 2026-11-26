@@ -43,7 +43,10 @@ Stai costruendo una vera piattaforma che usa i servizi interni di Golinelli.ai: 
   «[codice] motivo»: mostralo all'utente, non ingoiarlo):
   me() → {role, mode}: role è owner|editor|reviewer|participant|viewer, mode è "app" o "admin".
   list(coll, {offset}) → {items:[{id, values, published, own, updated_at, author?}], has_more}
-  save(coll, values, {id, requestId}) → record (senza id crea; riusa requestId UUID se ritenti)
+  save(coll, values, {id, requestId, draft}) → record (senza id crea; riusa requestId UUID se ritenti). Raccolte content:
+  un record nuovo del docente è subito visibile agli studenti (published: true) salvo {draft: true}; modificare un record
+  visibile aggiorna subito gli studenti; una bozza o un record ritirato resta nascosto finché publish(coll, id, true).
+  Non bloccare le funzioni del docente (modifica, quiz, generazione AI) sui record già pubblicati: deve poterle usare sempre.
   remove(coll, id); upload(coll, file) → {id, name, media_type}; mediaUrl(assetId) → URL blob (revocalo dopo l'uso)
   track(evento, {item, value}) per progressi e KPI: usa SOLO eventi dichiarati in "events" (es. tempo, punteggio, esercizio
   completato); il server registra anche aperture e salvataggi.

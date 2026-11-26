@@ -50,7 +50,7 @@ function documentSource(bundle: PlatformLaunch['bundle'], nonce: string) {
   }
   window.GolinelliAI = { platform: {
     list: (collection, options = {}) => call("list", {collection, offset: options.offset}),
-    save: (collection, values, options = {}) => call("save", {collection, values, recordId: options.id, requestId: options.requestId}),
+    save: (collection, values, options = {}) => call("save", {collection, values, recordId: options.id, requestId: options.requestId, draft: options.draft === true}),
     remove: (collection, recordId) => call("remove", {collection, recordId}),
     upload: (collection, file) => call("upload", {collection, file, name: file.name}),
     mediaUrl: id => call("asset", {assetId: id}).then(blob => URL.createObjectURL(blob)),
@@ -193,7 +193,7 @@ export default function VibePlatformFrame({ launch }: { launch: PlatformLaunch }
           if (!values || typeof values !== 'object' || Array.isArray(values) || JSON.stringify(values).length > 100000) throw new Error('Record non valido')
           const recordId = payload.recordId === undefined ? undefined : checked(payload.recordId, idPattern)
           const requestId = payload.requestId === undefined ? undefined : checked(payload.requestId, idPattern)
-          return (await vibePlatformApi.save(id, key, values as PlatformValues, manage, recordId, requestId)).data
+          return (await vibePlatformApi.save(id, key, values as PlatformValues, manage, recordId, requestId ?? platformRequestId(), payload.draft === true)).data
         }
         case 'remove':
           await vibePlatformApi.remove(id, key, checked(payload.recordId, idPattern), manage)

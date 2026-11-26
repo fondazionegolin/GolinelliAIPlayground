@@ -138,7 +138,7 @@ export default function VibePlatformAdminPage() {
       <SectionHeading section="/teacher/coding" subtitle={tl('Amministrazione piattaforma · Versione {0}', info.revision)}
         className="text-2xl font-semibold" subtitleClassName="text-sm text-[var(--text-secondary)]">{info.title}</SectionHeading>
       <div className="flex flex-wrap gap-2">
-        <Link to="/teacher/coding" className="ds-control inline-flex items-center px-4 py-2 text-sm">{tl('Vibe Lab')}</Link>
+        <Link to={info.project_id ? `/teacher/coding?project=${info.project_id}` : '/teacher/coding'} className="ds-control inline-flex items-center px-4 py-2 text-sm" title={tl('Torna al progetto in Vibe Lab')}>{tl('Vibe Lab')}</Link>
         <Button type="button" variant="ghost" onClick={() => void run(async () => {
           await navigator.clipboard.writeText(new URL(info.url_path, window.location.origin).href)
           setCopied(true)

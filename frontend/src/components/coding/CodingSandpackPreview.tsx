@@ -273,13 +273,13 @@ if (nativeGetUserMedia) {
 ;(window as any).GolinelliAI = {
   platform: {
     list: (collection: string, options: any = {}) => callHost('platformPreview', { action: 'list', collection, offset: options.offset }),
-    save: (collection: string, values: any, options: any = {}) => callHost('platformPreview', { action: 'save', collection, values, id: options.id }),
+    save: (collection: string, values: any, options: any = {}) => callHost('platformPreview', { action: 'save', collection, values, id: options.id, draft: options.draft === true }),
     remove: (collection: string, id: string) => callHost('platformPreview', { action: 'remove', collection, id }),
     upload: (collection: string, file: File) => callHost('platformPreview', { action: 'upload', collection, file }),
     mediaUrl: (id: string) => callHost('platformPreview', { action: 'asset', id }).then((blob: Blob) => URL.createObjectURL(blob)),
     track: () => Promise.resolve(null),
     me: () => Promise.resolve({ role: 'participant', mode: 'app' }),
-    publish: () => Promise.resolve(null),
+    publish: (collection: string, id: string, visible = true) => callHost('platformPreview', { action: 'publish', collection, id, visible }),
     activity: () => Promise.resolve([]),
     events: () => Promise.resolve({ items: [], has_more: false }),
   },
