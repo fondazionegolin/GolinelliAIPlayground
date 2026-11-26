@@ -72,7 +72,7 @@ const server = http.createServer(async (req, res) => {
         if (req.url === '/qa') return qa(input)
         const files = Array.isArray(input.files) ? input.files : []
         const ws = createWorkspace(files)
-        try { return await bundleProject(ws, files, { production: true }) } finally { ws.cleanup() }
+        try { return await bundleProject(ws, files, { production: true, entry: typeof input.entry === 'string' ? input.entry : 'App' }) } finally { ws.cleanup() }
       })
       send(200, result)
     } catch (error) { send(500, { error: String(error && error.message || error).slice(0, 300) }) }

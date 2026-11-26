@@ -75,6 +75,10 @@ class PlatformSchema(BaseModel):
         return self
 
 
+class PlatformPublishInput(BaseModel):
+    session_id: UUID | None = None
+
+
 class PlatformSettings(BaseModel):
     active: bool
     session_access: bool

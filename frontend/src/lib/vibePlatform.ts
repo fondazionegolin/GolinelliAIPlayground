@@ -19,12 +19,14 @@ export type PlatformInfo = {
   role: PlatformRole
   active: boolean
   session_access: boolean
+  has_admin?: boolean
+  session_id?: string | null
   revision: number
   url_path: string
   admin_path: string
   schema: { collections: PlatformCollection[]; events: string[] }
 }
-export type PlatformLaunch = Pick<PlatformInfo, 'id' | 'title' | 'role' | 'revision'> & { admin_path?: string; bundle: { js: string; css: string } }
+export type PlatformLaunch = Pick<PlatformInfo, 'id' | 'title' | 'role' | 'revision'> & { mode?: 'app' | 'admin'; has_admin?: boolean; admin_path?: string; bundle: { js: string; css: string } }
 type Page<T> = { items: T[]; has_more: boolean }
 
 const root = '/vibe-platforms'
@@ -34,8 +36,8 @@ const recordPath = (id: string, key: string, recordId: string) => `${recordsPath
 
 export const vibePlatformApi = {
   forProject: (projectId: string) => api.get<PlatformInfo | null>(`${root}/projects/${projectId}`),
-  publish: (projectId: string) => api.post<PlatformInfo>(`${root}/projects/${projectId}/publish`, undefined, { timeout: 85000 }),
-  launch: (id: string, requestId: string) => api.post<PlatformLaunch>(`${platformPath(id)}/launch`, undefined, { params: { request_id: requestId } }),
+  publish: (projectId: string, sessionId?: string) => api.post<PlatformInfo>(`${root}/projects/${projectId}/publish`, sessionId ? { session_id: sessionId } : undefined, { timeout: 170000 }),
+  launch: (id: string, requestId: string, admin = false) => api.post<PlatformLaunch>(`${platformPath(id)}/launch`, undefined, { params: { request_id: requestId, admin } }),
   loadState: (id: string, key: string) => api.get<{ key: string; value: unknown }>(`${platformPath(id)}/state`, { params: { key } }),
   saveState: (id: string, key: string, value: unknown) => api.put<{ key: string; value: unknown }>(`${platformPath(id)}/state`, { value }, { params: { key } }),
   deleteState: (id: string, key: string) => api.delete(`${platformPath(id)}/state`, { params: { key } }),
@@ -71,4 +73,10 @@ export const vibePlatformApi = {
 export function platformError(error: unknown, fallback: string) {
   const detail = (error as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail
   return typeof detail === 'string' ? detail : fallback
+}
+
+/** The backend asks for a session when the project is not tied to one: {code: 'session_required'}. */
+export function needsSession(error: unknown) {
+  const detail = (error as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail
+  return typeof detail === 'object' && detail !== null && (detail as { code?: string }).code === 'session_required'
 }

@@ -48,13 +48,13 @@ def available() -> bool:
     return bool(getattr(settings, "VIBE_QA_URL", ""))
 
 
-async def build_publication(files: list[dict]) -> dict | None:
+async def build_publication(files: list[dict], entry: str = "App") -> dict | None:
     url = getattr(settings, "VIBE_QA_URL", "")
     if not url:
         return None
     try:
         async with httpx.AsyncClient(timeout=75) as client:
-            response = await client.post(url.rstrip("/") + "/bundle", json={"files": files})
+            response = await client.post(url.rstrip("/") + "/bundle", json={"files": files, "entry": entry})
             response.raise_for_status()
             return response.json()
     except (httpx.HTTPError, ValueError) as exc:

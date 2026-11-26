@@ -22,6 +22,8 @@ class VibePlatform(Base):
     revision = Column(Integer, nullable=False, server_default="1")
     schema_json = Column(JSONB, nullable=False)
     bundle_json = Column(JSONB, nullable=False)
+    # Teacher back-end (Admin.tsx), served only to managers; null = generic data panel only.
+    admin_bundle_json = Column(JSONB, nullable=True)
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
 

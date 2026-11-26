@@ -4,7 +4,7 @@ import { imageToDataUrl, extractDocument, isImageFile, isVibeProjectAttachment, 
 import { vibeValidationLabel, observationVerdict, type VibeValidation } from '@/lib/vibeValidation'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { platformError, platformRequestId, vibePlatformApi, type PlatformRecord, type PlatformValues } from '@/lib/vibePlatform'
+import { needsSession, platformError, platformRequestId, vibePlatformApi, type PlatformRecord, type PlatformValues } from '@/lib/vibePlatform'
 import type { ReactNode } from 'react'
 import { EditorView } from '@codemirror/view'
 import CodeMirror, { type ReactCodeMirrorRef } from '@uiw/react-codemirror'
@@ -64,7 +64,8 @@ import { PLATFORM_REALTIME_EVENT } from '@/lib/realtimeEvents'
 import StyleDirectionPicker, { type StyleOption } from '@/components/coding/StyleDirectionPicker'
 import MlModelPicker, { ML_MODELS_PATH, buildMlModelsMarkdown } from '@/components/coding/MlModelPicker'
 import { buildMlStub, mlModelIdsFrom, type MlRuntimeModel } from '@/lib/mlRuntimeStub'
-import { mlLabApi, type MLLabProjectSummary } from '@/lib/api'
+import { mlLabApi, voiceCallsApi, type MLLabProjectSummary, type ShareTarget } from '@/lib/api'
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/design/primitives/Dialog'
 import { useMobile } from '@/hooks/useMobile'
 import { useAuthStore } from '@/stores/auth'
 import { TEACHER_PROFILE_KEY, type TeacherProfileData } from '@/hooks/useTeacherProfile'
@@ -408,6 +409,7 @@ export default function StudentCodingLabModule({ sessionId, sharedProject, isTea
   const captureWaitersRef = useRef(new Map<string, (result: { ok?: boolean; image?: string; error?: string }) => void>())
   const [visualReview, setVisualReview] = useState<{ status: 'reviewing' | 'done' | 'error'; score?: number | null; summary?: string; issues?: { severity: string; area: string; problem: string; fix: string }[]; error?: string } | null>(null)
   const [publication, setPublication] = useState<{ url: string } | null>(null)
+  const [platformSessions, setPlatformSessions] = useState<ShareTarget[] | null>(null)
   // Camera/microphone state reported by the running app: the real browser prompt appears next to the
   // address bar, far from the preview, so the page explains it (and how to undo a refusal).
   const [mediaStatus, setMediaStatus] = useState<{ kind: string; state: string; error: string } | null>(null)
@@ -1799,6 +1801,33 @@ export default function StudentCodingLabModule({ sessionId, sharedProject, isTea
     }
   }
 
+  /** One button: builds student app + teacher back-end. Without a session it asks which one to publish to. */
+  const handlePlatformPublish = async (chosen?: string) => {
+    if (!selectedProjectId) return
+    setPublishing(true)
+    setError(null)
+    try {
+      await saveCurrentFilesVersion(tl('Versione salvata prima della pubblicazione.'))
+      let response
+      try {
+        response = await vibePlatformApi.publish(selectedProjectId, chosen)
+      } catch (cause) {
+        if (!needsSession(cause)) throw cause
+        if (chosen || !sessionId) {
+          setPlatformSessions((await voiceCallsApi.shareTargets()).data)
+          return
+        }
+        response = await vibePlatformApi.publish(selectedProjectId, sessionId)
+      }
+      setPlatformSessions(null)
+      setPublication({ url: `${window.location.origin}${response.data.url_path}` })
+    } catch (cause) {
+      setError(platformError(cause, tl('Pubblicazione non riuscita.')))
+    } finally {
+      setPublishing(false)
+    }
+  }
+
   const handleManagedPlatform = async (publish: boolean) => {
     if (!selectedProjectId) return
     const projectId = selectedProjectId
@@ -2933,10 +2962,12 @@ export default function StudentCodingLabModule({ sessionId, sharedProject, isTea
                         { key: 'publish', icon: <Globe className="h-4 w-4" />, label: tl("Pubblica con un link"), hint: tl("Link pubblico e codice da incorporare"), disabled: !selectedProjectId || publishing, onSelect: () => void handlePublishProject() },
                       ] : []),
                       ...(isTeacher && selectedProject?.is_owned_by_current_user ? [
-                        files.some((file) => file.path === 'platform.json')
-                          ? { key: 'platform-publish', icon: <Globe className="h-4 w-4" />, label: tl('Pubblica come piattaforma'), disabled: publishing || generating, onSelect: () => void handleManagedPlatform(true) }
-                          : { key: 'platform-prepare', icon: <Wand2 className="h-4 w-4" />, label: tl('Prepara come piattaforma'), disabled: publishing || generating || !files.length, onSelect: () => void generateCode(selectedProjectId!, '[VIBE_PLATFORM] Adatta il progetto alla pubblicazione gestita. Definisci platform.json e collega il frontend a GolinelliAI.platform preservando le funzioni esistenti.') },
-                        { key: 'platform-admin', icon: <Code2 className="h-4 w-4" />, label: tl('Amministra piattaforma'), disabled: publishing, onSelect: () => void handleManagedPlatform(false) },
+                        ...(files.some((file) => file.path === 'platform.json') ? [
+                          { key: 'platform-publish', icon: <Globe className="h-4 w-4" />, label: tl('Pubblica'), hint: tl("App studenti e pannello docente, sulla sessione scelta"), disabled: publishing || generating, onSelect: () => void handlePlatformPublish() },
+                          { key: 'platform-admin', icon: <Code2 className="h-4 w-4" />, label: tl('Gestisci'), hint: tl("Pannello docente, dati e progressi"), disabled: publishing, onSelect: () => void handleManagedPlatform(false) },
+                        ] : [
+                          { key: 'platform-prepare', icon: <Wand2 className="h-4 w-4" />, label: tl('Prepara come piattaforma'), disabled: publishing || generating || !files.length, onSelect: () => void generateCode(selectedProjectId!, '[VIBE_PLATFORM] Trasforma il progetto in una piattaforma Golinelli.ai: App.tsx per gli studenti, Admin.tsx per il docente, platform.json per i dati. Niente login, niente dati demo; conserva le funzioni esistenti.') },
+                        ]),
                       ] : []),
                       { key: 'zip', icon: <Download className="h-4 w-4" />, label: tl("Scarica ZIP"), hint: tl("Sorgenti e Docker compose"), disabled: !selectedProjectId || downloadingZip || publishing, onSelect: () => void handleDownloadZip() },
                     ]}
@@ -3035,6 +3066,22 @@ export default function StudentCodingLabModule({ sessionId, sharedProject, isTea
             {activeWorkbench === 'preview' && publication && (
               <PublicationBanner url={publication.url} onClose={() => setPublication(null)} />
             )}
+            <Dialog open={!!platformSessions} onOpenChange={(open) => { if (!open) setPlatformSessions(null) }}>
+              <DialogContent size="md" surface="base" className="max-h-[80vh] overflow-y-auto">
+                <DialogHeader><DialogTitle>{tl("Su quale sessione pubblichi?")}</DialogTitle></DialogHeader>
+                <p className="text-sm text-[var(--text-secondary)]">{tl("Solo gli studenti della sessione scelta potranno aprire la piattaforma.")}</p>
+                <div className="mt-3 flex flex-col gap-2">
+                  {(platformSessions ?? []).length === 0 && <p className="text-sm text-[var(--text-secondary)]">{tl("Non hai sessioni attive: creane una dalla sezione Classi.")}</p>}
+                  {(platformSessions ?? []).map((target) => (
+                    <button key={target.id} type="button" disabled={publishing} onClick={() => void handlePlatformPublish(target.id)}
+                      className="ds-control flex flex-col items-start gap-0.5 rounded-2xl px-4 py-3 text-left disabled:opacity-60">
+                      <span className="text-sm font-semibold">{target.title}</span>
+                      {target.class_name && <span className="text-xs text-[var(--text-secondary)]">{target.class_name}</span>}
+                    </button>
+                  ))}
+                </div>
+              </DialogContent>
+            </Dialog>
             {activeWorkbench === 'preview' && shareUrl && (
               <div className="border-b border-[rgba(62,169,244,0.18)] bg-[rgba(62,169,244,0.075)] px-4 py-2 text-xs font-semibold text-[var(--logo-blue-strong)]">
                 {shareUrl}

@@ -278,7 +278,10 @@ if (nativeGetUserMedia) {
     upload: (collection: string, file: File) => callHost('platformPreview', { action: 'upload', collection, file }),
     mediaUrl: (id: string) => callHost('platformPreview', { action: 'asset', id }).then((blob: Blob) => URL.createObjectURL(blob)),
     track: () => Promise.resolve(null),
-    me: () => Promise.resolve({ role: 'participant' }),
+    me: () => Promise.resolve({ role: 'participant', mode: 'app' }),
+    publish: () => Promise.resolve(null),
+    activity: () => Promise.resolve([]),
+    events: () => Promise.resolve({ items: [], has_more: false }),
   },
   // Ready-made vision (face + facial features, hands, body pose), self-hosted by the platform and run locally.
   ml: {

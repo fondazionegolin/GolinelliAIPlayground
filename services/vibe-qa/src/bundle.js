@@ -14,7 +14,7 @@ const HEAVY = new Set(['three', '@react-three/fiber', '@react-three/drei', 'cann
 
 const ENTRY = `import React from 'react'
 import { createRoot } from 'react-dom/client'
-import App from './App'
+import App from './${'${ENTRY}'}'
 ${'${STYLES}'}
 class Boundary extends React.Component<{ children: React.ReactNode }, { error: any }> {
   state = { error: null as any }
@@ -25,12 +25,13 @@ class Boundary extends React.Component<{ children: React.ReactNode }, { error: a
 createRoot(document.getElementById('root')!).render(<React.StrictMode><Boundary><App /></Boundary></React.StrictMode>)
 `
 
-async function bundleProject(ws, files, { production = false } = {}) {
+async function bundleProject(ws, files, { production = false, entry = 'App' } = {}) {
+  if (!/^[A-Za-z][A-Za-z0-9_]*$/.test(entry)) entry = 'App'
   const packages = importedPackages(files)
   const heavyMissing = packages.filter((pkg) => !installed(pkg) && HEAVY.has(pkg))
   if (heavyMissing.length) return { ok: false, skipped: true, reason: 'librerie pesanti non disponibili nel QA: ' + heavyMissing.join(', '), errors: [] }
   const hasCss = fs.existsSync(path.join(ws.root, 'styles.css'))
-  fs.writeFileSync(path.join(ws.root, '__qa_entry.tsx'), ENTRY.replace("${STYLES}", hasCss ? "import './styles.css'" : ''))
+  fs.writeFileSync(path.join(ws.root, '__qa_entry.tsx'), ENTRY.replace('${ENTRY}', entry).replace("${STYLES}", hasCss ? "import './styles.css'" : ''))
   try {
     const result = await esbuild.build({
       entryPoints: [path.join(ws.root, '__qa_entry.tsx')], bundle: true, write: false, format: 'iife', platform: 'browser',

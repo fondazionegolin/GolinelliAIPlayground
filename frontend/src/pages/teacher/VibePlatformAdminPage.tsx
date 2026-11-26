@@ -4,7 +4,8 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Button, Input, SectionHeading, Select, Spinner, Textarea } from '@/design'
 import { Copy, ExternalLink, Loader2, Plus, Upload } from '@/components/icons'
 import { tl } from '@/i18n/tl'
-import { platformError, vibePlatformApi, type PlatformAsset, type PlatformMember, type PlatformRecord, type PlatformValues } from '@/lib/vibePlatform'
+import VibePlatformFrame from '@/components/coding/VibePlatformFrame'
+import { platformError, platformRequestId, vibePlatformApi, type PlatformAsset, type PlatformLaunch, type PlatformMember, type PlatformRecord, type PlatformValues } from '@/lib/vibePlatform'
 
 const roleLabels = () => ({ owner: tl('Creatore'), editor: tl('Redattore'), reviewer: tl('Revisore'), participant: tl('Partecipante'), viewer: tl('Lettore') })
 const displayValue = (value: unknown) => typeof value === 'boolean' ? (value ? tl('Sì') : tl('No')) : String(value ?? '')
@@ -18,10 +19,29 @@ function Pagination({ offset, more, onChange }: { offset: number; more: boolean;
   </div>
 }
 
+/** The teacher back-end generated with the platform (Admin.tsx), run with management rights. */
+function TeacherApp({ platformId }: { platformId: string }) {
+  const [launch, setLaunch] = useState<PlatformLaunch | null>(null)
+  const [error, setError] = useState('')
+  useEffect(() => {
+    let active = true
+    setLaunch(null)
+    setError('')
+    vibePlatformApi.launch(platformId, platformRequestId(), true)
+      .then(({ data }) => { if (active) setLaunch(data) })
+      .catch((cause) => { if (active) setError(platformError(cause, tl('Pannello non disponibile.'))) })
+    return () => { active = false }
+  }, [platformId])
+  if (error) return <p role="alert" className="text-sm text-[var(--brand-red-text)]">{error}</p>
+  if (!launch) return <div className="grid h-40 place-items-center"><Spinner /></div>
+  return <div className="flex h-[78vh] min-h-[28rem] flex-col overflow-hidden rounded-[var(--ds-radius-panel)]"><VibePlatformFrame launch={launch} /></div>
+}
+
 export default function VibePlatformAdminPage() {
   const { platformId = '' } = useParams()
   const queryClient = useQueryClient()
-  const [tab, setTab] = useState<'records' | 'assets' | 'activity' | 'access'>('records')
+  const [tab, setTab] = useState<'app' | 'records' | 'assets' | 'activity' | 'access'>('records')
+  const [tabTouched, setTabTouched] = useState(false)
   const [collectionKey, setCollectionKey] = useState('')
   const [recordOffset, setRecordOffset] = useState(0)
   const [eventOffset, setEventOffset] = useState(0)
@@ -62,6 +82,8 @@ export default function VibePlatformAdminPage() {
     setError('')
     setCopied(false)
   }, [platformId])
+
+  useEffect(() => { if (info?.has_admin && !tabTouched) setTab('app') }, [info?.has_admin, tabTouched])
 
   const refresh = () => queryClient.invalidateQueries({ queryKey: queryRoot })
   const run = async (operation: () => Promise<unknown>) => {
@@ -125,11 +147,12 @@ export default function VibePlatformAdminPage() {
       </div>
     </div>
     <nav className="ds-control flex flex-wrap gap-1 p-1" aria-label={tl('Amministrazione piattaforma')}>
-      {([['records', tl('Contenuti')], ['assets', tl('File')], ['activity', tl('Attività')], ['access', tl('Accessi')]] as const).map(([value, label]) =>
-        <Button key={value} variant="ghost" aria-pressed={tab === value} className={tab === value ? 'ds-selected' : ''} onClick={() => setTab(value)}>{label}</Button>)}
+      {([...(info.has_admin ? [['app', tl('Pannello')] as const] : []), ['records', tl('Dati')], ['assets', tl('File')], ['activity', tl('Attività')], ['access', tl('Accessi')]] as const).map(([value, label]) =>
+        <Button key={value} variant="ghost" aria-pressed={tab === value} className={tab === value ? 'ds-selected' : ''} onClick={() => { setTabTouched(true); setTab(value) }}>{label}</Button>)}
     </nav>
     {busy && <span role="status" className="flex items-center gap-2 text-sm text-[var(--text-secondary)]"><Loader2 className="h-4 w-4 animate-spin" />{tl('Salvataggio…')}</span>}
     {error && <p role="alert" className="text-sm text-[var(--brand-red-text)]">{error}</p>}
+    {tab === 'app' && info.has_admin && <TeacherApp platformId={platformId} />}
     {tab === 'records' && collection && (
       <div className="grid gap-4 lg:grid-cols-2">
         <section className="ds-panel space-y-3 rounded-[var(--ds-radius-panel)] p-4">

@@ -3,35 +3,50 @@
 MARKER = "[VIBE_PLATFORM]"
 
 CONTRACT = """
-PUBBLICAZIONE COME PIATTAFORMA GESTITA GOLINELLI.AI
-- Costruisci l'interfaccia utenti con React. Login e pannello amministrativo appartengono alla pagina Golinelli.ai che ospita l'app. Mostra i contenuti appena la sessione è disponibile e usa schermate di caricamento ed errore per il ripristino. Evita form di login, account dimostrativi e password nell'app generata.
-- Scrivi nella radice platform.json (JSON valido, pubblicato separatamente dal codice app), per esempio:
+PIATTAFORMA GOLINELLI.AI (progetto gestito)
+Stai costruendo una vera piattaforma che usa i servizi interni di Golinelli.ai: accesso, dati, ruoli, progressi. Non è una demo.
+- Due app React nello stesso progetto, entrambe con `export default function`:
+  App.tsx = app degli STUDENTI della sessione. Admin.tsx = pannello DOCENTE (back-end), invisibile agli studenti, su misura
+  del brief (esercizi, lezioni, classifica, report, gestione di un gioco, ecc.). Possono condividere componenti e stili.
+- L'accesso lo gestisce Golinelli.ai (come «Accedi con Google»): lo studente apre il link e, se è già connesso, entra; altrimenti
+  vede il login di piattaforma. Dentro le app l'utente è SEMPRE già autenticato. VIETATO: form di login o registrazione,
+  campi password, utenti o credenziali demo, costanti DEMO_*, modalità demo, localStorage/sessionStorage. Nessun dato inventato
+  nel codice: contenuti e risultati vivono nelle raccolte, che all'inizio possono essere vuote (mostra uno stato vuoto chiaro;
+  nel pannello docente un invito a creare il primo contenuto).
+- Scrivi nella radice platform.json (JSON valido), per esempio:
 {"collections":[
-  {"key":"materiali","label":"Materiali","mode":"content","fields":[
+  {"key":"lezioni","label":"Lezioni","mode":"content","fields":[
     {"key":"titolo","label":"Titolo","type":"text","required":true},
-    {"key":"descrizione","label":"Descrizione","type":"long_text"},
-    {"key":"copertina","label":"Copertina","type":"image"},
-    {"key":"dispensa","label":"Dispensa","type":"file"}]},
-  {"key":"consegne","label":"Consegne","mode":"personal","fields":[
-    {"key":"titolo","label":"Titolo","type":"text","required":true},
+    {"key":"testo","label":"Testo","type":"long_text"},
+    {"key":"copertina","label":"Copertina","type":"image"}]},
+  {"key":"risposte","label":"Risposte","mode":"personal","fields":[
+    {"key":"esercizio","label":"Esercizio","type":"text","required":true},
     {"key":"risposta","label":"Risposta","type":"long_text","required":true}]}],
-  "events":["lezione_aperta","attivita_completata"]}
-- Adatta raccolte, campi ed eventi al brief. Chiavi stabili: [a-z][a-z0-9_-]{0,47}. Tipi: text, long_text, number, boolean, image, file.
-  content: il docente prepara bozze e pubblica; gli utenti leggono le versioni pubblicate. personal: ciascun
-  partecipante legge e scrive i suoi record; l'amministratore può consultarli. community: consegne proprie
-  più contenuti approvati e pubblicati dalla moderazione. Non cambiare chiavi o tipi delle raccolte in uso.
-- Usa SOLO (window as any).GolinelliAI.platform per dati, file, ruolo ed eventi in modalità piattaforma:
-  await platform.list("materiali", {offset: 0}) → {items: [{id, values, published, own, updated_at}], has_more}
-  await platform.save("consegne", {titolo:"...", risposta:"..."}, {id: recordId, requestId})
-    → record. Ometti id per creare, riusa requestId (UUID) se ritenti lo stesso salvataggio.
-  await platform.remove("consegne", recordId); await platform.me() → {role}
-  await platform.upload("consegne", file) → {id, name, media_type}; salva id in un campo file o image.
-  await platform.mediaUrl(assetId) → URL blob per img o link di download. Revoca l'URL al termine.
-  await platform.track("lezione_aperta", {item: id, value: "facoltativo"}); usa solo eventi dichiarati.
-- I ruoli restituiti da platform.me() sono owner, editor, reviewer, participant e viewer. L'accesso amministrativo è nel pannello Golinelli.ai. Per preferenze e progressi privati sono disponibili anche GolinelliAI.loadData({key}), saveData({key,value}) e deleteData({key}).
-- Il registro server conserva aperture e operazioni persistenti. I punteggi o stati registrati dall'app sono
-  dichiarazioni dell'app. Non inserire credenziali, dati personali, soluzioni riservate o testi integrali negli eventi.
-- Evita fetch esterni, iframe, CDN, font remoti o servizi AI dal browser. Gestisci dati vuoti, caricamento
-  ed errori; i contenuti vengono normalmente aggiunti dal docente dopo la pubblicazione. Tieni eventuali asset
-  statici negli import del progetto. Per file gestiti usa mediaUrl. Solo il runtime gestito abilita questi metodi.
+  "events":["lezione_aperta","esercizio_completato"]}
+  Chiavi stabili [a-z][a-z0-9_-]{0,47}. Tipi: text, long_text, number, boolean, image, file. Modalità:
+  content: il docente scrive, gli studenti leggono (ciò che il docente salva è visibile subito agli studenti);
+  personal: ogni studente scrive e legge i propri record, il docente li legge tutti;
+  community: record propri più quelli pubblicati dal docente. Non cambiare chiavi o tipi di raccolte in uso.
+- API (unico canale: (window as any).GolinelliAI.platform; ogni metodo restituisce una Promise e può rifiutare con un messaggio
+  «[codice] motivo»: mostralo all'utente, non ingoiarlo):
+  me() → {role, mode}: role è owner|editor|reviewer|participant|viewer, mode è "app" o "admin".
+  list(coll, {offset}) → {items:[{id, values, published, own, updated_at, author?}], has_more}
+  save(coll, values, {id, requestId}) → record (senza id crea; riusa requestId UUID se ritenti)
+  remove(coll, id); upload(coll, file) → {id, name, media_type}; mediaUrl(assetId) → URL blob (revocalo dopo l'uso)
+  track(evento, {item, value}) per progressi e KPI: usa SOLO eventi dichiarati in "events" (es. tempo, punteggio, esercizio
+  completato); il server registra anche aperture e salvataggi.
+  Solo in Admin.tsx (permessi di gestione): list/save/remove operano su TUTTI i record e sulle bozze; publish(coll, id, visible);
+  activity() → [{key, name, opens, events, last_at}] (chi è entrato e quando); events({offset, person, action}) → {items, has_more}
+  (registro dettagliato). Costruisci con questi dati un cruscotto: accessi, ultimo accesso, completamenti, tempi, punteggi.
+  Per preferenze e progressi privati anche GolinelliAI.loadData({key}), saveData({key,value}), deleteData({key}).
+- Il docente che salva un record `content` lo rende subito visibile agli studenti: dopo le modifiche gli studenti vedono i
+  cambiamenti ricaricando la lista (rileggila ogni ~10 secondi con setInterval mentre la pagina è visibile).
+- Punteggi e stati inviati con track sono dichiarazioni dell'app. Non inserire credenziali, dati personali o soluzioni
+  riservate negli eventi.
+- Evita fetch esterni, iframe, CDN, font remoti o servizi AI dal browser: la piattaforma gira in una sandbox senza rete. Asset
+  statici negli import del progetto; file caricati con upload e mediaUrl. Gestisci caricamento, errore e dati vuoti.
+- Se il docente segnala che qualcosa non funziona (accesso, dati che non compaiono, pannello vuoto), controlla in ordine:
+  1) platform.json dichiara la raccolta usata dal codice, con chiavi e tipi identici; 2) l'app legge/scrive la raccolta giusta
+  e gestisce l'errore «[codice] motivo»; 3) Admin.tsx esiste e usa le API di gestione; 4) nessun login/demo/localStorage è
+  rimasto nel codice. Correggi i file; l'accesso e la sessione si regolano dal menu Pubblica/Gestisci, non dal codice.
 """

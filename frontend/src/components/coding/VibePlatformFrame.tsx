@@ -1,5 +1,5 @@
 import { useLayoutEffect, useMemo, useRef } from 'react'
-import { platformRequestId, vibePlatformApi, type FieldValue, type PlatformLaunch, type PlatformValues } from '@/lib/vibePlatform'
+import { platformError, platformRequestId, vibePlatformApi, type FieldValue, type PlatformLaunch, type PlatformValues } from '@/lib/vibePlatform'
 import { tl } from '@/i18n/tl'
 
 const marker = 'golinelli-vibe-platform'
@@ -54,7 +54,10 @@ function documentSource(bundle: PlatformLaunch['bundle'], nonce: string) {
     upload: (collection, file) => call("upload", {collection, file, name: file.name}),
     mediaUrl: id => call("asset", {assetId: id}).then(blob => URL.createObjectURL(blob)),
     track: (action, details = {}) => call("track", {event: action, item: details.item, value: details.value}),
-    me: () => call("me")
+    me: () => call("me"),
+    publish: (collection, recordId, visible = true) => call("visibility", {collection, recordId, visible}),
+    activity: () => call("activity"),
+    events: (options = {}) => call("events", {offset: options.offset, person: options.person, action: options.action})
   }};
   window.GolinelliAI.me = window.GolinelliAI.platform.me;
   window.GolinelliAI.loadData = ({key} = {}) => call("loadData", {key});
@@ -73,6 +76,7 @@ function checked(value: unknown, pattern: RegExp) {
 }
 
 export default function VibePlatformFrame({ launch }: { launch: PlatformLaunch }) {
+  const manage = launch.mode === 'admin'
   const frame = useRef<HTMLIFrameElement>(null)
   const nonce = useMemo(platformRequestId, [launch])
   const srcDoc = useMemo(() => documentSource(launch.bundle, nonce), [launch.bundle, nonce])
@@ -82,7 +86,9 @@ export default function VibePlatformFrame({ launch }: { launch: PlatformLaunch }
     let active = 0
     const run = async (action: string, payload: Record<string, unknown>) => {
       const id = launch.id
-      if (action === 'me') return { role: launch.role }
+      if (action === 'me') return { role: launch.role, mode: launch.mode ?? 'app' }
+      if (manage && action === 'activity') return (await vibePlatformApi.activity(id)).data
+      if (manage && action === 'events') return (await vibePlatformApi.events(id, Number(payload.offset) || 0, typeof payload.person === 'string' ? payload.person : undefined, typeof payload.action === 'string' ? payload.action : undefined)).data
       if (['loadData', 'saveData', 'deleteData'].includes(action)) {
         const key = checked(payload.key, /^[^\0]{1,200}$/u)
         if (action === 'loadData') return (await vibePlatformApi.loadState(id, key)).data
@@ -94,7 +100,7 @@ export default function VibePlatformFrame({ launch }: { launch: PlatformLaunch }
         if (serialized.length > 200000) throw new Error('Valore di stato troppo grande')
         return (await vibePlatformApi.saveState(id, key, payload.value ?? null)).data
       }
-      if (action === 'asset') return (await vibePlatformApi.asset(id, checked(payload.assetId, idPattern), false)).data
+      if (action === 'asset') return (await vibePlatformApi.asset(id, checked(payload.assetId, idPattern), manage)).data
       if (action === 'track') {
         if (payload.item !== undefined && typeof payload.item !== 'string') throw new Error('Evento non valido')
         const value = payload.value
@@ -105,17 +111,20 @@ export default function VibePlatformFrame({ launch }: { launch: PlatformLaunch }
       const key = checked(payload.collection, keyPattern)
       switch (action) {
         case 'list':
-          return (await vibePlatformApi.records(id, key, false, Number(payload.offset) || 0)).data
+          return (await vibePlatformApi.records(id, key, manage, Number(payload.offset) || 0)).data
         case 'save': {
           const values = payload.values
           if (!values || typeof values !== 'object' || Array.isArray(values) || JSON.stringify(values).length > 100000) throw new Error('Record non valido')
           const recordId = payload.recordId === undefined ? undefined : checked(payload.recordId, idPattern)
           const requestId = payload.requestId === undefined ? undefined : checked(payload.requestId, idPattern)
-          return (await vibePlatformApi.save(id, key, values as PlatformValues, false, recordId, requestId)).data
+          return (await vibePlatformApi.save(id, key, values as PlatformValues, manage, recordId, requestId)).data
         }
         case 'remove':
-          await vibePlatformApi.remove(id, key, checked(payload.recordId, idPattern), false)
+          await vibePlatformApi.remove(id, key, checked(payload.recordId, idPattern), manage)
           return null
+        case 'visibility':
+          if (!manage || typeof payload.visible !== 'boolean') throw new Error('Operazione non disponibile')
+          return (await vibePlatformApi.visibility(id, key, checked(payload.recordId, idPattern), payload.visible)).data
         case 'upload':
           if (!(payload.file instanceof Blob) || payload.file.size > 10 * 1024 * 1024) throw new Error('File non valido')
           return (await vibePlatformApi.upload(id, payload.file, String(payload.name || 'allegato').slice(0, 200), key)).data
@@ -139,8 +148,10 @@ export default function VibePlatformFrame({ launch }: { launch: PlatformLaunch }
         active += 1
         try {
           reply({ ok: true, result: await run(data.action, data.payload) })
-        } catch {
-          reply({ ok: false, error: tl('Operazione non riuscita o non consentita.') })
+        } catch (cause) {
+          // The server's Italian reason (403 role, 422 field, 409 conflict…) reaches the app, so it can show it and the assistant can fix it.
+          const status = (cause as { response?: { status?: number } })?.response?.status
+          reply({ ok: false, error: `${status ? `[${status}] ` : ''}${platformError(cause, tl('Operazione non riuscita o non consentita.'))}` })
         } finally {
           active -= 1
         }
@@ -152,7 +163,7 @@ export default function VibePlatformFrame({ launch }: { launch: PlatformLaunch }
       window.removeEventListener('message', link)
       port?.close()
     }
-  }, [launch, nonce])
+  }, [launch, nonce, manage])
 
   return <iframe ref={frame} srcDoc={srcDoc} sandbox="allow-scripts allow-downloads allow-forms" referrerPolicy="no-referrer"
     title={launch.title} className="min-h-0 w-full flex-1 border-0 bg-white" />

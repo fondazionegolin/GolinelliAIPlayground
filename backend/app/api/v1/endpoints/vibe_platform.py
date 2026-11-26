@@ -17,12 +17,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import StudentOrTeacher, get_student_or_teacher
 from app.core.database import get_db
+from app.core.permissions import teacher_can_access_session
 from app.models.coding import CodingProject, CodingVersion
 from app.models.enums import UserRole
 from app.models.session import SessionStudent
 from app.models.user import User
 from app.models.vibe_platform import VibePlatform, VibePlatformAsset, VibePlatformEvent, VibePlatformMember, VibePlatformRecord, VibePlatformState
-from app.schemas.vibe_platform import PlatformCollection, PlatformEventInput, PlatformMemberInput, PlatformRecordInput, PlatformSchema, PlatformSettings, PlatformStateInput
+from app.schemas.vibe_platform import PlatformCollection, PlatformEventInput, PlatformMemberInput, PlatformPublishInput, PlatformRecordInput, PlatformSchema, PlatformSettings, PlatformStateInput
 from app.services import vibe_attachments, vibe_gate, vibe_qa
 from app.services.storage_service import storage_service
 
@@ -88,6 +89,7 @@ async def _project(db: AsyncSession, actor: StudentOrTeacher, project_id: UUID, 
 def _view(platform: VibePlatform, role: str):
     return {"id": platform.id, "title": platform.title, "role": role, "active": platform.active,
             "session_access": platform.session_access, "revision": platform.revision,
+            "has_admin": bool(platform.admin_bundle_json), "session_id": platform.session_id,
             "url_path": f"/vibe/{platform.id}", "admin_path": f"/teacher/vibe-platform/{platform.id}",
             "schema": platform.schema_json}
 
@@ -169,6 +171,27 @@ async def _validate_values(db, platform, collection, access, values, *, complete
     return values
 
 
+_CODE_EXT = (".tsx", ".ts", ".jsx", ".js")
+_PLATFORM_RULES = (
+    (re.compile(r"""type\s*=\s*\{?\s*["']password["']"""), "Il login è gestito da Golinelli.ai: togli i form con password dall'app"),
+    (re.compile(r"\b(?:DEMO_[A-Z0-9_]+|[A-Z0-9_]+_DEMO)\b"), "Dati o credenziali demo non ammessi: leggi e scrivi con GolinelliAI.platform"),
+    (re.compile(r"modalit[àa]\s+demo|account\s+demo", re.I), "Niente modalità demo: la piattaforma usa gli accessi e i dati reali di Golinelli.ai"),
+    (re.compile(r"\b(?:localStorage|sessionStorage)\b"), "localStorage non è condiviso né persistente: usa GolinelliAI.platform o saveData/loadData"),
+)
+
+
+def _platform_rules(files: list[dict]) -> None:
+    """The generated apps must sit on the platform services: no own login, demo data or browser-only storage."""
+    for file in files:
+        path = str(file.get("path") or "")
+        if not path.endswith(_CODE_EXT):
+            continue
+        content = str(file.get("content") or "")
+        for pattern, message in _PLATFORM_RULES:
+            if pattern.search(content):
+                raise HTTPException(422, f"{path}: {message}")
+
+
 def _publication_input(version: CodingVersion | None):
     files = (version.source_manifest_json or {}).get("files") or [] if version else []
     manifest = next((f["content"] for f in files if f.get("path") == "platform.json"), None)
@@ -185,6 +208,7 @@ def _publication_input(version: CodingVersion | None):
     issues = vibe_gate.unsafe_imports(runtime_files)
     if issues:
         raise HTTPException(422, issues[0].message)
+    _platform_rules(runtime_files)
     return schema, runtime_files
 
 
@@ -217,10 +241,17 @@ async def project_platform(project_id: UUID, db: Db, actor: Actor):
 
 
 @router.post("/projects/{project_id}/publish")
-async def publish(project_id: UUID, db: Db, actor: Actor):
+async def publish(project_id: UUID, db: Db, actor: Actor, body: PlatformPublishInput | None = None):
     project = await _project(db, actor, project_id)
+    existing = (await db.execute(select(VibePlatform).where(VibePlatform.project_id == project_id))).scalar_one_or_none()
+    session_id = (body.session_id if body else None) or (existing.session_id if existing else None) or project.session_id
+    if session_id is None:
+        raise HTTPException(422, {"code": "session_required", "message": "Scegli la sessione a cui pubblicare la piattaforma"})
+    if not await teacher_can_access_session(db, actor.teacher, session_id):
+        raise HTTPException(403, "Sessione non consentita")
     version = await db.get(CodingVersion, project.current_version_id) if project.current_version_id else None
     schema, files = _publication_input(version)
+    has_admin = any(f["path"] in {"Admin.tsx", "Admin.jsx"} for f in files)
     version_id = version.id
     await db.commit()
     bundle = await vibe_qa.build_publication(files)
@@ -230,6 +261,16 @@ async def publish(project_id: UUID, db: Db, actor: Actor):
     js, css = bundle.get("js"), bundle.get("css", "")
     if not isinstance(js, str) or not js or not isinstance(css, str) or len(js) + len(css) > 8_000_000:
         raise HTTPException(422, "Build della piattaforma troppo grande o non valida")
+    admin_bundle = None
+    if has_admin:
+        built = await vibe_qa.build_publication(files, entry="Admin")
+        if not built or not built.get("ok"):
+            reason = built.get("reason") if built else None
+            raise HTTPException(422 if built else 503, f"Pannello docente (Admin.tsx): {reason or 'build non disponibile'}")
+        a_js, a_css = built.get("js"), built.get("css", "")
+        if not isinstance(a_js, str) or not a_js or not isinstance(a_css, str) or len(a_js) + len(a_css) > 8_000_000:
+            raise HTTPException(422, "Il pannello docente è troppo grande o non valido")
+        admin_bundle = {"js": a_js, "css": a_css}
     project = await _project(db, actor, project_id, lock=True)
     if project.current_version_id != version_id:
         raise HTTPException(409, "Il progetto è cambiato durante la build. Ripubblica la versione corrente.")
@@ -241,14 +282,16 @@ async def publish(project_id: UUID, db: Db, actor: Actor):
     if platform:
         await _check_schema_update(db, platform, schema)
         platform.revision += 1
+        platform.session_id = session_id
     else:
         platform = VibePlatform(project_id=project.id, tenant_id=project.tenant_id,
-                                session_id=project.session_id, owner_user_id=actor.teacher.id)
+                                session_id=session_id, owner_user_id=actor.teacher.id)
         db.add(platform)
     platform.title = project.title
     platform.version_id = version_id
     platform.schema_json = schema.model_dump()
     platform.bundle_json = {"js": js, "css": css}
+    platform.admin_bundle_json = admin_bundle
     await db.flush()
     db.add(_event(platform, Access(*_identity(actor), "owner"), "platform.publish"))
     await db.commit()
@@ -312,17 +355,21 @@ async def remove_member(platform_id: UUID, key: str, db: Db, actor: Actor):
 
 
 @router.post("/{platform_id}/launch")
-async def launch(platform_id: UUID, request_id: UUID, db: Db, actor: Actor):
-    platform, access = await _access(db, actor, platform_id)
+async def launch(platform_id: UUID, request_id: UUID, db: Db, actor: Actor, admin: bool = False):
+    platform, access = await _access(db, actor, platform_id, manage=admin)
     if not platform.active and access.role != "owner":
         raise HTTPException(404, "Piattaforma chiusa")
-    await db.execute(insert(VibePlatformEvent).values(
-        platform_id=platform_id, actor_key=access.key, actor_label=access.label, role=access.role,
-        action="platform.open", source="server", revision=platform.revision, request_id=request_id,
-    ).on_conflict_do_nothing(constraint="uq_vibe_platform_event_request"))
-    await db.commit()
-    return {"id": platform.id, "title": platform.title, "role": access.role,
-            "revision": platform.revision, "bundle": platform.bundle_json,
+    if admin and not platform.admin_bundle_json:
+        raise HTTPException(404, "Questa piattaforma non ha un pannello docente")
+    if not admin:
+        await db.execute(insert(VibePlatformEvent).values(
+            platform_id=platform_id, actor_key=access.key, actor_label=access.label, role=access.role,
+            action="platform.open", source="server", revision=platform.revision, request_id=request_id,
+        ).on_conflict_do_nothing(constraint="uq_vibe_platform_event_request"))
+        await db.commit()
+    return {"id": platform.id, "title": platform.title, "role": access.role, "revision": platform.revision,
+            "mode": "admin" if admin else "app", "has_admin": bool(platform.admin_bundle_json),
+            "bundle": platform.admin_bundle_json if admin else platform.bundle_json,
             **({"admin_path": f"/teacher/vibe-platform/{platform.id}"} if access.role in MANAGERS else {})}
 
 
@@ -409,8 +456,15 @@ async def _save_record(platform_id, key, body, db, actor, manage, record_id=None
         row = VibePlatformRecord(platform_id=platform_id, collection_key=key, actor_key=access.key, values_json=values)
         db.add(row)
         await db.flush()
+    if manage and collection.mode == "content":
+        # What the teacher saves is what students see, right away (incomplete drafts stay hidden until valid).
+        try:
+            row.published_json = await _validate_values(db, platform, collection, access, values, complete=True, manage=True)
+        except HTTPException:
+            pass
     db.add(_event(platform, access, action, object_key=key, object_id=row.id, request_id=body.request_id))
     await db.commit()
+    await db.refresh(row)  # server-side updated_at: reading it lazily after commit fails in async
     return _record_view(row, collection, access, manage)
 
 
