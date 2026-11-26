@@ -413,6 +413,8 @@ export default function StudentCodingLabModule({ sessionId, sharedProject, isTea
   const [platformSessions, setPlatformSessions] = useState<ShareTarget[] | null>(null)
   // Published managed platform of the open project: shows the «Gestisci» back-end button in the toolbar.
   const [platformPublished, setPlatformPublished] = useState(false)
+  // The code changed after the last publication: students and the Gestisci panel still run the old version.
+  const [platformOutdated, setPlatformOutdated] = useState(false)
   // Camera/microphone state reported by the running app: the real browser prompt appears next to the
   // address bar, far from the preview, so the page explains it (and how to undo a refusal).
   const [mediaStatus, setMediaStatus] = useState<{ kind: string; state: string; error: string } | null>(null)
@@ -1824,6 +1826,7 @@ export default function StudentCodingLabModule({ sessionId, sharedProject, isTea
       }
       setPlatformSessions(null)
       setPlatformPublished(true)
+      setPlatformOutdated(false)
       setPublication({ url: `${window.location.origin}${response.data.url_path}` })
     } catch (cause) {
       setError(platformError(cause, tl('Pubblicazione non riuscita.')))
@@ -1836,13 +1839,23 @@ export default function StudentCodingLabModule({ sessionId, sharedProject, isTea
   const canManagePlatform = Boolean(isTeacher && selectedProject && (selectedProject.is_owned_by_current_user || selectedProject.my_role === 'collaborator'))
   useEffect(() => {
     setPlatformPublished(false)
-    if (!selectedProjectId || !isPlatformProject || !canManagePlatform) return
+    setPlatformOutdated(false)
+  }, [selectedProjectId])
+  useEffect(() => {
+    if (!selectedProjectId || !isPlatformProject || !canManagePlatform || generating) return
     let alive = true
-    vibePlatformApi.forProject(selectedProjectId)
-      .then((response) => { if (alive) setPlatformPublished(Boolean(response.data)) })
-      .catch(() => undefined)
-    return () => { alive = false }
-  }, [selectedProjectId, isPlatformProject, canManagePlatform])
+    // Re-checked after every saved change (debounced): the server compares the current code with the published one.
+    const timer = window.setTimeout(() => {
+      vibePlatformApi.forProject(selectedProjectId)
+        .then((response) => {
+          if (!alive) return
+          setPlatformPublished(Boolean(response.data))
+          setPlatformOutdated(Boolean(response.data?.outdated))
+        })
+        .catch(() => undefined)
+    }, 1500)
+    return () => { alive = false; window.clearTimeout(timer) }
+  }, [selectedProjectId, isPlatformProject, canManagePlatform, generating, files, draftSavedAt])
 
   const handleManagedPlatform = async (publish: boolean) => {
     if (!selectedProjectId) return
@@ -3005,6 +3018,20 @@ export default function StudentCodingLabModule({ sessionId, sharedProject, isTea
                     title={tl("Pagina intera")}
                   />
                 </div>
+              )}
+              {platformPublished && platformOutdated && (
+                <Button
+                  tone="accent"
+                  surface="soft"
+                  size="sm"
+                  className="shrink-0 gap-1.5"
+                  disabled={publishing || generating}
+                  onClick={() => void handlePlatformPublish()}
+                  title={tl("Le ultime modifiche non sono ancora visibili agli studenti né in Gestisci: pubblicale")}
+                >
+                  {publishing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Globe className="h-4 w-4" />}
+                  {tl("Pubblica modifiche")}
+                </Button>
               )}
               {platformPublished && (
                 <Button

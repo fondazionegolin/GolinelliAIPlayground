@@ -20,6 +20,7 @@ export type PlatformInfo = {
   active: boolean
   session_access: boolean
   has_admin?: boolean
+  outdated?: boolean
   session_id?: string | null
   revision: number
   url_path: string

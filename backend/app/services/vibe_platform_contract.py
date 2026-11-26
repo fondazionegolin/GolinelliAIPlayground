@@ -55,8 +55,14 @@ Stai costruendo una vera piattaforma che usa i servizi interni di Golinelli.ai: 
   cambiamenti ricaricando la lista (rileggila ogni ~10 secondi con setInterval mentre la pagina è visibile).
 - Punteggi e stati inviati con track sono dichiarazioni dell'app. Non inserire credenziali, dati personali o soluzioni
   riservate negli eventi.
-- Evita fetch esterni, iframe, CDN, font remoti o servizi AI dal browser: la piattaforma gira in una sandbox senza rete. Asset
-  statici negli import del progetto; file caricati con upload e mediaUrl. Gestisci caricamento, errore e dati vuoti.
+- Servizi AI disponibili anche dopo la pubblicazione (addebitati all'utente collegato): GolinelliAI.chat({content, history})
+  → {response}; GolinelliAI.json({prompt, schema}) → oggetto/array già parsato; solo in Admin.tsx
+  GolinelliAI.generateImage({prompt}) → {image_url} (un data URL JPEG compatto: salvalo così com'è in un campo text del record,
+  es. copertina, e mostralo con <img src>). Usali dal pannello docente per generare contenuti (quiz, testi, immagini) e
+  salva il risultato nelle raccolte: gli studenti leggono i record, non rigenerano. Mostra uno stato «Genero…» e l'errore.
+- Niente altro accesso alla rete: no fetch esterni, iframe, CDN o font remoti (sandbox senza rete). Asset statici negli
+  import del progetto; file caricati con upload e mediaUrl. Gestisci caricamento, errore e dati vuoti.
+- Ogni modifica al codice diventa visibile a studenti e in «Gestisci» solo dopo «Pubblica modifiche» (lo fa il docente).
 - Se il docente segnala che qualcosa non funziona (accesso, dati che non compaiono, pannello vuoto), controlla in ordine:
   1) platform.json dichiara la raccolta usata dal codice, con chiavi e tipi identici; 2) l'app legge/scrive la raccolta giusta
   e gestisce l'errore «[codice] motivo»; 3) Admin.tsx esiste e usa le API di gestione; 4) nessun login/demo/localStorage è

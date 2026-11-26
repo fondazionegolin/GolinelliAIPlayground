@@ -1,6 +1,7 @@
 import { useLayoutEffect, useMemo, useRef } from 'react'
 import { platformError, platformRequestId, vibePlatformApi, type FieldValue, type PlatformLaunch, type PlatformValues } from '@/lib/vibePlatform'
 import { tl } from '@/i18n/tl'
+import { codingApi, llmApi } from '@/lib/api'
 
 const marker = 'golinelli-vibe-platform'
 
@@ -26,7 +27,7 @@ function documentSource(bundle: PlatformLaunch['bundle'], nonce: string) {
     parent.postMessage({source:"${marker}", nonce}, origin);
   });
   let next = 0;
-  function call(action, payload = {}) {
+  function call(action, payload = {}, ms = 30000) {
     return Promise.race([
       ready.then(port => new Promise((resolve, reject) => {
         const id = ++next;
@@ -39,12 +40,12 @@ function documentSource(bundle: PlatformLaunch['bundle'], nonce: string) {
         const timer = setTimeout(() => {
           port.removeEventListener("message", receive);
           reject(new Error("Richiesta scaduta"));
-        }, 30000);
+        }, ms);
         port.addEventListener("message", receive);
         port.start();
         port.postMessage({id, action, payload});
       })),
-      new Promise((_, reject) => setTimeout(() => reject(new Error("Richiesta scaduta")), 32000)),
+      new Promise((_, reject) => setTimeout(() => reject(new Error("Richiesta scaduta")), ms + 2000)),
     ]);
   }
   window.GolinelliAI = { platform: {
@@ -63,6 +64,10 @@ function documentSource(bundle: PlatformLaunch['bundle'], nonce: string) {
   window.GolinelliAI.loadData = ({key} = {}) => call("loadData", {key});
   window.GolinelliAI.saveData = ({key, value} = {}) => call("saveData", {key, value});
   window.GolinelliAI.deleteData = ({key} = {}) => call("deleteData", {key});
+  // AI services, same signatures as the Vibe Lab preview; billed to the signed-in user.
+  window.GolinelliAI.chat = ({content, history = []} = {}) => call("chat", {content, history}, 90000);
+  window.GolinelliAI.json = ({prompt, schema, history = []} = {}) => call("json", {prompt, schema, history}, 120000);
+  window.GolinelliAI.generateImage = ({prompt} = {}) => call("generateImage", {prompt}, 200000);
 })();
 </script><script nonce="${nonce}">${js}</script></body></html>`
 }
@@ -73,6 +78,67 @@ const idPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i
 function checked(value: unknown, pattern: RegExp) {
   if (typeof value !== 'string' || !pattern.test(value)) throw new Error('Parametri non validi')
   return value
+}
+
+function history(value: unknown) {
+  return (Array.isArray(value) ? value : [])
+    .filter((item): item is { role: string; content: string } => !!item && typeof item === 'object' && typeof (item as any).content === 'string')
+    .slice(-12)
+    .map((item) => ({ role: ['user', 'assistant'].includes(item.role) ? item.role : 'user', content: item.content.slice(0, 4000) }))
+}
+
+function parseLooseJson(text: string): { ok: true; value: unknown } | { ok: false; error: string } {
+  const cleaned = text.replace(/```(?:json)?/gi, '').trim()
+  const starts = [cleaned.indexOf('{'), cleaned.indexOf('[')].filter((index) => index >= 0)
+  if (!starts.length) return { ok: false, error: 'nessun oggetto JSON trovato' }
+  const end = Math.max(cleaned.lastIndexOf('}'), cleaned.lastIndexOf(']'))
+  try {
+    return { ok: true, value: JSON.parse(cleaned.slice(Math.min(...starts), end + 1)) }
+  } catch (error: any) {
+    return { ok: false, error: error?.message || 'JSON non valido' }
+  }
+}
+
+async function aiCall(action: 'chat' | 'json', payload: Record<string, unknown>) {
+  if (action === 'chat') {
+    const content = String(payload.content || '').trim()
+    if (!content) throw new Error('Messaggio vuoto')
+    return (await codingApi.aiChat({ content: content.slice(0, 8000), history: history(payload.history) })).data
+  }
+  const schema = payload.schema === undefined ? '' : (typeof payload.schema === 'string' ? payload.schema : JSON.stringify(payload.schema))
+  const instruction = `${String(payload.prompt || '').slice(0, 12000)}\n\nRispondi SOLO con JSON valido${schema ? `, con esattamente questa struttura (schema o esempio): ${schema.slice(0, 4000)}` : ''}. Nessun testo, commento o markdown fuori dal JSON.`
+  let lastError = ''
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const content = attempt === 0 ? instruction : `${instruction}\n\nIl tentativo precedente non era JSON valido (${lastError}). Restituisci solo il JSON.`
+    const response = await codingApi.aiChat({ content, history: history(payload.history) })
+    const parsed = parseLooseJson(String((response.data as { response?: string })?.response || ''))
+    if (parsed.ok) return parsed.value
+    lastError = parsed.error
+  }
+  throw new Error('Il modello non ha restituito JSON valido.')
+}
+
+/** Generated images live on the platform origin; the sandbox cannot load them, so they travel as a ~≤90 KB JPEG. */
+async function compactImage(url: string) {
+  const source = url.startsWith('/') ? `${window.location.origin}${url}` : url
+  let blob: Blob | null = null
+  for (let attempt = 0; attempt < 10 && !blob; attempt++) {
+    const response = await fetch(source, { credentials: 'include' }).catch(() => null)
+    if (response?.ok) blob = await response.blob()
+    else await new Promise((resolve) => setTimeout(resolve, 1500))
+  }
+  if (!blob) throw new Error('Immagine non disponibile')
+  const bitmap = await createImageBitmap(blob)
+  for (const [side, quality] of [[960, 0.78], [768, 0.7], [560, 0.65]] as const) {
+    const scale = Math.min(1, side / Math.max(bitmap.width, bitmap.height))
+    const canvas = document.createElement('canvas')
+    canvas.width = Math.round(bitmap.width * scale)
+    canvas.height = Math.round(bitmap.height * scale)
+    canvas.getContext('2d')!.drawImage(bitmap, 0, 0, canvas.width, canvas.height)
+    const data = canvas.toDataURL('image/jpeg', quality)
+    if (data.length <= 90000 || side === 560) return data
+  }
+  return ''
 }
 
 export default function VibePlatformFrame({ launch }: { launch: PlatformLaunch }) {
@@ -87,6 +153,16 @@ export default function VibePlatformFrame({ launch }: { launch: PlatformLaunch }
     const run = async (action: string, payload: Record<string, unknown>) => {
       const id = launch.id
       if (action === 'me') return { role: launch.role, mode: launch.mode ?? 'app' }
+      if (action === 'chat' || action === 'json') return aiCall(action, payload)
+      if (action === 'generateImage') {
+        if (!manage) throw new Error('Generazione immagini disponibile solo nel pannello docente')
+        const prompt = String(payload.prompt || '').trim().slice(0, 2000)
+        if (!prompt) throw new Error('Descrizione immagine mancante')
+        const result = (await llmApi.generateImage(prompt)).data as { image_url?: string }
+        if (typeof result?.image_url !== 'string') throw new Error('Immagine non generata')
+        // The sandbox only shows data:/blob: images: hand back a compact JPEG data URL that also fits in a record.
+        return { image_url: await compactImage(result.image_url) }
+      }
       if (manage && action === 'activity') return (await vibePlatformApi.activity(id)).data
       if (manage && action === 'events') return (await vibePlatformApi.events(id, Number(payload.offset) || 0, typeof payload.person === 'string' ? payload.person : undefined, typeof payload.action === 'string' ? payload.action : undefined)).data
       if (['loadData', 'saveData', 'deleteData'].includes(action)) {

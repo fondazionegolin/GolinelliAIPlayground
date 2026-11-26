@@ -235,9 +235,20 @@ async def _check_schema_update(db, platform, schema):
 
 @router.get("/projects/{project_id}")
 async def project_platform(project_id: UUID, db: Db, actor: Actor):
-    await _project(db, actor, project_id)
+    project = await _project(db, actor, project_id)
     platform = (await db.execute(select(VibePlatform).where(VibePlatform.project_id == project_id))).scalar_one_or_none()
-    return _view(platform, "owner") if platform else None
+    if not platform:
+        return None
+    # «outdated»: the project code moved on after the last publication, so the live apps still run the old bundle.
+    outdated = False
+    if project.current_version_id and project.current_version_id != platform.version_id:
+        current = await db.get(CodingVersion, project.current_version_id)
+        published = await db.get(CodingVersion, platform.version_id) if platform.version_id else None
+        try:
+            outdated = _publication_input(current) != _publication_input(published)
+        except HTTPException:
+            outdated = True
+    return {**_view(platform, "owner"), "outdated": outdated}
 
 
 @router.post("/projects/{project_id}/publish")
