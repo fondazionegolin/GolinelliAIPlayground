@@ -44,12 +44,27 @@ function addMissingDefaults(root) {
   try { walk(root) } catch (_) { /* best effort */ }
 }
 
+// The published app runs in a sandboxed srcdoc iframe (location = about:srcdoc, origin "null"): browser/hash
+// routers cannot build URLs there ("Failed to construct 'URL'"). Route every import of react-router-dom through a
+// shim that swaps them for the in-memory router, so generated apps keep working without code changes.
+const ROUTER_SHIM = `export * from 'react-router-dom'
+export { MemoryRouter as BrowserRouter, MemoryRouter as HashRouter, createMemoryRouter as createBrowserRouter, createMemoryRouter as createHashRouter } from 'react-router-dom'
+`
+const routerShimPlugin = (shim) => ({
+  name: 'router-shim',
+  setup(build) {
+    build.onResolve({ filter: /^react-router-dom$/ }, (args) => (args.importer === shim ? undefined : { path: shim }))
+  },
+})
+
 async function bundleProject(ws, files, { production = false, entry = 'App' } = {}) {
   if (!/^[A-Za-z][A-Za-z0-9_]*$/.test(entry)) entry = 'App'
   const packages = importedPackages(files)
   const heavyMissing = packages.filter((pkg) => !installed(pkg) && HEAVY.has(pkg))
   if (heavyMissing.length) return { ok: false, skipped: true, reason: 'librerie pesanti non disponibili nel QA: ' + heavyMissing.join(', '), errors: [] }
   addMissingDefaults(ws.root)
+  const shim = path.join(ws.root, '__router_shim.ts')
+  fs.writeFileSync(shim, ROUTER_SHIM)
   const hasCss = fs.existsSync(path.join(ws.root, 'styles.css'))
   fs.writeFileSync(path.join(ws.root, '__qa_entry.tsx'), ENTRY.replace('${ENTRY}', entry).replace("${STYLES}", hasCss ? "import './styles.css'" : ''))
   try {
@@ -60,6 +75,7 @@ async function bundleProject(ws, files, { production = false, entry = 'App' } = 
       define: { 'process.env.NODE_ENV': JSON.stringify(production ? 'production' : 'development'), global: 'window' },
       minify: production,
       nodePaths: [path.join(__dirname, '..', 'node_modules')],
+      plugins: packages.includes('react-router-dom') ? [routerShimPlugin(shim)] : [],
     })
     const js = result.outputFiles.find((f) => f.path.endsWith('.js'))
     const css = result.outputFiles.find((f) => f.path.endsWith('.css'))
