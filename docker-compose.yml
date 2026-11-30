@@ -211,8 +211,12 @@ services:
       - eduai-network
     restart: unless-stopped
 
-  # Ollama for local LLM inference (GPU optional)
+  # Ollama for local LLM inference (GPU optional). Optional, off by default: nothing talks to this
+  # container (OLLAMA_BASE_URL defaults to the host). To use it, start it with
+  #   docker compose --profile ollama up -d ollama
+  # and set OLLAMA_BASE_URL=http://ollama:11434 in .env.
   ollama:
+    profiles: ["ollama"]
     image: ollama/ollama:latest
     volumes:
       - ./data/ollama:/root/.ollama
