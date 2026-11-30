@@ -97,7 +97,7 @@ async def can_read(db: AsyncSession, row: SmartCanvas, actor: StudentOrTeacher) 
     if actor.is_student:
         s = actor.student
         return row.owner_student_id == s.id or (is_shared(row) and row.session_id == s.session_id)
-    if row.owner_id == actor.teacher.id:
+    if row.owner_id == actor.teacher.id or row.collaborator_user_id == actor.teacher.id:
         return True
     return bool(row.session_id) and await teacher_can_access_session(db, actor.teacher, row.session_id)
 
@@ -106,10 +106,15 @@ def is_owner(row: SmartCanvas, actor: StudentOrTeacher) -> bool:
     return row.owner_student_id == actor.student.id if actor.is_student else row.owner_id == actor.teacher.id
 
 
+def can_edit(row: SmartCanvas, actor: StudentOrTeacher) -> bool:
+    """Owner, or the teacher collaborator of the board (private boards are saved with PATCH)."""
+    return is_owner(row, actor) or (actor.is_teacher and row.collaborator_user_id == actor.teacher.id)
+
+
 def assistant_allowed(row: SmartCanvas, live: SessionCanvas | None, actor: StudentOrTeacher) -> bool:
     """Teacher board: only the teacher who made (and shared) it. Student board: its owner while editable, and the session's teachers."""
     if row.owner_id:
-        return not actor.is_student and row.owner_id == actor.teacher.id
+        return not actor.is_student and actor.teacher.id in (row.owner_id, row.collaborator_user_id)
     if actor.is_student:
         return row.owner_student_id == actor.student.id
     return True  # can_read already checked the teacher reaches the session
@@ -173,7 +178,7 @@ async def serialize_many(db: AsyncSession, rows: list[SmartCanvas], actor: Stude
             "id": str(r.id), "title": r.title, "shared": is_shared(r), "updated_at": (live.updated_at if live and live.updated_at and live.updated_at > r.updated_at else r.updated_at).isoformat(),
             "preview": r.preview, "message_count": len(r.messages or []), "session_id": str(r.session_id) if r.session_id else None,
             "session_title": titles.get(r.session_id), "canvas_key": r.canvas_key, "students_can_write": can_write,
-            "mine": is_owner(r, actor), "owner_type": "student" if r.owner_student_id else "teacher",
+            "mine": is_owner(r, actor), "can_edit": can_edit(r, actor), "owner_type": "student" if r.owner_student_id else "teacher",
             "owner_name": names.get(("s", r.owner_student_id)) if r.owner_student_id else names.get(("t", r.owner_id)),
             "can_chat": assistant_allowed(r, live, actor),
         }
@@ -240,7 +245,7 @@ async def list_canvases(actor: Actor, db: Db, query: str = Query(default="", max
         cond = (SmartCanvas.owner_student_id == s.id) | ((SmartCanvas.session_id == s.session_id) & SmartCanvas.canvas_key.is_not(None))
     else:
         ids = [sess.id for sess, _ in await teacher_sessions(db, actor.teacher)]
-        cond = (SmartCanvas.owner_id == actor.teacher.id) | (SmartCanvas.session_id.in_(ids) if ids else False)
+        cond = (SmartCanvas.owner_id == actor.teacher.id) | (SmartCanvas.collaborator_user_id == actor.teacher.id) | (SmartCanvas.session_id.in_(ids) if ids else False)
     statement = select(SmartCanvas).where(cond)
     if query.strip():
         statement = statement.where(SmartCanvas.title.ilike(f"%{query.strip()}%"))
@@ -283,7 +288,7 @@ async def get_canvas(canvas_id: uuid.UUID, actor: Actor, db: Db):
 @router.patch("/{canvas_id}")
 async def update_canvas(canvas_id: uuid.UUID, body: UpdateCanvas, actor: Actor, db: Db):
     row = await load(db, canvas_id, actor, lock=True)
-    if not is_owner(row, actor):
+    if not can_edit(row, actor):
         raise HTTPException(status_code=403, detail="Solo chi ha creato la lavagna può modificarla qui")
     if body.title is not None:
         row.title = body.title

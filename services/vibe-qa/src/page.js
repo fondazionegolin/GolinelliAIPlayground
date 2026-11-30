@@ -5,7 +5,7 @@ const ORIGIN = 'http://qa.local'
 
 function html(bundle, options = {}) {
   // Platform runs: which app (student «app» / teacher «admin») and the records already in the platform.
-  const setup = options.mode ? `<script>window.__qaMode=${JSON.stringify(options.mode)};window.__qaSeed=${JSON.stringify(options.seed || {}).replace(/</g, '\\u003c')};</script>` : ''
+  const setup = options.mode ? `<script>window.__qaMode=${JSON.stringify(options.mode)};window.__qaSeed=${JSON.stringify(options.seed || {}).replace(/</g, '\\u003c')};window.__qaSchema=${JSON.stringify(options.schema || null).replace(/</g, '\\u003c')};</script>` : ''
   return `<!doctype html><html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>QA</title><style>${bundle.css || ''}</style></head><body><div id="root"></div>${setup}<script>${BRIDGE}</script><script>${String(bundle.js || '').replace(/<\/script>/gi, '<\\/script>')}</script></body></html>`
 }
 

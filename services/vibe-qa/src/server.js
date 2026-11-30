@@ -36,9 +36,8 @@ function platformSeed(files) {
   const seed = {}
   const sample = (field, n) => {
     const label = String(field.label || field.key || 'valore')
-    // a text field holding structured data (e.g. «Domande (JSON)»): valid empty JSON, so the app's JSON.parse does not crash on the probe
-    if (/json/i.test(label + ' ' + field.key)) return /domand|question|opzion|option|element|item|list|array|risposte/i.test(label + ' ' + field.key) ? '[]' : '{}'
     switch (field.type) {
+      case 'json': return /domand|question|opzion|option|element|item|list|array|risposte|answers|quiz/i.test(label + ' ' + field.key) ? [] : {}
       case 'number': return n * 3
       case 'boolean': return n % 2 === 1
       case 'image': case 'file': return ''
@@ -57,6 +56,11 @@ function platformSeed(files) {
   return seed
 }
 
+function platformSchema(files) {
+  const manifest = files.find((f) => f && f.path === 'platform.json')
+  try { return manifest ? JSON.parse(String(manifest.content || '')) : null } catch (_) { return null }
+}
+
 async function qa(input) {
   const started = Date.now()
   const files = Array.isArray(input.files) ? input.files : []
@@ -72,8 +76,9 @@ async function qa(input) {
     report.build = { ok: bundle.ok, skipped: !!bundle.skipped, reason: bundle.reason || null, errors: bundle.errors || [] }
     if (adminBundle) report.adminBuild = { ok: adminBundle.ok, errors: adminBundle.errors || [] }
     if (!bundle.ok) { report.runtime = { ran: false, reason: bundle.skipped ? bundle.reason : 'build non riuscita' }; report.elapsedMs = Date.now() - started; return report }
-    const appOptions = seed !== null ? { mode: 'app', seed } : {}
-    const adminOptions = { mode: 'admin', seed: seed || {}, prefix: 'docente-' }
+    const schema = platformSchema(files)
+    const appOptions = seed !== null ? { mode: 'app', seed, schema } : {}
+    const adminOptions = { mode: 'admin', seed: seed || {}, schema, prefix: 'docente-' }
     const admin = adminBundle && adminBundle.ok ? adminBundle : null
     const b = await getBrowser()
     const viewports = []

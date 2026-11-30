@@ -26,6 +26,44 @@ const BRIDGE = `
       window.__qaStore = platformRecords;
       var uuid = function () { return 'xxxxxxxx-xxxx-4xxx-8xxx-xxxxxxxxxxxx'.replace(/x/g, function () { return (Math.random() * 16 | 0).toString(16); }); };
       var isUuid = function (v) { return typeof v === 'string' && /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(v); };
+      var schema = window.__qaSchema || null;
+      var collectionOf = function (key) { return schema && Array.isArray(schema.collections) ? schema.collections.find(function (c) { return c && c.key === key; }) : null; };
+      var LIMITS = { text: 400, long_text: 16000 };
+      function validate(key, values) {
+        if (!schema) return null;
+        var coll = collectionOf(key);
+        if (!coll) return 'Raccolta non dichiarata in platform.json: ' + key;
+        var fields = {};
+        (coll.fields || []).forEach(function (f) { fields[f.key] = f; });
+        var unknown = Object.keys(values).filter(function (k) { return !fields[k]; });
+        if (unknown.length) return 'Campi non dichiarati in platform.json: ' + unknown.join(', ');
+        for (var i = 0; i < (coll.fields || []).length; i++) {
+          var f = coll.fields[i], v = values[f.key], name = (f.label || f.key) + ' (' + f.key + ')';
+          if (v === null || v === undefined || (typeof v === 'string' && !v.trim())) { if (f.required && coll.mode === 'personal') return 'Campo obbligatorio: ' + (f.label || f.key); continue; }
+          if (LIMITS[f.type]) {
+            if (typeof v !== 'string') return name + ' è ' + f.type + ': serve una stringa' + (typeof v === 'object' ? ' — per elenchi o oggetti usa type json' : '');
+            if (v.length > LIMITS[f.type]) return name + ' è ' + f.type + ': massimo ' + LIMITS[f.type] + ' caratteri, ricevuti ' + v.length + (/^[ \\t\\n]*[[{]/.test(v) ? ' — sono dati strutturati: usa type json senza JSON.stringify' : v.indexOf('data:') === 0 ? " — è un'immagine: usa type image" : '');
+          } else if (f.type === 'number') { if (typeof v !== 'number' || !isFinite(v)) return name + ' è number: serve un numero'; }
+          else if (f.type === 'boolean') { if (typeof v !== 'boolean') return name + ' è boolean: serve true o false'; }
+          else if (f.type === 'json') {
+            var parsed = v;
+            if (typeof v === 'string') { try { parsed = JSON.parse(v); } catch (e) { return name + " è json: passa l'array o l'oggetto così com'è (senza JSON.stringify)"; } }
+            if (typeof parsed !== 'object' || parsed === null) return name + ' è json: serve un array o un oggetto';
+          } else if (f.type === 'image' && typeof v === 'string' && v.indexOf('data:') === 0) {
+            // Same rule as the server: base64 png/jpeg/webp/gif, at most 600 KB (resize before saving).
+            if (!/^data:image[/](png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(v)) return name + " è image: il data URL deve essere un'immagine png/jpeg/webp/gif in base64";
+            if (v.length > 600000) return name + " è image: immagine troppo grande (" + Math.round(v.length / 1000) + ' KB, massimo 600): ridimensionala con un canvas prima di salvarla';
+          } else if (typeof v !== 'string' || !isUuid(v)) {
+            return name + ' è ' + f.type + ": serve l'id restituito da upload" + (f.type === 'image' ? ' oppure un data URL di immagine' : '');
+          }
+        }
+        return null;
+      }
+      function normalize(key, values) {
+        var coll = collectionOf(key), out = Object.assign({}, values);
+        (coll && coll.fields || []).forEach(function (f) { if (f.type === 'json' && typeof out[f.key] === 'string' && out[f.key].trim()) out[f.key] = JSON.parse(out[f.key]); });
+        return out;
+      }
       var view = function (row) { return Object.assign({}, row, { own: mode === 'admin' ? row.owner === 'teacher' : row.owner === 'student' }); };
       return {
         list: async function (key) {
@@ -35,6 +73,10 @@ const BRIDGE = `
         },
         save: async function (key, values, options) {
           rec('platform.save');
+          // Same rules as the Golinelli.ai server: a value the published platform refuses fails here too (and is logged).
+          var problem = validate(key, values || {});
+          if (problem) { console.error('[piattaforma] salvataggio rifiutato: ' + problem); throw new Error('[422] ' + problem); }
+          values = normalize(key, values || {});
           options = options || {};
           var rows = platformRecords.get(key) || [];
           var id = isUuid(options.id) ? options.id : null;
@@ -57,7 +99,16 @@ const BRIDGE = `
         activity: async function () { rec('platform.activity'); if (mode !== 'admin') throw new Error('[403] Operazione non disponibile'); return [{ key: 's1', name: 'Studente di prova', opens: 3, events: 5, last_at: new Date().toISOString() }]; },
         events: async function () { rec('platform.events'); if (mode !== 'admin') throw new Error('[403] Operazione non disponibile'); return { items: [], has_more: false }; },
         upload: async function (key, file) {
-          rec('platform.upload'); var id = uuid(); platformAssets.set(id, file);
+          rec('platform.upload');
+          // Same rules as the server: the collection must have an image/file field; PNG, JPEG, WebP, PDF or UTF-8 text up to 10 MB.
+          var coll = collectionOf(key), problem = null;
+          if (schema && !coll) problem = 'Raccolta non dichiarata in platform.json: ' + key;
+          else if (coll && !(coll.fields || []).some(function (f) { return f.type === 'image' || f.type === 'file'; })) problem = 'La raccolta ' + key + ' non accetta allegati: aggiungi un campo type image o file';
+          else if (!file || typeof file.size !== 'number') problem = 'upload vuole un File (da <input type="file">)';
+          else if (file.size > 10 * 1024 * 1024) problem = 'File oltre 10 MB';
+          else if (!/^(image[/](png|jpeg|webp)|application[/]pdf|text[/](plain|csv))$/.test(file.type || '') && !/[.](png|jpe?g|webp|pdf|txt|csv)$/i.test(file.name || '')) problem = 'Formato supportato: PNG, JPEG, WebP, PDF e testo UTF-8';
+          if (problem) { console.error('[piattaforma] caricamento rifiutato: ' + problem); throw new Error('[422] ' + problem); }
+          var id = uuid(); platformAssets.set(id, file);
           return { id: id, name: file.name, media_type: file.type };
         },
         mediaUrl: async function (id) { rec('platform.mediaUrl'); return URL.createObjectURL(platformAssets.get(id)); },
@@ -69,7 +120,20 @@ const BRIDGE = `
     chatStream: function (a) { rec('chatStream'); var t = 'Risposta di prova dell\\'assistente.'; if (a && a.onToken) a.onToken(t, t); return tick(30).then(function () { return { response: t }; }); },
     json: function (a) { rec('json'); return tick(30).then(function () { return { items: [], text: 'dato di prova', ok: true }; }); },
     vision: function (a) { rec('vision'); return tick(30).then(function () { return { response: 'Descrizione di prova dell\\'immagine.' }; }); },
-    generateImage: function (a) { rec('generateImage'); return tick(40).then(function () { return { image_url: svg(a && a.prompt) }; }); },
+    // Rasterized like the real service (base64 JPEG), so saving it into an image field follows the server's rules.
+    generateImage: function (a) {
+      rec('generateImage');
+      return new Promise(function (resolve) {
+        var img = new Image();
+        var done = function (url) { resolve({ image_url: url }); };
+        img.onload = function () {
+          try { var c = document.createElement('canvas'); c.width = 800; c.height = 600; c.getContext('2d').drawImage(img, 0, 0); done(c.toDataURL('image/jpeg', 0.7)); }
+          catch (e) { done(svg(a && a.prompt)); }
+        };
+        img.onerror = function () { done(svg(a && a.prompt)); };
+        img.src = svg(a && a.prompt);
+      });
+    },
     places: function (a) { rec('places'); return tick(30).then(function () { return [{ name: 'Luogo di prova', label: 'Luogo di prova, Milano', lat: 45.4642, lon: 9.19, type: 'place' }]; }); },
     speak: function () { rec('speak'); return Promise.resolve(); }, stopSpeaking: function () {}, listen: function () { rec('listen'); return Promise.resolve('testo di prova'); },
     me: function () { return window.__qaMode ? window.GolinelliAI.platform.me() : Promise.resolve({ name: 'Utente di prova', role: 'teacher' }); },

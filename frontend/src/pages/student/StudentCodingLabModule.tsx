@@ -4,7 +4,7 @@ import { imageToDataUrl, extractDocument, isImageFile, isVibeProjectAttachment, 
 import { vibeValidationLabel, observationVerdict, type VibeValidation } from '@/lib/vibeValidation'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { needsSession, platformError, platformRequestId, vibePlatformApi, type PlatformRecord, type PlatformValues } from '@/lib/vibePlatform'
+import { needsSession, platformError, platformRequestId, validatePlatformValues, vibePlatformApi, type PlatformCollection, type PlatformRecord, type PlatformValues } from '@/lib/vibePlatform'
 import type { ReactNode } from 'react'
 import { EditorView } from '@codemirror/view'
 import CodeMirror, { type ReactCodeMirrorRef } from '@uiw/react-codemirror'
@@ -48,7 +48,7 @@ import {
 } from '@/components/icons'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import { codingApi, getApiAuthHeaders, llmApi, studentApi } from '@/lib/api'
+import api, { codingApi, getApiAuthHeaders, llmApi, studentApi } from '@/lib/api'
 import { cancelJob, findActiveJob, followJobStream, notifyJobsChanged } from '@/lib/backgroundJobs'
 import { editorKeymap, getEditorExtensions } from '@/components/notebook/editorConfig'
 import { Button } from '@/components/ui/button'
@@ -67,6 +67,9 @@ import MlModelPicker, { ML_MODELS_PATH, buildMlModelsMarkdown } from '@/componen
 import { buildMlStub, mlModelIdsFrom, type MlRuntimeModel } from '@/lib/mlRuntimeStub'
 import { mlLabApi, voiceCallsApi, type MLLabProjectSummary, type ShareTarget } from '@/lib/api'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/design/primitives/Dialog'
+import { SegmentedControl } from '@/design/primitives/SegmentedControl'
+import PlatformStudentPreview from '@/components/coding/PlatformStudentPreview'
+import { compactImage } from '@/components/coding/VibePlatformFrame'
 import { useMobile } from '@/hooks/useMobile'
 import { useAuthStore } from '@/stores/auth'
 import { TEACHER_PROFILE_KEY, type TeacherProfileData } from '@/hooks/useTeacherProfile'
@@ -182,7 +185,7 @@ type UpstreamStatus = {
 type PreviewApiRequest = {
   source?: 'golinelli-coding-preview'
   id?: string
-  action?: 'chat' | 'chatStream' | 'json' | 'vision' | 'places' | 'me' | 'sharedGet' | 'sharedSet' | 'sharedAppend' | 'captureResult' | 'mediaStatus' | 'mlStatus' | 'generateImage' | 'saveData' | 'loadData' | 'deleteData' | 'askAgent' | 'openExternalLink' | 'reportError' | 'platformPreview'
+  action?: 'chat' | 'chatStream' | 'json' | 'vision' | 'places' | 'me' | 'sharedGet' | 'sharedSet' | 'sharedAppend' | 'captureResult' | 'mediaStatus' | 'mlStatus' | 'generateImage' | 'saveData' | 'loadData' | 'deleteData' | 'askAgent' | 'openExternalLink' | 'reportError' | 'platformPreview' | 'teacherbotPreview'
   payload?: Record<string, unknown>
 }
 
@@ -250,6 +253,8 @@ export default function StudentCodingLabModule({ sessionId, sharedProject, isTea
   const [platformMode, setPlatformMode] = useState(false)
   const platformPreview = useRef({ records: new Map<string, PlatformRecord[]>(), assets: new Map<string, File>() })
   useEffect(() => { platformPreview.current = { records: new Map(), assets: new Map() } }, [selectedProjectId])
+  // Draft preview: one teacher conversation per embedded teacherbot.
+  const previewBotConversations = useRef(new Map<string, string>())
   const [message, setMessage] = useState('')
   // Screenshots (data URLs) and documents (extracted text) attached to the next chat request.
   const [attachedImages, setAttachedImages] = useState<string[]>([])
@@ -415,6 +420,10 @@ export default function StudentCodingLabModule({ sessionId, sharedProject, isTea
   const [platformPublished, setPlatformPublished] = useState(false)
   // The code changed after the last publication: students and the Gestisci panel still run the old version.
   const [platformOutdated, setPlatformOutdated] = useState(false)
+  // Id of the published platform: its preview is the real student app run as the «Studente di test».
+  const [platformId, setPlatformId] = useState<string | null>(null)
+  // Bumped after every publication so the student preview reloads the newest published version.
+  const [studentPreviewNonce, setStudentPreviewNonce] = useState(0)
   // Camera/microphone state reported by the running app: the real browser prompt appears next to the
   // address bar, far from the preview, so the page explains it (and how to undo a refusal).
   const [mediaStatus, setMediaStatus] = useState<{ kind: string; state: string; error: string } | null>(null)
@@ -1023,6 +1032,21 @@ export default function StudentCodingLabModule({ sessionId, sharedProject, isTea
       }
 
       try {
+        if (data.action === 'teacherbotPreview') {
+          const payload = data.payload || {}
+          const bot = String(payload.bot || '')
+          if (!/^[a-f0-9-]{36}$/i.test(bot)) throw new Error(tl('Teacherbot non valido'))
+          let result: unknown = null
+          if (payload.action === 'info') result = (await api.get(`/teacher/teacherbots/${bot}/chat-info`)).data
+          else if (payload.action === 'reset') previewBotConversations.current.delete(bot)
+          else {
+            const { data: answer } = await api.post(`/teacher/teacherbots/${bot}/chat`, { content: String(payload.content || ''), conversation_id: previewBotConversations.current.get(bot) }, { timeout: 120000 })
+            previewBotConversations.current.set(bot, answer.conversation_id)
+            result = { response: answer.content }
+          }
+          reply({ ok: true, result })
+          return
+        }
         if (data.action === 'platformPreview') {
           const payload = data.payload || {}
           const state = platformPreview.current
@@ -1037,7 +1061,18 @@ export default function StudentCodingLabModule({ sessionId, sharedProject, isTea
             // Same rule as the published platform: a new record is live unless saved as a draft; edits keep visibility.
             const existing = id ? rows.find((item) => item.id === id) : undefined
             const published = existing ? existing.published : payload.draft !== true
-            const record: PlatformRecord = { id: id || platformRequestId(), values: payload.values as PlatformValues, published, draft_changed: false, own: true, updated_at: new Date().toISOString() }
+            // Checked against platform.json with the server's rules, so a value the published platform would refuse fails here too.
+            const manifest = filesRef.current.find((file) => file.path === 'platform.json')
+            let collection: PlatformCollection | undefined
+            try { collection = (JSON.parse(manifest?.content || '{}').collections as PlatformCollection[] | undefined)?.find((item) => item.key === key) } catch { throw new Error('[422] platform.json non è JSON valido') }
+            if (!collection) throw new Error(`[404] Raccolta non dichiarata in platform.json: ${key}`)
+            const values = { ...((payload.values as Record<string, unknown>) ?? {}) }
+            validatePlatformValues(collection, values, collection.mode === 'personal')
+            for (const field of collection.fields) {
+              const value = values[field.key]
+              if (field.type === 'json' && typeof value === 'string' && value.trim()) values[field.key] = JSON.parse(value)
+            }
+            const record: PlatformRecord = { id: id || platformRequestId(), values: values as PlatformValues, published, draft_changed: false, own: true, updated_at: new Date().toISOString() }
             state.records.set(key, [record, ...rows.filter((item) => item.id !== record.id)].slice(0, 100))
             result = record
           } else if (payload.action === 'publish') {
@@ -1091,9 +1126,12 @@ export default function StudentCodingLabModule({ sessionId, sharedProject, isTea
           if (typeof imageUrl === 'string') {
             await waitForImageUrl(imageUrl)
           }
+          // Platforms get what the published platform returns (compact data URL), so saving it in an `image` field behaves the same.
+          const platformImage = typeof imageUrl === 'string' && filesRef.current.some((file) => file.path === 'platform.json')
+            ? await compactImage(imageUrl).catch(() => imageUrl) : imageUrl
           setImageJobStatus({ status: 'ready', message: tl("Immagine pronta.") })
           window.setTimeout(() => setImageJobStatus(null), 1800)
-          reply({ ok: true, result: { ...result, image_url: imageUrl } })
+          reply({ ok: true, result: { ...result, image_url: platformImage } })
           return
         }
 
@@ -1838,6 +1876,8 @@ export default function StudentCodingLabModule({ sessionId, sharedProject, isTea
       setPlatformSessions(null)
       setPlatformPublished(true)
       setPlatformOutdated(false)
+      setPlatformId(response.data.id)
+      setStudentPreviewNonce((value) => value + 1)
       setPublication({ url: `${window.location.origin}${response.data.url_path}` })
     } catch (cause) {
       setError(platformError(cause, tl('Pubblicazione non riuscita.')))
@@ -1848,9 +1888,12 @@ export default function StudentCodingLabModule({ sessionId, sharedProject, isTea
 
   const isPlatformProject = files.some((file) => file.path === 'platform.json')
   const canManagePlatform = Boolean(isTeacher && selectedProject && (selectedProject.is_owned_by_current_user || selectedProject.my_role === 'collaborator'))
+  // Student preview only for the platform's managers, once published; the draft Sandpack stays mounted (hidden) for verification.
+  const showStudentPreview = activeWorkbench === 'preview' && isPlatformProject && canManagePlatform && platformPublished && !!platformId
   useEffect(() => {
     setPlatformPublished(false)
     setPlatformOutdated(false)
+    setPlatformId(null)
   }, [selectedProjectId])
   // A published platform follows the code: when a generation ends with new code, republish it automatically so
   // students and «Gestisci» run the latest version. On failure the «Pubblica modifiche» button stays as fallback.
@@ -1868,6 +1911,7 @@ export default function StudentCodingLabModule({ sessionId, sharedProject, isTea
           try {
             await vibePlatformApi.publish(projectId)
             setPlatformOutdated(false)
+            setStudentPreviewNonce((value) => value + 1)
             setShareUrl(tl('Piattaforma aggiornata: studenti e «Gestisci» usano l’ultima versione.'))
           } catch (cause) {
             setPlatformOutdated(true)
@@ -1889,6 +1933,7 @@ export default function StudentCodingLabModule({ sessionId, sharedProject, isTea
         .then((response) => {
           if (!alive) return
           setPlatformPublished(Boolean(response.data))
+          setPlatformId(response.data?.id ?? null)
           setPlatformOutdated(Boolean(response.data?.outdated))
         })
         .catch(() => undefined)
@@ -2645,12 +2690,29 @@ export default function StudentCodingLabModule({ sessionId, sharedProject, isTea
                 {showDeepSeekDisclaimer && deepSeekConsent && (
                   <DeepSeekDisclaimer consent={deepSeekConsent} onAccept={acceptDeepSeekConsent} className="mt-3" />
                 )}
-                {isTeacher && !chatTurns && <div className="mt-3 flex flex-wrap items-center gap-2">
-                  <Button type="button" variant="ghost" density="compact" aria-pressed={platformMode} onClick={() => setPlatformMode((value) => !value)}
-                    className={platformMode ? 'ds-selected' : ''} disabled={creating || interviewing}>
-                    <Check className={platformMode ? 'h-4 w-4' : 'invisible h-4 w-4'} />{tl('Mini-piattaforma')}
-                  </Button>
-                  {platformMode && <span className="text-xs text-[var(--text-secondary)]">{tl('Dati persistenti, pannello docente e accessi Golinelli.ai.')}</span>}
+                {isTeacher && !chatTurns && <div className="mt-3 space-y-3">
+                  <SegmentedControl
+                    label={tl('Tipo di progetto')}
+                    value={platformMode ? 'platform' : 'app'}
+                    onChange={(value) => setPlatformMode(value === 'platform')}
+                    options={[
+                      { value: 'app', label: tl('App o pagina statica'), icon: <Code2 className="h-4 w-4" />, disabled: creating || interviewing },
+                      { value: 'platform', label: tl('Mini-piattaforma'), icon: <LayoutDashboard className="h-4 w-4" />, disabled: creating || interviewing },
+                    ]}
+                  />
+                  <div className="ds-well space-y-2 rounded-2xl px-4 py-3 text-sm leading-relaxed text-[var(--text-secondary)]" aria-live="polite">
+                    {platformMode ? <>
+                      <p className="font-semibold text-[var(--text-primary)]">{tl('Una mini-piattaforma ha due facce collegate')}</p>
+                      <ul className="list-disc space-y-1 pl-5">
+                        <li><strong className="text-[var(--text-primary)]">{tl('Area docente, privata:')}</strong> ci entri solo tu (e chi inviti) dal pulsante «Gestisci». Da lì aggiungi e modifichi i contenuti e vedi attività e progressi degli studenti.</li>
+                        <li><strong className="text-[var(--text-primary)]">{tl('App degli studenti:')}</strong> è ciò che vedono gli studenti della sessione che scegli. Mostra i contenuti dell’area docente: le tue modifiche li raggiungono dopo la pubblicazione.</li>
+                        <li><strong className="text-[var(--text-primary)]">{tl('Anteprima reale:')}</strong> nel Vibe Lab la vedi come uno studente di test, con gli stessi dati e le stesse regole della piattaforma pubblicata.</li>
+                      </ul>
+                    </> : <>
+                      <p className="font-semibold text-[var(--text-primary)]">{tl('Una singola app o pagina')}</p>
+                      <p>{tl('Un’app o una pagina statica con tutto il contenuto scritto nel codice: la provi qui e la condividi con la classe o con un link pubblico. Non ha un’area docente né contenuti da gestire a parte: per cambiarla la modifichi o la rigeneri. Se ti serve un’area privata per aggiornare i contenuti, scegli «Mini-piattaforma».')}</p>
+                    </>}
+                  </div>
                 </div>}
                 {!chatTurns ? (
                   <div className="mt-6 flex flex-wrap items-center gap-2">
@@ -3059,31 +3121,24 @@ export default function StudentCodingLabModule({ sessionId, sharedProject, isTea
                 </div>
               )}
               {platformPublished && platformOutdated && (
-                <Button
-                  tone="accent"
-                  surface="soft"
-                  size="sm"
-                  className="shrink-0 gap-1.5"
-                  disabled={publishing || generating}
+                <Button tone="accent" surface="soft" size="sm" className="shrink-0 gap-1.5" disabled={publishing || generating}
                   onClick={() => void handlePlatformPublish()}
-                  title={tl("Le ultime modifiche non sono ancora visibili agli studenti né in Gestisci: pubblicale")}
-                >
-                  {publishing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Globe className="h-4 w-4" />}
-                  {tl("Pubblica modifiche")}
+                  title={tl("Le ultime modifiche non sono ancora visibili agli studenti né in Gestisci: pubblicale")}>
+                  {publishing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Globe className="h-4 w-4" />}{tl("Pubblica modifiche")}
+                </Button>
+              )}
+              {isPlatformProject && !platformPublished && isTeacher && selectedProject?.is_owned_by_current_user && (
+                <Button tone="accent" surface="solid" size="sm" className="shrink-0 gap-1.5" disabled={publishing || generating || !files.length}
+                  onClick={() => void handlePlatformPublish()}
+                  title={tl("Pubblica la piattaforma: gli studenti della sessione potranno aprirla e tu potrai gestirne i contenuti")}>
+                  {publishing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Globe className="h-4 w-4" />}{tl("Pubblica")}
                 </Button>
               )}
               {platformPublished && (
-                <Button
-                  tone="accent"
-                  surface="solid"
-                  size="sm"
-                  className="shrink-0 gap-1.5"
-                  disabled={publishing}
+                <Button tone="accent" surface="solid" size="sm" className="shrink-0 gap-1.5" disabled={publishing}
                   onClick={() => void handleManagedPlatform(false)}
-                  title={tl("Pannello docente della piattaforma: contenuti, studenti e progressi")}
-                >
-                  <LayoutDashboard className="h-4 w-4" />
-                  {tl("Gestisci")}
+                  title={tl("Area docente privata: aggiungi e modifica i contenuti che gli studenti vedono dopo la pubblicazione")}>
+                  <LayoutDashboard className="h-4 w-4" />{tl("Gestisci contenuti")}
                 </Button>
               )}
               {selectedProject && (
@@ -3270,7 +3325,12 @@ export default function StudentCodingLabModule({ sessionId, sharedProject, isTea
               </div>
             </div>
             {selectedProjectId && files.length > 0 && <p role="status" className="px-3 py-1 text-xs text-[var(--text-secondary)]">{tl(vibeValidationLabel(draftDirty ? null : validation))}</p>}
-            <div className={activeWorkbench === 'preview' ? `flex min-h-0 flex-1 bg-slate-100 ${previewDevice === 'mobile' && !isMobile ? 'items-start justify-center overflow-auto p-4' : ''}` : 'hidden'}>
+            {showStudentPreview && platformId && (
+              <div className={`flex min-h-0 flex-1 flex-col bg-white ${previewDevice === 'mobile' && !isMobile ? 'mx-auto my-4 h-[844px] max-h-full w-[390px] max-w-full flex-none overflow-hidden rounded-[32px] border-[10px] border-slate-950 shadow-2xl ring-1 ring-slate-900/20' : ''}`}>
+                <PlatformStudentPreview platformId={platformId} reloadKey={studentPreviewNonce} />
+              </div>
+            )}
+            <div className={activeWorkbench === 'preview' && !showStudentPreview ? `flex min-h-0 flex-1 bg-slate-100 ${previewDevice === 'mobile' && !isMobile ? 'items-start justify-center overflow-auto p-4' : ''}` : 'hidden'}>
             {isReactPreview && files.length > 0 ? (
               <div ref={previewFrameRef} className={`relative flex min-h-0 ${previewDevice === 'mobile' && !isMobile ? 'h-[844px] max-h-full w-[390px] max-w-full shrink-0 overflow-hidden rounded-[32px] border-[10px] border-slate-950 bg-white shadow-2xl ring-1 ring-slate-900/20' : 'flex-1'}`}>
                 <CodingSandpackPreview

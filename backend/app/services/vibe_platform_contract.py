@@ -1,4 +1,5 @@
 """The contract for managed Vibe Lab applications, supplied only in platform mode."""
+import json
 import re
 
 MARKER = "[VIBE_PLATFORM]"
@@ -36,16 +37,32 @@ Stai costruendo una vera piattaforma che usa i servizi interni di Golinelli.ai: 
     {"key":"copertina","label":"Copertina","type":"image"}]},
   {"key":"risposte","label":"Risposte","mode":"personal","fields":[
     {"key":"esercizio","label":"Esercizio","type":"text","required":true},
-    {"key":"risposta","label":"Risposta","type":"long_text","required":true}]}],
+    {"key":"risposta","label":"Risposta","type":"long_text","required":true}]},
+  {"key":"quiz","label":"Quiz","mode":"content","fields":[
+    {"key":"titolo","label":"Titolo","type":"text","required":true},
+    {"key":"domande","label":"Domande","type":"json"}]}],
   "events":["lezione_aperta","esercizio_completato"]}
   Chiavi di raccolte e campi SOLO minuscole, cifre, _ o - (regola [a-z][a-z0-9_-]{0,47}): studente_id, set_id,
-  creato_il; MAI camelCase (studenteId) né maiuscole, altrimenti la pubblicazione fallisce. Tipi: text, long_text, number, boolean, image, file. Modalità:
+  creato_il; MAI camelCase (studenteId) né maiuscole, altrimenti la pubblicazione fallisce. Tipi e limiti (il server RIFIUTA con [422] ciò che non rispetta):
+  text = stringa breve ≤400 caratteri (titoli, nomi); long_text = testo ≤16000; number; boolean;
+  json = array o oggetto (quiz, domande, opzioni, risposte, elenchi): passalo così com'è, MAI JSON.stringify, e rileggilo
+  già come array/oggetto (niente JSON.parse); image = immagine: il data URL restituito da generateImage OPPURE l'id di upload
+  — mostrala con <img src={valore}> se inizia con "data:", altrimenti con l'URL di mediaUrl(id); file = id di upload (PDF, testo).
+  Mai mettere dati strutturati o immagini in un campo text.
+  RICETTA FILE SCELTI DALL'UTENTE (foto, immagini, PDF, documenti): <input type="file" accept="image/png,image/jpeg,image/webp"
+  (o "application/pdf,.txt,.csv")> con <label> visibile → const { id } = await uploadAsset(coll, file) (da hooks/useAsset.ts,
+  fornito) → salva QUELL'id nel campo image/file del record. Per mostrarlo: const src = useAssetUrl(record.immagine). MAI salvare
+  il risultato di mediaUrl (è un blob: temporaneo che il server rifiuta), MAI FileReader/base64 per file dell'utente, MAI URL
+  esterni. Nomi dei campi senza «_url» (immagine, scheda_pdf). Mostra nome del file, stato «Caricamento…» ed eventuale errore.
+  La raccolta che riceve allegati DEVE avere un campo type image o file.
+  Formati accettati: PNG, JPEG, WebP, PDF, testo UTF-8, max 10 MB. Modalità:
   content: il docente scrive, gli studenti leggono (ciò che il docente salva è visibile subito agli studenti);
   personal: ogni studente scrive e legge i propri record, il docente li legge tutti;
   community: record propri più quelli pubblicati dal docente. Non cambiare chiavi o tipi di raccolte in uso.
 - API (unico canale: (window as any).GolinelliAI.platform; ogni metodo restituisce una Promise e può rifiutare con un messaggio
   «[codice] motivo»: mostralo all'utente, non ingoiarlo):
-  me() → {role, mode}: role è owner|editor|reviewer|participant|viewer, mode è "app" o "admin".
+  me() → {role, mode, name, key}: role è owner|editor|reviewer|participant|viewer, mode è "app" o "admin", name è il nome
+  VERO di chi è collegato (nickname dello studente o nome del docente), key la sua chiave tecnica.
   list(coll, {offset}) → {items:[{id, values, published, own, updated_at, author?, author_name?}], has_more}
   (in Admin.tsx author è una chiave tecnica: per mostrare chi ha scritto usa author_name)
   save(coll, values, {id, requestId, draft}) → record (senza id crea; riusa requestId UUID se ritenti). Raccolte content:
@@ -66,6 +83,28 @@ Stai costruendo una vera piattaforma che usa i servizi interni di Golinelli.ai: 
   activity() → [{key, name, opens, events, last_at}] (chi è entrato e quando); events({offset, person, action}) → {items, has_more}
   (registro dettagliato). Costruisci con questi dati un cruscotto: accessi, ultimo accesso, completamenti, tempi, punteggi.
   Per preferenze e progressi privati anche GolinelliAI.loadData({key}), saveData({key,value}), deleteData({key}).
+- IDENTITÀ E DOPPIO ACCESSO (regole fisse, non dimenticarle quando modifichi il progetto):
+  * Lo stesso utente reale entra in App.tsx (studente) o in Admin.tsx (docente, da «Gestisci»). Chi è lo dice SOLO me():
+    saluta e mostra l'utente con `(await me()).name`; non chiedere mai il nome con un campo, non usare «Studente» fisso
+    (solo come ripiego mentre me() carica).
+  * Nei record NON salvare nome o id dello studente in campi propri (studente_id, studente_nome…): il server registra già
+    l'autore di ogni record. Nei report del docente il nome si legge da `author_name` (chi ha scritto), la persona si
+    raggruppa con `author`; author è una chiave tecnica (es. «student:…»): MAI mostrarla a schermo.
+  * Il registro attività (activity/events) riporta `name`: usalo, non `key`.
+  * Se il docente chiede «mostra il nome dello studente», correggi tutti e due i lati: App.tsx (me().name) e i report di Admin.tsx (author_name).
+- STRUMENTI GOLINELLI.AI DENTRO LA PIATTAFORMA (usali quando il docente li chiede):
+  * Teacherbot in pagina: dichiara in platform.json `"teacherbots":[{"id":"<id dal catalogo>","label":"Tutor frazioni"}]`
+    (SOLO id del CATALOGO TEACHERBOT del docente, se presente in questo messaggio; mai inventarli). Nella pagina:
+    `GolinelliAI.teacherbot.info({bot: id})` → {name, synopsis, color, proactive_message} e
+    `GolinelliAI.teacherbot.chat({bot: id, content})` → {response} (testo markdown; la conversazione continua da sola: per
+    ricominciare `GolinelliAI.teacherbot.reset({bot: id})`). Costruisci un pannello chat vero nella pagina (elenco messaggi,
+    casella di testo, invio, «sta scrivendo…», errori), con il nome del bot e il messaggio iniziale proactive_message se c'è.
+    Il docente ritrova le conversazioni degli studenti nel teacherbot.
+  * Canvas intelligente: `GolinelliAI.canvas.open({title, intro, items:[{question, answer, correct_answer, correct, note}]})`
+    → {url, opened}: crea una lavagna dello studente (il docente è collaboratore) con gli esercizi e gli errori (quelli
+    sbagliati in evidenza con una scheda «Riprova») e la apre in una nuova scheda di Golinelli.ai con lo stesso accesso.
+    Chiamalo SOLO dal click di un pulsante (es. «Approfondisci nel Canvas intelligente» alla fine di un quiz), passando le
+    domande vere e le risposte date. Se opened è false mostra «Il browser ha bloccato la nuova scheda: usa il link qui sopra».
 - Il docente che salva un record `content` lo rende subito visibile agli studenti: dopo le modifiche gli studenti vedono i
   cambiamenti ricaricando la lista (rileggila ogni ~10 secondi con setInterval mentre la pagina è visibile).
 - Ogni schermata che mostra dati li RICARICA quando viene aperta (non solo all'avvio dell'app) e dopo ogni salvataggio:
@@ -75,8 +114,8 @@ Stai costruendo una vera piattaforma che usa i servizi interni di Golinelli.ai: 
 - Servizi AI disponibili anche dopo la pubblicazione (addebitati all'utente collegato): GolinelliAI.chat({content, history})
   → {response}; GolinelliAI.json({prompt, schema}) → oggetto/array già parsato (se ti serve un array accetta anche
   un oggetto che lo contiene, es. {esercizi:[...]}); solo in Admin.tsx
-  GolinelliAI.generateImage({prompt}) → {image_url} (un data URL JPEG compatto: salvalo così com'è in un campo text del record,
-  es. copertina, e mostralo con <img src>). Usali dal pannello docente per generare contenuti (quiz, testi, immagini) e
+  GolinelliAI.generateImage({prompt}) → {image_url} (un data URL JPEG compatto: salvalo così com'è in un campo di type image del
+  record, es. copertina, e mostralo con <img src>; MAI in un campo text). Usali dal pannello docente per generare contenuti (quiz, testi, immagini) e
   salva il risultato nelle raccolte: gli studenti leggono i record, non rigenerano. Mostra uno stato «Genero…» e l'errore.
 - Niente altro accesso alla rete: no fetch esterni, iframe, CDN o font remoti (sandbox senza rete). Asset statici negli
   import del progetto; file caricati con upload e mediaUrl. Gestisci caricamento, errore e dati vuoti.
@@ -93,6 +132,10 @@ Stai costruendo una vera piattaforma che usa i servizi interni di Golinelli.ai: 
 # already think in terms of the two apps, the collections and the teacher back-end instead of login pages and demo data.
 PLANNING = """
 PROGETTO PIATTAFORMA GOLINELLI.AI: l'utente è un docente che pubblicherà l'app per gli studenti della sua sessione.
+- Identità: il nome dell'utente collegato viene da me().name; l'autore dei record lo registra il server (author_name nei
+  report): mai campi «nome studente» o «id studente» nelle raccolte.
+- Strumenti di Golinelli.ai utilizzabili nella piattaforma: un teacherbot della libreria del docente come chat in pagina, e
+  un Canvas intelligente (lavagna con esercizi ed errori) che lo studente apre in una nuova scheda.
 - Due app: App.tsx per gli STUDENTI, Admin.tsx = «Gestisci», il back-end del DOCENTE (crea/modifica/pubblica contenuti,
   vede chi è entrato, progressi, tempi, punteggi). Pianifica sempre entrambe e le loro schermate.
 - L'accesso è quello di Golinelli.ai: niente login, registrazione, password, ruoli inventati o utenti demo. Ruoli = docente
@@ -123,12 +166,28 @@ NAVIGATION_RULES = (
 )
 
 
+# Identity mistakes seen in real projects: the technical author key shown as a name, or the student's identity stored by hand.
+DATA_RULES = (
+    (re.compile(r"(?:const|let)\s+(\w+)\s*=\s*await\s+[\w.()\s]*mediaUrl\([^)]*\)[\s\S]{0,240}?\b(?:set\w+|onChange|on\w+)\(\s*\1\s*\)"),
+     "Dopo upload salva nel record l'id dell'asset, non l'URL di mediaUrl (blob: temporaneo, il server lo rifiuta): "
+     "usa uploadAsset e useAssetUrl da hooks/useAsset.ts"),
+    (re.compile(r"\b\w+\s*:\s*JSON\.stringify\("),
+     "Non serializzare i dati con JSON.stringify nei record: dichiara il campo con type json in platform.json e passa l'array/oggetto così com'è"),
+)
+
+IDENTITY_RULES = (
+    (re.compile(r"\b\w*(?:nome|name)\w*\s*:\s*[^,\n}]*\.author\b(?!_name)", re.I),
+     "author è una chiave tecnica («student:…»): per il nome di chi ha scritto usa author_name, e me().name per l'utente collegato"),
+    (re.compile(r"\bstudente_(?:id|nome)\s*:\s*[^,\n}]*\b(?:nome|name)\b"),
+     "Non salvare nome o id dello studente nei record: il server registra l'autore (author/author_name)"),
+)
+
 _SAMPLE_FILE = re.compile(r"(?:^|/)(?:seed|seeds|mock|mocks|demo|sample|samples|fixtures?)(?:[-_.][^/]*)?\.(?:tsx?|jsx?|json)$", re.I)
 
 
 def rule_violations(files: list[dict], *, navigation: bool = False) -> list[tuple[str, int, str]]:
     found = []
-    rules = RULES + (NAVIGATION_RULES if navigation else ())
+    rules = RULES + IDENTITY_RULES + (DATA_RULES + NAVIGATION_RULES if navigation else ())
     for file in files:
         path = str(file.get("path") or "")
         if _SAMPLE_FILE.search(path) and len(str(file.get("content") or "").strip()) > 40:
@@ -189,6 +248,35 @@ export function useCollection<T>(load: () => Promise<T[]>, options: { pollMs?: n
 }
 """
 
+USE_ASSET_PATH = "hooks/useAsset.ts"
+USE_ASSET = """import { useEffect, useState } from 'react'
+
+/** Fornito dalla piattaforma (non riscriverlo). Campi image/file: nel record si salva SEMPRE l'id restituito da
+ *  uploadAsset (oppure il data URL di generateImage), MAI un URL. Per mostrarli: useAssetUrl(valore) → URL pronto per
+ *  <img src> o <a href> (null mentre carica o se il valore è vuoto). */
+const platform = () => (window as any).GolinelliAI.platform
+
+export async function uploadAsset(collection: string, file: File): Promise<{ id: string; name: string; media_type: string }> {
+  return platform().upload(collection, file)
+}
+
+export function useAssetUrl(value?: string | null): string | null {
+  const [url, setUrl] = useState<string | null>(value && value.startsWith('data:') ? value : null)
+  useEffect(() => {
+    if (!value) { setUrl(null); return }
+    if (value.startsWith('data:')) { setUrl(value); return }
+    let alive = true
+    let made: string | null = null
+    setUrl(null)
+    Promise.resolve(platform().mediaUrl(value)).then((next: string) => {
+      if (alive) { made = next; setUrl(next) } else if (next.startsWith('blob:')) URL.revokeObjectURL(next)
+    }).catch(() => { if (alive) setUrl(null) })
+    return () => { alive = false; if (made && made.startsWith('blob:')) URL.revokeObjectURL(made) }
+  }, [value])
+  return url
+}
+"""
+
 # Added to the architect's format in platform mode: the whole data layer is written ONCE, as shared files every writer sees.
 ARCHITECT_ADDENDUM = """
 
@@ -203,8 +291,15 @@ Tra i FILE CONDIVISI del punto 5 scrivi TU, completi e coerenti tra loro:
 - hooks/useCollection.ts è GIÀ fornito dalla piattaforma: non scriverlo e non metterlo nel piano. Firma:
   `useCollection<T>(load: () => Promise<T[]>, options?: { pollMs?: number; deps?: unknown[] }) → { items, loading, error, reload, setItems }`,
   si usa SOLO con una funzione: `useCollection(() => listLetture())`.
+- hooks/useAsset.ts è GIÀ fornito: `uploadAsset(coll, file) → {id, name, media_type}` per caricare (nel record salvi l'id) e
+  `useAssetUrl(valore) → string | null` per mostrare un campo image/file (id o data URL). Non usare mediaUrl direttamente.
+  Nomi dei campi image/file senza «_url» (immagine, scheda_pdf): contengono un id, non un indirizzo.
 Nel piano NON mettere data.ts, seed, mock o dati di esempio: le raccolte partono vuote. Admin.tsx (pannello docente) va nel piano
 come App.tsx, con le sue schermate."""
+
+
+_IMAGE_KEY = re.compile(r"(?:^|_)(?:image|immagine|img|foto|photo|picture|cover|copertina|thumbnail|avatar)(?:_url|_data)?(?:$|_)", re.I)
+_STRUCTURED_KEY = re.compile(r"(?:^|_)(?:questions|domande|options|opzioni|answers|risposte|items|elementi|quiz|steps|passaggi|choices|scelte)(?:$|_)", re.I)
 
 
 def generation_issues(files: list[dict]) -> list[tuple[str, int, str]]:
@@ -226,8 +321,35 @@ def generation_issues(files: list[dict]) -> list[tuple[str, int, str]]:
             where = ".".join(map(str, error["loc"]))
             issues.append(("platform.json", 0, f"{where}: {error['msg']}. Le chiavi di raccolte e campi sono solo minuscole, "
                                                  "cifre, _ o - (es. studente_id, non studenteId): aggiorna anche il codice che le usa"))
+    else:
+        # Field types that cannot hold what their name says (the server would refuse every real save with 422).
+        schema = json.loads(str(manifest.get("content") or "{}"))
+        for coll in schema.get("collections") or []:
+            for field in coll.get("fields") or []:
+                key, kind = str(field.get("key") or ""), field.get("type")
+                if kind in {"text", "long_text"} and _IMAGE_KEY.search(key):
+                    issues.append(("platform.json", 0, f"{coll.get('key')}.{key} è {kind} ma contiene un'immagine: dichiaralo type image "
+                                                         "(accetta il data URL di generateImage o l'id di upload) e mostralo con <img src>"))
+                elif kind == "text" and _STRUCTURED_KEY.search(key):
+                    issues.append(("platform.json", 0, f"{coll.get('key')}.{key} è text (max 400 caratteri) ma contiene un elenco: dichiaralo "
+                                                         "type json e salva l'array così com'è, senza JSON.stringify/JSON.parse"))
     paths = {str(f.get("path") or "") for f in files}
     if not paths & {"Admin.tsx", "Admin.jsx"}:
         issues.append(("Admin.tsx", 0, "manca Admin.tsx: il pannello docente («Gestisci») è obbligatorio nelle piattaforme"))
     issues.extend(rule_violations(files, navigation=True))
     return issues
+
+
+async def teacherbot_catalog(db, actor) -> str:
+    """The teacher's own teacherbots, so the assistant can embed one by its real id (never invented)."""
+    if not getattr(actor, "is_teacher", False):
+        return ""
+    from sqlalchemy import select
+    from app.models.teacherbot import Teacherbot, TeacherbotStatus
+    bots = (await db.execute(select(Teacherbot).where(Teacherbot.teacher_id == actor.teacher.id,
+        Teacherbot.status != TeacherbotStatus.ARCHIVED, Teacherbot.enable_escape_room.is_(False))
+        .order_by(Teacherbot.updated_at.desc()).limit(30))).scalars().all()
+    if not bots:
+        return "\n\nCATALOGO TEACHERBOT DEL DOCENTE: vuoto (se chiede un teacherbot in pagina, spiega che va prima creato nella sua libreria)."
+    lines = [f"- id {bot.id} · {bot.name}" + (f" — {bot.synopsis}" if bot.synopsis else "") for bot in bots]
+    return "\n\nCATALOGO TEACHERBOT DEL DOCENTE (usa questi id in platform.json \"teacherbots\"):\n" + "\n".join(lines)

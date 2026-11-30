@@ -1779,6 +1779,117 @@ async def _continue_missing_files(
     return [f for f in parsed if f["path"] in wanted]
 
 
+# --- Parallel edits: the edit call writes the plan, then several writers apply it at the same time ---------------------
+
+PARALLEL_EDIT_MIN_FILES = 4
+_SHARED_EDIT_PATH = re.compile(r"^(?:types\.tsx?|platform\.json|package\.json|styles\.css|constants?\.tsx?|(?:data|hooks|lib|utils)/.+)$")
+_EDIT_BLOCK = re.compile(r"^===\s*(FILE|PATCH|DELETE):\s*(.+?)\s*(?:===)?\s*$")
+_EDIT_END = re.compile(r"^===\s*END\s*===\s*$")
+
+
+def _edit_groups(paths: list[str], limit: int) -> list[list[str]]:
+    """A component travels with its own stylesheet; groups are then merged down to `limit` writers."""
+    groups: list[list[str]] = []
+    used: set[str] = set()
+    for path in paths:
+        if path in used:
+            continue
+        stem = path.rsplit(".", 1)[0]
+        mates = [p for p in paths if p not in used and p.rsplit(".", 1)[0] == stem]
+        used.update(mates)
+        groups.append(mates)
+    while len(groups) > limit:
+        groups.sort(key=len)
+        groups = [groups[0] + groups[1]] + groups[2:]
+    return groups
+
+
+def _keep_blocks(text: str, wanted: set[str]) -> str:
+    """Only the blocks of the files assigned to this writer (another writer owns the rest)."""
+    out: list[str] = []
+    keep = False
+    for line in text.split("\n"):
+        match = _EDIT_BLOCK.match(line)
+        if match:
+            keep = match.group(2).strip().lstrip("/") in wanted
+            if keep:
+                out.append(line)
+            continue
+        if _EDIT_END.match(line):
+            keep = False
+            continue
+        if keep:
+            out.append(line)
+    return ("\n".join(out).strip() + "\n=== END ===\n") if out else ""
+
+
+async def _edit_writer(context: str, plan_text: str, reasoning: str, mine: list[str], shared_done: str, provider: str, model: str, usage: dict) -> str:
+    prompt = (
+        f"{context}\n\nPIANO DELLA MODIFICA (deciso dall'architetto, vale per tutti gli scrittori):\n{plan_text}\n\n"
+        f"RAGIONAMENTO DELL'ARCHITETTO:\n{reasoning[-5000:]}\n"
+        + (f"\nMODIFICHE GIA' FATTE AI FILE CONDIVISI (usale cosi', non riscriverle):\n{shared_done[:30000]}\n" if shared_done else "")
+        + f"\nLAVORI IN PARALLELO con altri scrittori: tu scrivi SOLO {', '.join(mine)}. Gli altri file del piano li scrivono loro "
+        "seguendo lo stesso piano: usa alla lettera i nomi di export, props, classi e campi che il piano e i file condivisi stabiliscono.\n"
+        "Nessun ragionamento e nessun @@FILES@@: rispondi subito con i blocchi (PATCH per i file esistenti, FILE per i nuovi) e chiudi con === END ==="
+    )
+    usage["prompt_chars"] = usage.get("prompt_chars", 0) + len(prompt) + len(_codegen_prompt(model))
+    try:
+        response = await vibe_pipeline.generate(phase="edit_writer", messages=[{"role": "user", "content": prompt}],
+            system_prompt=_codegen_prompt(model), provider=provider, model=model, temperature=0.3, max_tokens=48000, allow_web_search=False)
+    except Exception as exc:  # the missing-files pass completes what a failed writer left out
+        logger.warning("parallel edit writer failed for %s (%s)", mine, exc)
+        return ""
+    text = response.content or ""
+    if "@@FILES@@" in text:
+        text = text.split("@@FILES@@", 1)[1]
+    return _keep_blocks(text, set(mine))
+
+
+async def _parallel_edit(context: str, plan: list[dict], reasoning: str, provider: str, model: str, usage: dict):
+    """Async generator in the stream protocol of the edit loop: ("status", message), ("idle", seconds) heartbeats and
+    ("chunk", text) with each writer's blocks as soon as it finishes. Shared files (types, data layer, manifest, global
+    styles) are written first, so the other writers build on their final shape."""
+    started = time.monotonic()
+    plan_text = "\n".join(f"- {item['path']}: {item['purpose']}" for item in plan)
+    paths = list(dict.fromkeys(item["path"] for item in plan if not _platform_owned_path(item["path"])))  # one line per change, one writer per file
+    shared = [p for p in paths if _SHARED_EDIT_PATH.match(p)]
+    rest = [p for p in paths if p not in shared]
+
+    async def pump(tasks: set):
+        pending = set(tasks)
+        while pending:
+            done, pending = await asyncio.wait(pending, timeout=SSE_HEARTBEAT_SECONDS, return_when=asyncio.FIRST_COMPLETED)
+            if not done:
+                yield ("idle", int(time.monotonic() - started))
+            for task in done:
+                yield ("result", task.result())
+
+    shared_done = ""
+    if shared and rest:
+        yield ("status", f"Aggiorno prima i file condivisi: {', '.join(shared)}...")
+        async for kind, value in pump({asyncio.ensure_future(_edit_writer(context, plan_text, reasoning, shared, "", provider, model, usage))}):
+            if kind == "idle":
+                yield (kind, value)
+            elif value:
+                shared_done = value
+                yield ("chunk", value)
+    elif shared:
+        rest = shared
+    groups = _edit_groups(rest, MAX_PARALLEL_WORKERS)
+    if groups:
+        yield ("status", f"{len(groups)} scrittori applicano le modifiche a {sum(map(len, groups))} file in parallelo...")
+        tasks = {asyncio.ensure_future(_edit_writer(context, plan_text, reasoning, group, shared_done, provider, model, usage)) for group in groups}
+        try:
+            async for kind, value in pump(tasks):
+                if kind == "idle":
+                    yield (kind, value)
+                elif value:
+                    yield ("chunk", value)
+        finally:
+            for task in tasks:
+                task.cancel()
+
+
 GATE_REPAIR_HEAD = """Sei un senior front-end engineer dentro Golinelli.ai. Il progetto React che ricevi NON supera il
 controllo di build deterministico della piattaforma: vedi sotto gli errori reali con file:riga. Correggili TUTTI
 facendo il MINIMO cambiamento necessario, senza cambiare cio' che l'app fa ne' ridurre le funzioni del brief.
@@ -1831,7 +1942,11 @@ async def _gate_repair(
         involved.append("App.tsx")
     if any(i.rule == "undeclared-package" for i in issues) and "package.json" in by_path and "package.json" not in involved:
         involved.append("package.json")
-    involved = involved[:6]
+    if any(i.rule == "qa-data" for i in issues):  # a refused save is a contract between manifest, data layer and the form that calls it
+        for path in ("platform.json", "data/platform.ts", "types.ts", "Admin.tsx"):
+            if path in by_path and path not in involved:
+                involved.append(path)
+    involved = involved[:7]
     issue_list = "\n".join(f"- {i.describe()}" for i in issues[:25])
     existing = "\n".join(sorted(p for p in by_path if not p.lower().endswith(".md")))
     bundle = "\n\n".join(f"=== FILE: {p} ===\n{str(by_path[p].get('content') or '')[:14000]}" for p in involved) or "(nessuno)"
@@ -1941,11 +2056,16 @@ ACCEPTANCE_AUTHOR_PROMPT = """Sei un QA engineer. Ricevi le funzioni del brief (
 Scrivi fino a 6 test di accettazione end-to-end, ognuno un percorso d'uso reale su una o piu' funzioni, nel DSL JSON:
 {"do":"click","text":"etichetta"} | {"do":"fill","label"|"placeholder":"...","value":"..."} | {"do":"select","label":"...","value":"..."} |
 {"do":"check","label":"..."} | {"do":"press","key":"Enter"} | {"do":"wait","ms":300} | {"do":"expectText","text":"..."} |
-{"do":"expectNotText","text":"..."} | {"do":"expectVisible","text":"..."|"selector":"..."} | {"do":"expectCount","selector":"...","min":N}.
+{"do":"expectNotText","text":"..."} | {"do":"expectVisible","text":"..."|"selector":"..."} | {"do":"expectCount","selector":"...","min":N} |
+{"do":"upload","label":"...","kind":"image"|"pdf"|"text"} (sceglie un file vero nel campo file con quell'etichetta, o nel primo campo file se l'etichetta manca).
 USA SOLO testi, etichette e placeholder che compaiono nel codice, copiati alla lettera. Niente azioni distruttive (elimina/reset).
-Ogni test: 3-10 passi e almeno un expect finale che prova l'esito (risultato mostrato, elemento comparso, schermata cambiata).
+Ogni test: 3-14 passi e almeno un expect finale che prova l'esito (risultato mostrato, elemento comparso, schermata cambiata).
+Se l'app ha moduli che salvano dati (GolinelliAI.platform.save, saveData), almeno un test COMPILA TUTTI I CAMPI del modulo — compresi elenchi
+(domande di quiz, opzioni), immagini e documenti da caricare (passo upload) — PREME IL BOTTONE DI SALVATAGGIO e verifica che l'elemento
+salvato compaia: il controllo applica le stesse regole del server e un salvataggio rifiutato fa fallire il test.
 Se il progetto ha Admin.tsx (piattaforma: App.tsx = studenti, Admin.tsx = pannello docente) ogni test dichiara "app": "admin" per i
-percorsi del docente (usa le etichette di Admin.tsx e delle sue schermate) o "app" per quelli degli studenti; scrivi test per entrambe.
+percorsi del docente (usa le etichette di Admin.tsx e delle sue schermate) o "app" per quelli degli studenti; scrivi test per entrambe:
+il docente CREA un contenuto completo (con quiz/immagini se previsti) e lo salva; lo studente apre un contenuto, risponde o invia il proprio lavoro.
 Nel controllo le raccolte «content» contengono gia' due elementi di prova (testi come «Titolo 1», «Titolo 2»): gli studenti possono aprirli.
 Rispondi SOLO con un array JSON: [{"id":"T1","feature":"F1","app":"app","title":"...","steps":[...]}]"""
 
@@ -2060,12 +2180,23 @@ async def _visual_critic(files: list[dict], report: dict, brief: str, provider: 
     return {"score": score, "verdict": str(data.get("verdict") or "")[:240], "defects": defects}
 
 
-async def _author_acceptance_tests(files: list[dict], reqs: list[tuple[str, str]], provider: str, model: str, previous: list[dict] | None = None) -> list[dict]:
-    code = "\n\n".join(f"=== {f['path']} ===\n{str(f.get('content') or '')[:7000]}" for f in files if str(f.get("path") or "").endswith((".tsx", ".jsx", ".ts")))[:42000]
+async def _author_acceptance_tests(files: list[dict], reqs: list[tuple[str, str]], provider: str, model: str, previous: list[dict] | None = None,
+                                   outcomes: list[dict] | None = None) -> list[dict]:
+    # Every screen must be visible to the author (labels are copied from it): UI files first, shared data files after, generous budget.
+    ui = [f for f in files if str(f.get("path") or "").endswith((".tsx", ".jsx"))]
+    other = [f for f in files if str(f.get("path") or "") in ("platform.json", "types.ts", "data/platform.ts")]
+    code = "\n\n".join(f"=== {f['path']} ===\n{str(f.get('content') or '')[:9000]}" for f in ui + other)[:110000]
     listing = "\n".join(f"- {rid}: {text}" for rid, text in reqs) or "(nessuna funzione numerata: deduci i percorsi principali dall'app)"
     try:
         before = ("\n\nTEST DEL GIRO PRECEDENTE (mantieni gli stessi percorsi d'uso, ma riscrivi i passi con le etichette del codice ATTUALE):\n"
                   + "\n".join(f"- {t.get('feature')}: {t.get('title')}" for t in previous)) if previous else ""
+        failed = [o for o in (outcomes or []) if not o.get("passed") and not o.get("skipped") and not o.get("rejected")]
+        if failed:  # a wrong label is the TEST's fault: correct it with what the page really showed
+            before += ("\n\nESITI DEL GIRO PRECEDENTE (passi falliti e controlli realmente visibili in quel momento): se il controllo giusto "
+                       "esiste con un'altra etichetta (anche diversa a seconda dello stato, es. «Pubblica opera» per un nuovo elemento e "
+                       "«Salva modifiche» in modifica), CORREGGI IL TEST usando quell'etichetta esatta.\n"
+                       + "\n".join(f"- {o.get('id')} passo {o.get('failedStep')} «{o.get('step')}»: {str(o.get('error') or '')[:120]}"
+                                    + (f" | visibili: {', '.join(o.get('visible') or [])}" if o.get("visible") else "") for o in failed[:8]))
         response = await vibe_pipeline.generate(phase="qa_author", messages=[{"role": "user", "content": f"FUNZIONI DEL BRIEF:\n{listing}\n\nCODICE:\n{code}{before}"}],
             system_prompt=ACCEPTANCE_AUTHOR_PROMPT, provider=provider, model=model, temperature=0.2, max_tokens=8000, allow_web_search=False)
         return vibe_qa.clean_tests(_extract_json_array(response.content or ""))
@@ -2099,6 +2230,7 @@ async def _quality_loop(files: list[dict], *, reqs: list[tuple[str, str]], brief
     best: dict | None = None  # {"key", "files", "card", "defects", "report"}
     current = files
     tests: list[dict] = []
+    outcomes: list[dict] = []
     stalls = 0
     try:
         for round_no in range(1, rounds + 1):
@@ -2110,7 +2242,7 @@ async def _quality_loop(files: list[dict], *, reqs: list[tuple[str, str]], brief
                 break
             yield ("sse", {"type": "status", "message": f"Controllo qualità, giro {round_no}/{rounds}: apro l'app in un browser vero (mobile, desktop e percorsi d'uso)..."})
             # Tests are rewritten every round against the CURRENT labels: a fix that renames a button must not look like a broken flow.
-            async for kind, value in _heartbeat_await(_author_acceptance_tests(current, reqs, critic[0], critic[1], previous=tests)):
+            async for kind, value in _heartbeat_await(_author_acceptance_tests(current, reqs, critic[0], critic[1], previous=tests, outcomes=outcomes)):
                 if kind == "ping": yield ("sse", {"type": "ping"})
                 else: tests = value or tests
             report = None
@@ -2122,6 +2254,7 @@ async def _quality_loop(files: list[dict], *, reqs: list[tuple[str, str]], brief
                 yield ("sse", {"type": "status", "message": "Il controllo in browser non e' disponibile: salto la verifica visiva."})
                 break
             result["ran"] = True
+            outcomes = report.get("acceptance") or []
             defects = vibe_qa.defects_from_report(report, current)
             visual = None
             async for kind, value in _heartbeat_await(_visual_critic(current, report, brief, critic[0], critic[1])):
@@ -2318,7 +2451,13 @@ ARCHITECT_FORMAT_INSTRUCTIONS = """
 
 FORMATO PER QUESTA CHIAMATA (SOSTITUISCE il "FORMATO DI OUTPUT" descritto sopra): sei l'ARCHITETTO.
 Altri worker scriveranno i componenti IN PARALLELO: tu fissi solo il contratto. NON scrivere i componenti.
-1) Brevissimo ragionamento in italiano (piano, viste, scelte di design), MASSIMO 8 righe.
+1) Ragionamento in italiano, MASSIMO 14 righe, con queste tre voci (sono la missione: il progetto deve funzionare al primo colpo
+   per un utente alle prime armi, senza che debba risolvere problemi tecnici):
+   MAPPA: ogni vista, da quale controllo ci si arriva e come si torna indietro (nessuna vista irraggiungibile o senza uscita);
+   DATI: ogni dato che si salva → dove (raccolta.campo e tipo: text/long_text/json/image/file, oppure saveData) e chi lo scrive;
+   quiz/elenchi = json, foto/immagini = image, PDF/documenti = file via upload;
+   FUNZIONI: ogni F del brief → file che la realizza. Poi in una riga la direzione visiva: pagina pulita, ordinata e leggibile
+   (colonna di lettura, gerarchia tipografica chiara, un solo colore d'accento, spazi generosi, niente decorazioni superflue).
 2) Una riga con ESATTAMENTE: @@PLAN@@
 3) Una riga per ogni file da far scrivere ai worker (App.tsx incluso, assegnato al worker 1), formato esatto:
    <worker 1-8> | <percorso> | <scopo in 3-8 parole> | <export pubblici con firma completa>
@@ -2577,9 +2716,10 @@ async def _parallel_build(user_context: str, provider: str, model: str, *, write
     shared = list(shared_parser.files)
     if platform_mode:
         # the list hook is the platform's, not a writer's: one signature for every screen
-        hook = vibe_platform_contract.USE_COLLECTION_PATH
-        shared = [f for f in shared if f["path"] != hook] + [{"path": hook, "content": vibe_platform_contract.USE_COLLECTION}]
-        plan = [item for item in plan if item["path"] != hook]
+        provided = {vibe_platform_contract.USE_COLLECTION_PATH: vibe_platform_contract.USE_COLLECTION,
+                    vibe_platform_contract.USE_ASSET_PATH: vibe_platform_contract.USE_ASSET}
+        shared = [f for f in shared if f["path"] not in provided] + [{"path": path, "content": content} for path, content in provided.items()]
+        plan = [item for item in plan if item["path"] not in provided]
     if not plan or not any(item["path"] == "App.tsx" for item in plan):
         logger.warning("parallel architect plan unusable (state=%s, plan_lines=%d); tail: %r", state, len(plan_lines), "".join(raw_parts)[-600:])
         yield ("result", {"ok": False, "raw": "".join(raw_parts)})
@@ -5146,7 +5286,7 @@ async def _run_spec(db: AsyncSession, actor: StudentOrTeacher, body: dict) -> di
         spec_system += vibe_platform_contract.PLANNING + (
             "Nella specifica: «Ruoli e permessi» = docente (Admin.tsx) e studenti (App.tsx); «Pagine / schermate» divise in "
             "App studenti e Pannello docente (schermate, non rotte); «Modello dati» = raccolte platform.json con mode e campi; "
-            "la milestone 1 è uno scheletro funzionante delle due app con raccolte vuote, MAI dati di esempio.\n")
+            "la milestone 1 è uno scheletro funzionante delle due app con raccolte vuote, MAI dati di esempio.\n") + await vibe_platform_contract.teacherbot_catalog(db, actor)
     try:
         architect, _ = await _vibe_team(db, actor.is_student)
         # Streamed with hidden thinking OFF: the spec is a rewrite of known input, and a reasoning model used to sit
@@ -6083,7 +6223,7 @@ async def _generate_project_code_stream(
     base_context = f"Titolo progetto: {project_title}{brief_context}\n\n{request_label}:\n{user_prompt}{references}{brief_reminder}"
     if (vibe_platform_contract.MARKER in (original_prompt + user_prompt)
             or any(file["path"] == "platform.json" for file in previous_files)):
-        base_context += "\n\n" + vibe_platform_contract.CONTRACT
+        base_context += "\n\n" + vibe_platform_contract.CONTRACT + await vibe_platform_contract.teacherbot_catalog(db, actor)
     architect_pair, writer_pair = await _vibe_team(db, actor.is_student)
     gen_provider, gen_model = writer_pair
     fallback_pair = architect_pair
@@ -6243,16 +6383,36 @@ async def _generate_project_code_stream(
                 return
                 yield
 
-            stream_source = _no_chunks() if parallel_used else _heartbeat_stream(lambda: _coding_generate_stream(
-                messages=[{"role": "user", "content": final_gen_user}],
-                system_prompt=_codegen_prompt(gen_model),
-                provider=gen_provider,
-                model=gen_model,
-                temperature=0.2 if is_fix else 0.4,
-                max_tokens=48000 if is_fix else 96000,
-                reasoning_sink=_count_thinking,
-            ))
+            # Edits: the single call writes the plan; when it touches many files the call stops right after the plan and
+            # parallel writers apply it (shared files first). Small edits and fixes stay on the single surgical call.
+            fanout: dict = {"plan": None, "reasoning": "", "usage": {}}
+
+            async def _edit_source():
+                inner = _heartbeat_stream(lambda: _coding_generate_stream(
+                    messages=[{"role": "user", "content": final_gen_user}],
+                    system_prompt=_codegen_prompt(gen_model),
+                    provider=gen_provider,
+                    model=gen_model,
+                    temperature=0.2 if is_fix else 0.4,
+                    max_tokens=48000 if is_fix else 96000,
+                    reasoning_sink=_count_thinking,
+                ))
+                try:
+                    async for item in inner:
+                        yield item
+                        if fanout["plan"]:
+                            break
+                finally:
+                    await inner.aclose()
+                if fanout["plan"]:
+                    async for item in _parallel_edit(final_gen_user, fanout["plan"], fanout["reasoning"], gen_provider, gen_model, fanout["usage"]):
+                        yield item
+
+            stream_source = _no_chunks() if parallel_used else _edit_source()
             async for event_kind, chunk in stream_source:
+                if event_kind == "status":
+                    yield _sse({"type": "status", "message": chunk})
+                    continue
                 if event_kind == "idle":
                     # Silent thinking phase (no answer text yet): show progress instead of a frozen UI.
                     if not full:
@@ -6278,11 +6438,20 @@ async def _generate_project_code_stream(
                             for reasoning_line in reasoning_parts:
                                 match = plan_line.match(reasoning_line)
                                 if match and "/" not in match.group(1).split(".")[-1]:
-                                    plan.append({"path": match.group(1).lstrip("/"), "purpose": match.group(2)[:160]})
+                                    path = match.group(1).lstrip("/")
+                                    same = next((item for item in plan if item["path"] == path), None)
+                                    if same:  # one line per change in the reasoning, one row per file in the plan
+                                        same["purpose"] = (same["purpose"] + "; " + match.group(2))[:240]
+                                    else:
+                                        plan.append({"path": path, "purpose": match.group(2)[:160]})
                             if plan:
                                 planned_paths = [item["path"] for item in plan[:30]]
                                 yield _sse({"type": "plan", "files": plan[:30]})
                             yield _sse({"type": "status", "message": "Piano definito. Applico le modifiche..." if is_edit else "Struttura definita. Inizio a scrivere i file..."})
+                            if is_edit and not is_fix and len({item["path"] for item in plan}) >= PARALLEL_EDIT_MIN_FILES:
+                                fanout.update(plan=plan[:30], reasoning="\n".join(reasoning_parts))
+                                buffer = ""  # what the single writer started after the plan is dropped: the parallel writers own it
+                                break
                             continue
                         reasoning_parts.append(line)
                         yield _sse({"type": "reasoning", "content": line + "\n"})
@@ -6377,7 +6546,7 @@ async def _generate_project_code_stream(
                 [{"role": "system", "content": _codegen_prompt(gen_model)}, {"role": "user", "content": final_gen_user}],
                 full,
             )
-            usage_prompt += est["prompt_tokens"]
+            usage_prompt += est["prompt_tokens"] + fanout["usage"].get("prompt_chars", 0) // 4
             usage_completion += est["completion_tokens"]
 
             output_recovered = False
@@ -6479,6 +6648,12 @@ async def _generate_project_code_stream(
             # Enforce the design tokens without a full-project model rewrite.
             if react_expected or _is_react_files(files):
                 files = _ensure_design_root(files)
+            # Platform helpers are the platform's: always present (older projects get them on their next edit), never model-written.
+            if vibe_platform_contract.is_platform(files):
+                for path, content in ((vibe_platform_contract.USE_COLLECTION_PATH, vibe_platform_contract.USE_COLLECTION),
+                                      (vibe_platform_contract.USE_ASSET_PATH, vibe_platform_contract.USE_ASSET)):
+                    if path == vibe_platform_contract.USE_ASSET_PATH or not any(f["path"] == path for f in files):
+                        files = [f for f in files if f["path"] != path] + [{"path": path, "content": content, "language": "typescript"}]
 
             # BUILD GATE: bundle the project with esbuild + Sandpack-runtime rules BEFORE saving. Syntax errors,
             # unresolved imports, missing exports, undeclared packages, src/ layout, Node/Vite-only APIs are
@@ -6540,10 +6715,35 @@ async def _generate_project_code_stream(
                         yield _sse({"type": "status", "message": f"Import corretti ({len(import_fixed)} file)."})
                     broken_imports_unresolved = _check_broken_imports(files)
 
-            # Deep checks (brief conformance, real-browser quality loop) are NOT part of the default build: a school
-            # needs a project in about a minute. They run on demand, from the «Rifinisci» command (mode "refine").
+            # Closing mission: a beginner must never receive a project that only compiles. A NEW project is compared with its brief
+            # (missing functions completed) and then used in a real browser — flows, data saves with the platform's server rules,
+            # uploads, mobile/desktop look — and fixed until it passes or stops improving. Platform edits get the same browser
+            # loop focused on the request (their failures are data the teacher cannot debug). Automatic fix turns skip it.
             conformance: dict = {"checked": 0, "gaps": [], "repaired": []}
             quality: dict = {"scorecard": None, "rounds": [], "tests": 0, "ran": False}
+            # Milestone builds («MILESTONE i di n»): the mission closes on the LAST milestone (whole brief); earlier ones stay fast.
+            platform_project = vibe_platform_contract.is_platform(files)
+            milestone = re.match(r"\s*MILESTONE (\d+) di (\d+)", user_prompt or "")
+            closing = (milestone.group(1) == milestone.group(2)) if milestone else not is_edit
+            if ((react_expected or _is_react_files(files)) and not is_fix and not gate_remaining and not broken_imports_unresolved
+                    and (closing or (platform_project and not milestone))):
+                spec_text = next((str(f.get("content") or "") for f in kb_files if str(f.get("path") or "").lower() == "spec.md"), "")
+                if closing and spec_text:
+                    async for kind, value in _conformance_stage(files, spec_text, "", writer_pair[0], writer_pair[1], brief_reminder):
+                        if kind == "sse":
+                            yield _sse(value)
+                        else:
+                            files, conformance = value
+                async for kind, value in _quality_loop(files, reqs=vibe_contract.extract_requirements(spec_text), brief=brief_context, brief_reminder=brief_reminder,
+                                                        writer=writer_pair, architect=architect_pair, run=run, rounds=QUALITY_ROUNDS if closing else 2,
+                                                        focus="" if closing else user_prompt[:600]):
+                    if kind == "sse":
+                        yield _sse(value)
+                    else:
+                        quality = value
+                        files = value["files"]
+                files, _ = _sanitize_package_json(files)
+                files, _ = _autodeclare_packages(files)
 
             if react_expected or _is_react_files(files):
                 async for kind, value in _heartbeat_await(vibe_gate.check_project(files, set(ALLOWED_NPM_PACKAGES))):

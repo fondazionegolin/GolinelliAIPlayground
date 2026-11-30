@@ -400,6 +400,11 @@ export default function StudentDashboard() {
       setActiveModule('coding')
       setShowSidebar(false)
     }
+    // A smart canvas opened from a Vibe Lab platform: /student?module=smart_canvas&board=<id>
+    if (params.get('module') === 'smart_canvas' && params.get('board')) {
+      setActiveModule('smart_canvas')
+      setShowSidebar(false)
+    }
   }, [location.search])
 
   // Handle swipe back on mobile

@@ -271,6 +271,15 @@ if (nativeGetUserMedia) {
   try { (navigator.mediaDevices as any).getUserMedia = (constraints: any) => requestMedia(constraints || { video: true }) } catch (e) { /* read-only in some browsers */ }
 }
 ;(window as any).GolinelliAI = {
+  // Draft preview of a platform: the teacherbot answers for real (as the teacher); the canvas needs the published platform.
+  teacherbot: {
+    info: (options: any = {}) => callHost('teacherbotPreview', { action: 'info', bot: options.bot }),
+    chat: (options: any = {}) => callHost('teacherbotPreview', { action: 'chat', bot: options.bot, content: options.content }, 120000),
+    reset: (options: any = {}) => callHost('teacherbotPreview', { action: 'reset', bot: options.bot }),
+  },
+  canvas: {
+    open: () => Promise.reject(new Error('Il Canvas intelligente si apre dalla piattaforma pubblicata: pubblicala e provalo dalla vista studente.')),
+  },
   platform: {
     list: (collection: string, options: any = {}) => callHost('platformPreview', { action: 'list', collection, offset: options.offset }),
     save: (collection: string, values: any, options: any = {}) => callHost('platformPreview', { action: 'save', collection, values, id: options.id, draft: options.draft === true }),
@@ -278,7 +287,7 @@ if (nativeGetUserMedia) {
     upload: (collection: string, file: File) => callHost('platformPreview', { action: 'upload', collection, file }),
     mediaUrl: (id: string) => callHost('platformPreview', { action: 'asset', id }).then((blob: Blob) => URL.createObjectURL(blob)),
     track: () => Promise.resolve(null),
-    me: () => Promise.resolve({ role: 'participant', mode: 'app' }),
+    me: () => callHost('me', {}).then((user: any) => ({ role: 'participant', mode: 'app', name: (user && user.name) || 'Studente', key: 'preview' })),
     publish: (collection: string, id: string, visible = true) => callHost('platformPreview', { action: 'publish', collection, id, visible }),
     activity: () => Promise.resolve([]),
     events: () => Promise.resolve({ items: [], has_more: false }),

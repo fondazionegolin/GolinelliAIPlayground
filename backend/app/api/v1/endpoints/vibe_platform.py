@@ -3,12 +3,13 @@ import asyncio
 import io
 import json
 import re
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Annotated
-from uuid import UUID
+from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, Request, Response, UploadFile
 from PIL import Image
 from pydantic import ValidationError
 from sqlalchemy import func, or_, select
@@ -23,11 +24,21 @@ from app.models.enums import UserRole
 from app.models.session import SessionStudent
 from app.models.user import User
 from app.models.vibe_platform import VibePlatform, VibePlatformAsset, VibePlatformEvent, VibePlatformMember, VibePlatformRecord, VibePlatformState
-from app.schemas.vibe_platform import PlatformCollection, PlatformEventInput, PlatformMemberInput, PlatformPublishInput, PlatformRecordInput, PlatformSchema, PlatformSettings, PlatformStateInput
+from app.schemas.vibe_platform import PlatformBotMessage, PlatformCanvasInput, PlatformCollection, PlatformEventInput, PlatformMemberInput, PlatformPublishInput, PlatformRecordInput, PlatformSchema, PlatformSettings, PlatformStateInput
 from app.services import vibe_attachments, vibe_gate, vibe_platform_contract, vibe_qa
 from app.services.storage_service import storage_service
 
-router = APIRouter()
+# A teacher opening the published student app from Vibe Lab acts as a «test student»: same permissions and
+# data scope as a real participant, under its own identity (never the teacher's, never a real student's).
+_PREVIEW_AS_STUDENT: ContextVar[bool] = ContextVar("vibe_platform_preview", default=False)
+
+
+async def _read_preview(x_vibe_preview: Annotated[str | None, Header()] = None) -> None:
+    _PREVIEW_AS_STUDENT.set(x_vibe_preview == "student")
+
+
+router = APIRouter(dependencies=[Depends(_read_preview)])
+TEST_STUDENT_LABEL = "Studente di test"
 Db = Annotated[AsyncSession, Depends(get_db)]
 Actor = Annotated[StudentOrTeacher, Depends(get_student_or_teacher)]
 EDITORS = frozenset({"owner", "editor"})
@@ -60,6 +71,14 @@ async def _access(db: AsyncSession, actor: StudentOrTeacher, platform_id: UUID, 
     if platform is None:
         raise HTTPException(404, "Piattaforma non disponibile")
     key, label = _identity(actor)
+    if actor.is_teacher and _PREVIEW_AS_STUDENT.get():
+        user = actor.teacher
+        member = await db.get(VibePlatformMember, (platform.id, key))
+        allowed = platform.owner_user_id == user.id and user.tenant_id in (platform.tenant_id, None)
+        allowed = allowed or (user.tenant_id == platform.tenant_id and member is not None and member.role in MANAGERS)
+        if not allowed or manage:
+            raise HTTPException(404, "Piattaforma non disponibile per questo accesso")
+        return platform, Access(f"preview:{user.id}", TEST_STUDENT_LABEL, "participant")
     if actor.is_teacher:
         user = actor.teacher
         if platform.owner_user_id == user.id and user.tenant_id in (platform.tenant_id, None):
@@ -162,7 +181,7 @@ async def _validate_values(db, platform, collection, access, values, *, complete
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     for field in collection.fields:
-        if field.type not in {"file", "image"} or field.key not in values:
+        if field.type not in {"file", "image"} or field.key not in values or str(values[field.key]).startswith("data:"):
             continue
         asset = await db.get(VibePlatformAsset, UUID(values[field.key]))
         if asset is None or asset.platform_id != platform.id or (not manage and asset.actor_key != access.key):
@@ -206,7 +225,8 @@ async def _check_schema_update(db, platform, schema):
     for key, old in old_collections.items():
         new = new_collections.get(key)
         new_fields = {field.key: field.type for field in new.fields} if new else {}
-        compatible = new and old["mode"] == new.mode and all(new_fields.get(f["key"]) == f["type"] for f in old["fields"])
+        # Types may change (e.g. text → json/image/long_text) when every stored value still fits: rows are converted below.
+        compatible = new and old["mode"] == new.mode and all(f["key"] in new_fields for f in old["fields"])
         rows = (await db.execute(select(VibePlatformRecord).where(
             VibePlatformRecord.platform_id == platform.id, VibePlatformRecord.collection_key == key,
         ))).scalars()
@@ -214,9 +234,13 @@ async def _check_schema_update(db, platform, schema):
             if not compatible:
                 raise HTTPException(409, f"La raccolta {old['label']} contiene dati. Conserva chiavi, tipi e visibilità.")
             try:
-                new.validate_values(row.values_json, complete=new.mode == "personal")
+                converted = new.validate_values(row.values_json, complete=new.mode == "personal")
+                if converted != row.values_json:
+                    row.values_json = converted
                 if row.published_json is not None:
-                    new.validate_values(row.published_json, complete=True)
+                    published = new.validate_values(row.published_json, complete=True)
+                    if published != row.published_json:
+                        row.published_json = published
             except ValueError as exc:
                 raise HTTPException(409, f"La raccolta {old['label']} contiene dati incompatibili: {exc}") from exc
 
@@ -250,6 +274,7 @@ async def publish(project_id: UUID, db: Db, actor: Actor, body: PlatformPublishI
         raise HTTPException(403, "Sessione non consentita")
     version = await db.get(CodingVersion, project.current_version_id) if project.current_version_id else None
     schema, files = _publication_input(version)
+    await _check_bots(db, actor.teacher.id, [bot.id for bot in schema.teacherbots])
     has_admin = any(f["path"] in {"Admin.tsx", "Admin.jsx"} for f in files)
     version_id = version.id
     await db.commit()
@@ -288,7 +313,7 @@ async def publish(project_id: UUID, db: Db, actor: Actor, body: PlatformPublishI
         db.add(platform)
     platform.title = project.title
     platform.version_id = version_id
-    platform.schema_json = schema.model_dump()
+    platform.schema_json = schema.model_dump(mode="json")
     platform.bundle_json = {"js": js, "css": css}
     platform.admin_bundle_json = admin_bundle
     await db.flush()
@@ -356,11 +381,11 @@ async def remove_member(platform_id: UUID, key: str, db: Db, actor: Actor):
 @router.post("/{platform_id}/launch")
 async def launch(platform_id: UUID, request_id: UUID, db: Db, actor: Actor, admin: bool = False):
     platform, access = await _access(db, actor, platform_id, manage=admin)
-    if not platform.active and access.role != "owner":
+    if not platform.active and access.role != "owner" and not _PREVIEW_AS_STUDENT.get():
         raise HTTPException(404, "Piattaforma chiusa")
     if admin and not platform.admin_bundle_json:
         raise HTTPException(404, "Questa piattaforma non ha un pannello docente")
-    if not admin:
+    if not admin and not _PREVIEW_AS_STUDENT.get():
         await db.execute(insert(VibePlatformEvent).values(
             platform_id=platform_id, actor_key=access.key, actor_label=access.label, role=access.role,
             action="platform.open", source="server", revision=platform.revision, request_id=request_id,
@@ -369,6 +394,9 @@ async def launch(platform_id: UUID, request_id: UUID, db: Db, actor: Actor, admi
     return {"id": platform.id, "title": platform.title, "role": access.role, "revision": platform.revision,
             "mode": "admin" if admin else "app", "has_admin": bool(platform.admin_bundle_json),
             "bundle": platform.admin_bundle_json if admin else platform.bundle_json,
+            "preview": _PREVIEW_AS_STUDENT.get(),
+            # Who is signed in: apps greet and label by `name` (never by the technical `key`).
+            "user": {"key": access.key, "name": access.label},
             **({"admin_path": f"/teacher/vibe-platform/{platform.id}"} if access.role in MANAGERS else {})}
 
 
@@ -628,7 +656,8 @@ async def upload(platform_id: UUID, db: Db, actor: Actor, file: UploadFile = Fil
             raise HTTPException(403, "Caricamento non consentito")
     else:
         definition = _collection(platform, collection)
-        _write_permission(definition, access, False)
+        # The teacher panel uploads into its content collections too: editors write any collection, students their own kinds.
+        _write_permission(definition, access, access.role in EDITORS)
         if not any(field.type in {"file", "image"} for field in definition.fields):
             raise HTTPException(422, "La raccolta non accetta allegati")
     data = await file.read(MAX_ASSET_BYTES + 1)
@@ -640,7 +669,7 @@ async def upload(platform_id: UUID, db: Db, actor: Actor, file: UploadFile = Fil
     except (ValueError, Image.DecompressionBombError) as exc:
         raise HTTPException(422, str(exc)) from exc
     platform, access = await _access(db, actor, platform_id, manage=manage, write=True)
-    if (manage and access.role not in EDITORS) or (not manage and access.role != "participant"):
+    if (manage and access.role not in EDITORS) or (not manage and access.role not in EDITORS | {"participant"}):
         raise HTTPException(403, "Caricamento non consentito")
     count, size = (await db.execute(select(func.count(VibePlatformAsset.id), func.coalesce(func.sum(VibePlatformAsset.size_bytes), 0))
                                    .where(VibePlatformAsset.platform_id == platform_id))).one()
@@ -693,3 +722,175 @@ async def asset_file(platform_id: UUID, asset_id: UUID, db: Db, actor: Actor, ma
     return Response(data, media_type=asset.media_type, headers={
         "Content-Disposition": "attachment", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
     })
+
+
+# ─── Golinelli.ai tools inside a platform ─────────────────────────────────────
+
+async def _check_bots(db, owner_id, bot_ids):
+    """Only teacherbots of the platform owner's library can be embedded."""
+    from app.models.teacherbot import Teacherbot, TeacherbotStatus
+    if not bot_ids:
+        return
+    found = set((await db.execute(select(Teacherbot.id).where(
+        Teacherbot.id.in_(bot_ids), Teacherbot.teacher_id == owner_id, Teacherbot.status != TeacherbotStatus.ARCHIVED))).scalars())
+    missing = [str(bot_id) for bot_id in bot_ids if bot_id not in found]
+    if missing:
+        raise HTTPException(422, f"platform.json: teacherbot non disponibile nella tua libreria ({missing[0]})")
+
+
+async def _platform_bot(db, platform, bot_id):
+    from app.models.teacherbot import Teacherbot, TeacherbotStatus
+    declared = {str(bot["id"]) for bot in platform.schema_json.get("teacherbots") or []}
+    if str(bot_id) not in declared:
+        raise HTTPException(404, "Teacherbot non incluso in questa piattaforma")
+    bot = await db.scalar(select(Teacherbot).where(Teacherbot.id == bot_id, Teacherbot.teacher_id == platform.owner_user_id,
+                                                   Teacherbot.status != TeacherbotStatus.ARCHIVED))
+    if bot is None:
+        raise HTTPException(404, "Teacherbot non più disponibile")
+    return bot
+
+
+@router.get("/{platform_id}/teacherbots/{bot_id}")
+async def teacherbot_info(platform_id: UUID, bot_id: UUID, db: Db, actor: Actor):
+    platform, _ = await _access(db, actor, platform_id)
+    from app.services import default_teacherbots
+    return default_teacherbots.public_info(await _platform_bot(db, platform, bot_id))
+
+
+@router.post("/{platform_id}/teacherbots/{bot_id}/chat")
+async def teacherbot_chat(platform_id: UUID, bot_id: UUID, body: PlatformBotMessage, request: Request, db: Db, actor: Actor):
+    """The bot answers inside the page. Students: the conversation is saved like any teacherbot chat (the teacher sees it
+    in the bot's conversations) and billed to the session as usual; teachers and the test student: history from the page."""
+    from app.api.v1.endpoints.teacherbots import _build_kb_context, get_ui_language
+    from app.models.session import Class, Session
+    from app.models.teacherbot import TeacherbotConversation, TeacherbotMessage
+    from app.services.bot_prompt import bot_temperature, finalize_bot_prompt
+    from app.services.credit_service import credit_service
+    from app.services.education_level import get_school_grade_instruction
+    from app.services.llm_service import llm_service
+
+    platform, access = await _access(db, actor, platform_id)
+    bot = await _platform_bot(db, platform, bot_id)
+    if bot.enable_escape_room:
+        raise HTTPException(409, "Questo teacherbot è un'escape room: non si può usare dentro una piattaforma")
+    content = body.content.strip()
+    if not content:
+        raise HTTPException(422, "Messaggio vuoto")
+    student = actor.student if actor.is_student else None
+    conversation = None
+    school_grade = None
+    billing = {"teacher_id": actor.teacher.id} if actor.is_teacher else {}
+    if student is not None:
+        session_row = (await db.execute(select(Session, Class).join(Class, Session.class_id == Class.id)
+                                        .where(Session.id == student.session_id))).first()
+        if not session_row:
+            raise HTTPException(404, "Sessione non disponibile")
+        session_obj, class_obj = session_row
+        school_grade = class_obj.school_grade
+        billing = {"teacher_id": class_obj.teacher_id, "class_id": class_obj.id, "session_id": session_obj.id, "student_id": student.id}
+        if body.conversation_id:
+            conversation = await db.scalar(select(TeacherbotConversation).where(
+                TeacherbotConversation.id == body.conversation_id, TeacherbotConversation.student_id == student.id,
+                TeacherbotConversation.teacherbot_id == bot.id))
+        if conversation is None:
+            conversation = TeacherbotConversation(tenant_id=student.tenant_id, teacherbot_id=bot.id, student_id=student.id,
+                                                  session_id=student.session_id, title=f"{platform.title} · {content[:60]}")
+            db.add(conversation)
+            await db.flush()
+        rows = (await db.execute(select(TeacherbotMessage).where(TeacherbotMessage.conversation_id == conversation.id)
+                                 .order_by(TeacherbotMessage.created_at, TeacherbotMessage.id))).scalars().all()
+        history = [{"role": row.role, "content": row.content or ""} for row in rows[-30:]]
+        db.add(TeacherbotMessage(tenant_id=student.tenant_id, conversation_id=conversation.id, role="user", content=content))
+        conversation.updated_at = datetime.now(timezone.utc)
+        await db.commit()
+    else:
+        history = [{"role": "assistant" if item.get("role") == "assistant" else "user", "content": str(item.get("content") or "")[:4000]}
+                   for item in body.history[-20:] if isinstance(item, dict)]
+    if not await credit_service.check_availability(db, platform.tenant_id, estimated_cost=0.0001, **billing):
+        raise HTTPException(402, "Crediti esauriti per questa sessione")
+    system_prompt = bot.system_prompt + get_school_grade_instruction(school_grade)
+    kb_context = await _build_kb_context(db, bot, content, platform.tenant_id)
+    if kb_context:
+        system_prompt = f"{system_prompt}\n\n{kb_context}"
+    system_prompt = finalize_bot_prompt(system_prompt, get_ui_language(request))
+    reply = await llm_service.generate(messages=history + [{"role": "user", "content": content}], system_prompt=system_prompt,
+                                       provider=bot.llm_provider, model=bot.llm_model, temperature=bot_temperature(bot.temperature))
+    cost = credit_service.calculate_cost_for_model(reply.provider, reply.model, reply.prompt_tokens, reply.completion_tokens)
+    await credit_service.track_usage(db, platform.tenant_id, reply.provider, reply.model, cost, {
+        "type": "teacherbot_chat", "bot_id": str(bot.id), "vibe_platform_id": str(platform.id),
+        "prompt_tokens": reply.prompt_tokens, "completion_tokens": reply.completion_tokens}, **billing)
+    if conversation is not None:
+        db.add(TeacherbotMessage(tenant_id=conversation.tenant_id, conversation_id=conversation.id, role="assistant",
+                                 content=reply.content, provider=reply.provider, model=reply.model,
+                                 token_usage_json={"prompt_tokens": reply.prompt_tokens, "completion_tokens": reply.completion_tokens}))
+    db.add(_event(platform, access, "teacherbot.message", object_id=bot.id, details={"item": bot.name[:100]}))
+    await db.commit()
+    return {"response": reply.content, "conversation_id": str(conversation.id) if conversation else None}
+
+
+def _canvas_content(body: PlatformCanvasInput) -> str:
+    """A ready board: title, the teacher's intro, then one row per exercise (wrong ones first) with a «riprova» check card."""
+    from app.services.canvas_seal import seal
+    items: list[dict] = []
+    stamp = int(datetime.now(timezone.utc).timestamp() * 1000)
+
+    def add(item):
+        items.append({"id": f"vp{len(items) + 1}", "at": stamp, **item})
+        return items[-1]["id"]
+
+    add({"type": "text", "x": 80, "y": 40, "w": 900, "h": 60, "text": body.title, "color": "#111827",
+         "textStyle": {"fontFamily": "Inter", "fontSize": 34, "fontWeight": "600", "fontStyle": "normal"}})
+    y = 120
+    if body.intro:
+        add({"type": "text", "x": 80, "y": y, "w": 900, "h": 90, "text": body.intro, "color": "#374151",
+             "textStyle": {"fontFamily": "Inter", "fontSize": 18, "fontWeight": "normal", "fontStyle": "normal"}})
+        y += 110
+    ordered = sorted(body.items, key=lambda item: item.correct is not False)
+    for index, item in enumerate(ordered, start=1):
+        wrong = item.correct is False
+        lines = [f"{index}. {item.question}"]
+        if item.answer is not None:
+            lines.append(f"La tua risposta: {item.answer}" + ("  ✗" if wrong else "  ✓" if item.correct else ""))
+        if item.note:
+            lines.append(item.note)
+        frame = add({"type": "frame", "x": 60, "y": y, "w": 980, "h": 230, "text": "Da rivedere" if wrong else "Esercizio",
+                     "color": "#e11d48" if wrong else "#059669", "backgroundColor": "#fff1f2" if wrong else "#ecfdf5"})
+        add({"type": "postit", "parentFrameId": frame, "x": 90, "y": y + 50, "w": 440, "h": 150, "text": "\n".join(lines),
+             "color": "#fecdd3" if wrong else "#bbf7d0"})
+        if wrong and item.correct_answer:
+            add({"type": "check", "parentFrameId": frame, "x": 560, "y": y + 50, "w": 450, "h": 150, "color": "#6366f1",
+                 "question": f"Riprova: {item.question}", "expected": seal(item.correct_answer),
+                 "hint": "Rileggi la tua risposta: dove nasce l'errore? Chiedi aiuto all'assistente se serve."})
+        y += 260
+    return json.dumps({"type": "canvas_v1", "items": items}, ensure_ascii=False)
+
+
+@router.post("/{platform_id}/canvas")
+async def open_canvas(platform_id: UUID, body: PlatformCanvasInput, db: Db, actor: Actor):
+    """Creates a smart canvas from the page (e.g. the exercises and the mistakes): it belongs to the student, the platform's
+    teacher collaborates on it. Opened in a new tab of Golinelli.ai with the same sign-in."""
+    from app.models.session import SessionModule
+    from app.models.smart_canvas import SmartCanvas
+    platform, access = await _access(db, actor, platform_id)
+    title = f"{body.title} · {platform.title}"[:200]
+    row = SmartCanvas(id=uuid4(), title=title, content_json=_canvas_content(body), messages=[], version=1)
+    if actor.is_student:
+        student = actor.student
+        row.owner_student_id, row.session_id = student.id, student.session_id
+        row.collaborator_user_id = platform.owner_user_id
+        module = await db.scalar(select(SessionModule).where(SessionModule.session_id == student.session_id,
+                                                              SessionModule.module_key == "smart_canvas"))
+        # The teacher put the canvas in the platform: the session module follows, so the student can open it.
+        if module is None:
+            db.add(SessionModule(tenant_id=student.tenant_id, session_id=student.session_id, module_key="smart_canvas", is_enabled=True))
+        elif not module.is_enabled:
+            module.is_enabled = True
+        url = f"/student?module=smart_canvas&board={row.id}"
+    else:
+        row.owner_id = actor.teacher.id
+        url = f"/teacher/smart-canvas?board={row.id}"
+    db.add(row)
+    db.add(_event(platform, access, "canvas.open", object_id=row.id, details={"item": body.title[:100], "value": len(body.items)},
+                  request_id=body.request_id))
+    await db.commit()
+    return {"id": str(row.id), "url": url}

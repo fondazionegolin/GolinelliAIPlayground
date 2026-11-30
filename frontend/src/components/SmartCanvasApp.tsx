@@ -32,7 +32,7 @@ type Role = 'teacher' | 'student'
 type Board = {
   id: string; title: string; updated_at: string; message_count: number
   session_id: string | null; session_title: string | null; canvas_key: string | null; preview?: string | null
-  students_can_write: boolean; shared: boolean; mine: boolean; owner_type: 'teacher' | 'student'; owner_name: string | null; can_chat: boolean
+  students_can_write: boolean; shared: boolean; mine: boolean; can_edit?: boolean; owner_type: 'teacher' | 'student'; owner_name: string | null; can_chat: boolean
   content_json?: string; messages?: Stored[]; viewer_name?: string
 }
 type SessionOption = { id: string; title: string; class_name: string; status: string | null }
@@ -577,7 +577,7 @@ function Workspace({ role, boardId, sessions, autoTutorial, onBack, onGone }: { 
   return <div className="flex h-full min-h-0 w-full bg-white">
     <div className="relative min-w-0 flex-1">
       <CollaborativeCanvas key={`${board.id}:${shared ? 'live' : 'private'}`} ref={handle} fill role={role} title={board.title}
-        onTitleChange={board.mine ? t => void rename(t) : undefined} readOnly={!shared && !board.mine} ownerCanWrite={board.mine}
+        onTitleChange={board.mine ? t => void rename(t) : undefined} readOnly={!shared && !(board.can_edit ?? board.mine)} ownerCanWrite={board.can_edit ?? board.mine}
         {...(shared ? { sessionId: board.session_id!, canvasName: board.canvas_key! } : { initialContent: board.content_json })}
         onContentChange={onContentChange} chrome={chrome} leading={<>{leading}<SectionIllustration section="/teacher/smart-canvas" compact /></>} tutorial
         onHydrated={() => { if (autoTutorial && !tutorialShown.current) { tutorialShown.current = true; handle.current?.insertTutorial() } }} onAssist={assistantAllowed ? assist : undefined} onLabelImage={assistantAllowed ? id => void runLabel(id) : undefined} onAskArea={assistantAllowed ? askArea : undefined} onModelFromImage={board.mine && role === 'teacher' ? setModelFor : undefined}

@@ -103,7 +103,9 @@ def css_gaps(files: list[dict]) -> dict[str, list[str]]:
             for token in re.sub(r"\$\{[^}]*\}", " ", value).split():
                 if _CLASS_TOKEN.match(token):
                     used.setdefault(token, set()).add(path)
-    return {name: sorted(paths) for name, paths in used.items() if name not in defined}
+    # `teacherbot-msg-${role}` leaves the prefix `teacherbot-msg-`: styled when any rule completes it.
+    covered = lambda name: name in defined or (name.endswith(("-", "_")) and any(d.startswith(name) for d in defined))
+    return {name: sorted(paths) for name, paths in used.items() if not covered(name)}
 
 
 def css_coverage(files: list[dict]) -> tuple[int, int]:
@@ -149,7 +151,7 @@ def extract_tests(spec_md: str) -> list[dict]:
     return clean_tests(data)
 
 
-_ACTIONS = {"click", "fill", "select", "check", "press", "wait", "expectText", "expectNotText", "expectVisible", "expectCount"}
+_ACTIONS = {"click", "fill", "select", "check", "press", "wait", "expectText", "expectNotText", "expectVisible", "expectCount", "upload"}
 
 
 def clean_tests(data) -> list[dict]:
@@ -157,7 +159,7 @@ def clean_tests(data) -> list[dict]:
     for index, item in enumerate(data if isinstance(data, list) else []):
         if not isinstance(item, dict):
             continue
-        steps = [s for s in (item.get("steps") or []) if isinstance(s, dict) and s.get("do") in _ACTIONS][:14]
+        steps = [s for s in (item.get("steps") or []) if isinstance(s, dict) and s.get("do") in _ACTIONS][:18]
         if steps:
             tests.append({"id": str(item.get("id") or f"T{index + 1}")[:12], "feature": str(item.get("feature") or "")[:12],
                           "title": str(item.get("title") or "")[:120], "steps": steps,
@@ -264,9 +266,17 @@ def defects_from_report(report: dict, files: list[dict]) -> list[Defect]:
     for test in report.get("acceptance") or []:
         if not test.get("passed") and not test.get("skipped"):
             step = test.get("step") or ""
-            found.append(Defect("major", "flow", f"Flusso {test.get('feature') or test.get('id')} «{test.get('title')}» non riesce al passo {test.get('failedStep')} ({step}): {test.get('error')}",
+            if test.get("rejected"):  # the platform server would refuse this save: the teacher/student would lose their work
+                found.append(Defect("blocker", "data", f"Salvataggio rifiutato nel flusso {test.get('feature') or test.get('id')} «{test.get('title')}»: {test['rejected']}",
+                                    "platform.json", fix="allinea platform.json e il livello dati: elenchi/quiz/oggetti in campi type json (passati come array/oggetto, mai JSON.stringify), "
+                                    "immagini in campi type image (data URL base64 o id di upload), documenti in campi type file (id di upload), testi lunghi in long_text",
+                                    extra={"feature": test.get("feature")}))
+                continue
+            seen = f" — controlli visibili in quel momento: {', '.join('«' + v + '»' for v in test['visible'][:15])}" if test.get("visible") else ""
+            found.append(Defect("major", "flow", f"Flusso {test.get('feature') or test.get('id')} «{test.get('title')}» non riesce al passo {test.get('failedStep')} ({step}): {test.get('error')}{seen}",
                                 _owner_of(files, step.split(" ", 1)[-1] if step else ""),
-                                fix="verifica che la funzione esista e sia raggiungibile dall'interfaccia (il test puo' usare un'etichetta imprecisa: allinea il testo del controllo)",
+                                fix="se tra i controlli visibili c'e' quello giusto con un'altra etichetta l'app e' corretta: NON cambiarla (il test verra' corretto); "
+                                    "altrimenti rendi la funzione presente e raggiungibile dall'interfaccia",
                                 extra={"feature": test.get("feature")}))
     for path, snippet in escaped_text(files)[:4]:
         found.append(Defect("major", "visual", f"Testo visibile con carattere di escape letterale in {path}: «{snippet}» (si vede la barra rovesciata)", path,

@@ -15,6 +15,8 @@ class SmartCanvas(Base):
     # Exactly one owner: a teacher (owner_id) or a student of a session (owner_student_id).
     owner_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=True)
     owner_student_id = Column(UUID(as_uuid=True), ForeignKey("session_students.id", ondelete="CASCADE"), nullable=True, index=True)
+    # A teacher who edits the board with its owner (e.g. the teacher of the Vibe Lab platform that opened it).
+    collaborator_user_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     # Shared boards live in `session_canvas` (real-time sync, cursors, the students-can-write flag) under `canvas_key`.
     session_id = Column(UUID(as_uuid=True), ForeignKey("sessions.id", ondelete="SET NULL"), nullable=True, index=True)
     canvas_key = Column(String(240), nullable=True)
