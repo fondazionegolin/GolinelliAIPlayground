@@ -2,7 +2,7 @@ import hashlib
 import re
 import httpx
 from app.services.js_imports import module_imports
-from app.services import model_roles, model_selection, vibe_attachments, vibe_brief, vibe_qa, vibe_styles, vibe_contract, vibe_gate, vibe_verify, vibe_runs, vibe_output, vibe_pipeline, vibe_quality
+from app.services import model_roles, model_selection, vibe_attachments, vibe_brief, vibe_qa, vibe_styles, vibe_contract, vibe_gate, vibe_verify, vibe_runs, vibe_output, vibe_pipeline, vibe_quality, vibe_api_catalog
 import io
 import asyncio
 from contextlib import suppress
@@ -487,7 +487,7 @@ Non scrivere index.html né il file di entry/bootstrap. Non scrivere nulla al di
 
 def _codegen_prompt(model: str | None) -> str:
     """System prompt with the sandbox contract (tightened for light models) spliced in."""
-    return CODEGEN_STREAM_SYSTEM_PROMPT.replace("@@SANDBOX_CONTRACT@@", vibe_contract.contract_for(model) + "\n\n" + vibe_contract.design_block())
+    return CODEGEN_STREAM_SYSTEM_PROMPT.replace("@@SANDBOX_CONTRACT@@", vibe_contract.contract_for(model) + "\n\n" + vibe_contract.design_block() + "\n\n" + vibe_api_catalog.reference())
 
 
 # Edit turns (existing project): files that already exist are changed with SEARCH/REPLACE patches,
@@ -1929,7 +1929,7 @@ e in fondo una riga === END ===.
 
 
 async def _gate_repair(
-    files: list[dict], issues: list, provider: str, model: str, brief: str, head: str | None = None,
+    files: list[dict], issues: list, provider: str, model: str, brief: str, head: str | None = None, *, include: list[str] | None = None, wide: bool = False,
 ) -> tuple[list[dict], list[str], int, int]:
     """One targeted repair call for the issues the build gate found. Returns (files, changed_paths,
     prompt_tokens, completion_tokens). Never raises: on failure the files come back unchanged."""
@@ -1946,7 +1946,23 @@ async def _gate_repair(
         for path in ("platform.json", "data/platform.ts", "types.ts", "Admin.tsx"):
             if path in by_path and path not in involved:
                 involved.append(path)
-    involved = involved[:7]
+    for path in include or []:
+        if path in by_path and path not in involved:
+            involved.append(path)
+    if wide:
+        # A crash that names no precise file (render error in a deep component, data shape drift): the model must SEE the whole app,
+        # otherwise it patches App.tsx blindly and the next round fails the same way.
+        code = [p for p in sorted(by_path) if p.lower().endswith((".tsx", ".ts", ".jsx", ".js", ".json")) and p not in involved and p != "package.json"]
+        budget = 110_000 - sum(min(len(str(by_path[p].get("content") or "")), 14000) for p in involved)
+        for path in code:
+            size = min(len(str(by_path[path].get("content") or "")), 14000)
+            if budget - size < 0:
+                continue
+            involved.append(path)
+            budget -= size
+        involved = involved[:24]
+    else:
+        involved = involved[:7]
     issue_list = "\n".join(f"- {i.describe()}" for i in issues[:25])
     existing = "\n".join(sorted(p for p in by_path if not p.lower().endswith(".md")))
     bundle = "\n\n".join(f"=== FILE: {p} ===\n{str(by_path[p].get('content') or '')[:14000]}" for p in involved) or "(nessuno)"
@@ -1958,7 +1974,7 @@ async def _gate_repair(
     try:
         response = await vibe_pipeline.generate(phase="build_repair",
             messages=[{"role": "user", "content": user}],
-            system_prompt=(head or GATE_REPAIR_HEAD) + vibe_contract.contract_for(model),
+            system_prompt=(head or GATE_REPAIR_HEAD) + vibe_contract.contract_for(model) + "\n\n" + vibe_api_catalog.reference(),
             provider=provider,
             model=model,
             temperature=0.1,
@@ -2131,7 +2147,7 @@ async def _visual_fix(files: list[dict], defects: list, report: dict, provider: 
     intro = f"DIFETTI DA CORREGGERE:\n{listing}\n\nFILE DEL PROGETTO:\n{bundle}"
     try:
         response = await vibe_pipeline.generate(phase="visual_fix", messages=[{"role": "user", "content": [{"type": "text", "text": intro}] + _image_parts(provider, shots)}],
-            system_prompt=VISUAL_FIX_HEAD + vibe_contract.contract_for(model), provider=provider, model=model, temperature=0.1, max_tokens=16000, allow_web_search=False)
+            system_prompt=VISUAL_FIX_HEAD + vibe_contract.contract_for(model) + "\n\n" + vibe_api_catalog.reference(), provider=provider, model=model, temperature=0.1, max_tokens=16000, allow_web_search=False)
     except Exception as exc:
         logger.warning("visual fix failed (%s)", exc)
         return files, []
@@ -2212,9 +2228,119 @@ def _defects_to_issues(defects: list) -> list:
 
 QUALITY_ROUNDS = 3
 
+CRASH_REPAIR_HEAD = """Sei un senior front-end engineer dentro Golinelli.ai. L'app React che ricevi COMPILA ma, aperta in un browser vero, va in errore al
+primo render (pagina bianca / ErrorBoundary). Trova la CAUSA nel codice e correggila con il minimo cambiamento. Hai TUTTO il progetto sotto.
+Cause tipiche, controllale in quest'ordine:
+- "Objects are not valid as a React child": in JSX si stampa un oggetto o un array ({x}, {item.values.campo}, {JSON...}) invece di una stringa/numero.
+  Un campo type json e' un array o un oggetto: mostralo con .map() o leggendo le sue proprieta', mai direttamente. Oggetto vuoto {} = valore json non ancora compilato:
+  tratta sempre il caso vuoto/undefined (valore ?? [], Array.isArray(v) ? v : []).
+- "x.map is not a function" / "Cannot read properties of undefined": un dato puo' essere undefined, un oggetto invece di un array, una stringa invece di un oggetto.
+  Normalizza il dato UNA volta dove arriva (hook/livello dati) e proteggi il consumo.
+- hook chiamati in modo condizionale o fuori da un componente; export/import non coincidenti; componente non esportato.
+- Un file modificato di recente puo' aver cambiato la forma dei dati senza aggiornare chi li consuma: allinea i consumatori.
+Correggi TUTTE le occorrenze dello stesso problema in tutti i file (stesso pattern in altri componenti), non solo la prima. Non ridurre le funzioni
+del brief, non cambiare i nomi degli export, non toccare index.html/index.tsx/main.tsx ne' file .md.
 
-async def _quality_loop(files: list[dict], *, reqs: list[tuple[str, str]], brief: str, brief_reminder: str, writer: tuple[str, str], architect: tuple[str, str], run, rounds: int = QUALITY_ROUNDS, focus: str = ""):
-    """Async generator of ("sse", frame) and a final ("result", {...}). Measures the real app in a browser, ranks the defects,
+FORMATO DI OUTPUT — nessun testo fuori, nessun backtick: per ogni file da cambiare
+=== FILE: percorso ===
+<contenuto COMPLETO del file>
+e in fondo una riga === END ===.
+
+"""
+
+STABILIZE_ATTEMPTS = 3
+
+
+async def _stabilize(files: list[dict], *, brief_reminder: str, writer: tuple[str, str], architect: tuple[str, str], run):
+    """Before any expensive measurement: make sure the app STARTS. A few-second smoke render (vibe-qa /smoke); on a crash or blank
+    page, repair with the component stack and the whole project in view, strongest model from the second attempt, re-check after each.
+    Async generator of ("sse", frame) then ("result", (files, remaining_defects)). Never raises; the best (fewest-blocker) version wins."""
+    best, best_defects = files, None
+    current = files
+    try:
+        for attempt in range(1, STABILIZE_ATTEMPTS + 1):
+            try:
+                if run.timeout(10 ** 6) < 150:
+                    break
+            except TimeoutError:
+                break
+            report = None
+            async for kind, value in _heartbeat_await(vibe_qa.smoke(current)):
+                if kind == "ping": yield ("sse", {"type": "ping"})
+                else: report = value
+            if report is None:
+                break  # service absent: nothing to verify against
+            defects = vibe_qa.smoke_defects(report, current)
+            if best_defects is None or len(defects) <= len(best_defects):
+                best, best_defects = current, defects
+            if not defects:
+                if attempt > 1:
+                    yield ("sse", {"type": "status", "message": "L'app ora si avvia correttamente."})
+                break
+            if attempt == STABILIZE_ATTEMPTS:
+                break
+            yield ("sse", {"type": "status", "message": f"L'app va in errore all'avvio ({defects[0].message.splitlines()[0][:140]}): correggo la causa, tentativo {attempt}/{STABILIZE_ATTEMPTS - 1}..."})
+            include: list[str] = []
+            for d in defects:
+                include += [p for p in (d.extra or {}).get("files") or [] if p not in include]
+            fixer = writer if attempt == 1 else architect
+            base = best if best_defects is not None and len(best_defects) <= len(defects) else current
+            fixed = base
+            async for kind, value in _heartbeat_await(_gate_repair(base, _defects_to_issues(defects), fixer[0], fixer[1], brief_reminder,
+                                                                   head=CRASH_REPAIR_HEAD, include=include, wide=True)):
+                if kind == "ping": yield ("sse", {"type": "ping"})
+                else: fixed = value[0]
+            fixed, _ = _sanitize_package_json(fixed)
+            fixed, _ = _autodeclare_packages(fixed)
+            if fixed == base:
+                run.recovery.append({"reason": "stabilize_no_change", "attempt": attempt})
+                if attempt > 1:
+                    break
+                current = base
+                continue
+            current = fixed
+    except Exception as exc:
+        logger.warning("stabilize aborted (%s)", exc)
+        run.recovery.append({"reason": "stabilize_error", "error_type": type(exc).__name__})
+    yield ("result", (best, best_defects or []))
+
+
+async def _parallel_fix(base: list[dict], *, gaps: dict, code_defects: list, sight_defects: list, base_report: dict, fixer: tuple[str, str],
+                        writer: tuple[str, str], critic: tuple[str, str], brief_reminder: str) -> list[dict]:
+    """Stylist (CSS), code repair and visual fix are independent calls on the SAME base: run them together (wall time = the slowest, not the sum)
+    and merge per file. A file touched by several wins in order code > visual > stylist (the code fix knows the failing behaviour)."""
+    jobs: list[tuple[str, object]] = []
+    if gaps:
+        jobs.append(("style", _stylist(base, gaps, writer[0], writer[1])))
+    if code_defects:
+        crash_like = any(d.kind in ("runtime", "interaction") and d.severity == "blocker" for d in code_defects)
+        include = [p for d in code_defects for p in (d.extra or {}).get("files") or []]
+        jobs.append(("code", _gate_repair(base, _defects_to_issues(code_defects), fixer[0], fixer[1], brief_reminder,
+                                          head=CRASH_REPAIR_HEAD if crash_like else QUALITY_REPAIR_HEAD, include=include, wide=crash_like)))
+    if sight_defects:
+        jobs.append(("visual", _visual_fix(base, sight_defects, base_report, critic[0], critic[1])))
+    if not jobs:
+        return base
+    outcomes = await asyncio.gather(*(coro for _, coro in jobs), return_exceptions=True)
+    base_by_path = {str(f.get("path") or ""): f for f in base}
+    merged = dict(base_by_path)
+    for name in ("style", "visual", "code"):  # later wins
+        for (job, _), outcome in zip(jobs, outcomes):
+            if job != name:
+                continue
+            if isinstance(outcome, BaseException):
+                logger.warning("parallel fix %s failed (%s)", name, outcome)
+                continue
+            for f in outcome[0]:
+                path = str(f.get("path") or "")
+                if base_by_path.get(path, {}).get("content") != f.get("content"):
+                    merged[path] = f
+    return list(merged.values())
+
+
+async def _quality_loop(files: list[dict], *, reqs: list[tuple[str, str]], brief: str, brief_reminder: str, writer: tuple[str, str], architect: tuple[str, str], run, rounds: int = QUALITY_ROUNDS, focus: str = "", visual: bool = True):
+    """Async generator of ("sse", frame) and a final ("result", {...}). `visual=False` skips the screenshot critic/fixer (slow, noisy):
+    only deterministic measurements (build, tsc, crash, flows, CSS coverage, overflow) drive the fixes. Measures the real app in a browser, ranks the defects,
     fixes them, re-measures and keeps the best version. Each fix starts from the best version so far (a regression is discarded,
     not built upon). Cheap writer first, stronger models after; visual defects are fixed by the reviewer, which sees the screenshots.
     Never raises; absent QA leaves the project unchanged."""
@@ -2227,8 +2353,31 @@ async def _quality_loop(files: list[dict], *, reqs: list[tuple[str, str]], brief
     critic = model_roles.pair_for("coding.critic")
     if not model_selection.provider_keys().get(critic[0]):
         critic = architect
+    current = files
+    # Round-1 acceptance tests are written while the app is being stabilised (independent LLM calls): the labels they use survive a crash fix.
+    async def _first_tests(snapshot: list[dict]):
+        try:
+            return await _author_acceptance_tests(snapshot, reqs, critic[0], critic[1], previous=[], outcomes=[])
+        except Exception as exc:
+            logger.warning("round-1 test authoring failed (%s)", exc)
+            return None
+    tests_task = asyncio.ensure_future(_first_tests(current))
+    try:
+        async for item in _quality_rounds(files=current, tests_task=tests_task, reqs=reqs, brief=brief, brief_reminder=brief_reminder, writer=writer,
+                                          architect=architect, critic=critic, run=run, rounds=rounds, visual=visual, result=result):
+            yield item
+    finally:  # also on GeneratorExit (client gone): never leave a billed LLM call running
+        if not tests_task.done():
+            tests_task.cancel()
+
+
+async def _quality_rounds(*, files: list[dict], tests_task, reqs, brief: str, brief_reminder: str, writer, architect, critic, run, rounds: int, visual: bool, result: dict):
     best: dict | None = None  # {"key", "files", "card", "defects", "report"}
     current = files
+    async for kind, value in _stabilize(current, brief_reminder=brief_reminder, writer=writer, architect=architect, run=run):
+        if kind == "sse": yield ("sse", value)
+        else: current = value[0]
+    result["files"] = current
     tests: list[dict] = []
     outcomes: list[dict] = []
     stalls = 0
@@ -2242,7 +2391,8 @@ async def _quality_loop(files: list[dict], *, reqs: list[tuple[str, str]], brief
                 break
             yield ("sse", {"type": "status", "message": f"Controllo qualità, giro {round_no}/{rounds}: apro l'app in un browser vero (mobile, desktop e percorsi d'uso)..."})
             # Tests are rewritten every round against the CURRENT labels: a fix that renames a button must not look like a broken flow.
-            async for kind, value in _heartbeat_await(_author_acceptance_tests(current, reqs, critic[0], critic[1], previous=tests, outcomes=outcomes)):
+            authoring = tests_task if round_no == 1 else _author_acceptance_tests(current, reqs, critic[0], critic[1], previous=tests, outcomes=outcomes)
+            async for kind, value in _heartbeat_await(authoring):
                 if kind == "ping": yield ("sse", {"type": "ping"})
                 else: tests = value or tests
             report = None
@@ -2256,18 +2406,20 @@ async def _quality_loop(files: list[dict], *, reqs: list[tuple[str, str]], brief
             result["ran"] = True
             outcomes = report.get("acceptance") or []
             defects = vibe_qa.defects_from_report(report, current)
-            visual = None
-            async for kind, value in _heartbeat_await(_visual_critic(current, report, brief, critic[0], critic[1])):
-                if kind == "ping": yield ("sse", {"type": "ping"})
-                else: visual = value
-            if visual:
-                defects += visual["defects"]
+            critique = None
+            starts = not any(d.severity == "blocker" and d.kind == "runtime" and ("Pagina vuota" in d.message or "Build non riuscita" in d.message) for d in defects)
+            if starts and visual:  # screenshots of a blank page teach the critic nothing and cost a vision call
+                async for kind, value in _heartbeat_await(_visual_critic(current, report, brief, critic[0], critic[1])):
+                    if kind == "ping": yield ("sse", {"type": "ping"})
+                    else: critique = value
+            if critique:
+                defects += critique["defects"]
                 defects.sort(key=lambda d: {"blocker": 0, "major": 1, "minor": 2}[d.severity])
-            card = vibe_qa.scorecard(report, current, defects, visual)
+            card = vibe_qa.scorecard(report, current, defects, critique)
             result["rounds"].append({"round": round_no, "overall": card["overall"], "defects": card["defects"], "css_coverage": card["css_coverage"]})
             result["tests"] = len(tests)
             yield ("sse", {"type": "quality", "round": round_no, "rounds": rounds, "score": card, "defects": [d.to_dict() for d in defects[:8]],
-                           "verdict": (visual or {}).get("verdict", ""),
+                           "verdict": (critique or {}).get("verdict", ""),
                            "screenshot": next((vp.get("screenshot") for vp in (report.get("runtime") or {}).get("viewports", []) if vp.get("name") == "desktop"), None)})
             key = _progress_key(card)
             improved = best is None or key < best["key"]
@@ -2284,23 +2436,19 @@ async def _quality_loop(files: list[dict], *, reqs: list[tuple[str, str]], brief
             serious = [d for d in base_defects if d.severity != "minor"] or base_defects
             yield ("sse", {"type": "status", "message": f"Trovati {len(base_defects)} problemi ({best['card']['defects']['blocker'] + best['card']['defects']['major']} gravi, punteggio {best['card']['overall']}/100): li correggo..."})
             fixer = writer if round_no == 1 and stalls == 0 else architect
-            fixed = base
-            gaps = vibe_qa.css_gaps(fixed)
-            if gaps:
-                async for kind, value in _heartbeat_await(_stylist(fixed, gaps, writer[0], writer[1])):
-                    if kind == "ping": yield ("sse", {"type": "ping"})
-                    else: fixed, _ = value
+            gaps = vibe_qa.css_gaps(base)
             code_defects = [d for d in serious if d.kind not in ("css", "visual", "responsive")][:12]
-            if code_defects:
-                async for kind, value in _heartbeat_await(_gate_repair(fixed, _defects_to_issues(code_defects), fixer[0], fixer[1], brief_reminder, head=QUALITY_REPAIR_HEAD)):
-                    if kind == "ping": yield ("sse", {"type": "ping"})
-                    else: fixed = value[0]
             sight_defects = [d for d in base_defects if d.kind in ("visual", "responsive") and d.severity != "minor"][:10] or [d for d in base_defects if d.kind in ("visual", "responsive")][:6]
+            if not visual:  # no screenshot reviewer: measured overflow etc. are plain code/CSS fixes
+                code_defects = (code_defects + [d for d in sight_defects if d.kind == "responsive"])[:12]
+                sight_defects = []
             if sight_defects:
-                yield ("sse", {"type": "status", "message": "Il revisore corregge cio' che vede negli screenshot..."})
-                async for kind, value in _heartbeat_await(_visual_fix(fixed, sight_defects, base_report, critic[0], critic[1])):
-                    if kind == "ping": yield ("sse", {"type": "ping"})
-                    else: fixed = value[0]
+                yield ("sse", {"type": "status", "message": "Correggo in parallelo stile, codice e aspetto visto negli screenshot..."})
+            fixed = base
+            async for kind, value in _heartbeat_await(_parallel_fix(base, gaps=gaps, code_defects=code_defects, sight_defects=sight_defects, base_report=base_report,
+                                                                    fixer=fixer, writer=writer, critic=critic, brief_reminder=brief_reminder)):
+                if kind == "ping": yield ("sse", {"type": "ping"})
+                else: fixed = value
             fixed, _ = _sanitize_package_json(fixed)
             fixed, _ = _autodeclare_packages(fixed)
             gate_ok = True
@@ -2410,7 +2558,7 @@ async def _conformance_repair(
         response = await asyncio.wait_for(
             vibe_pipeline.generate(phase="brief_repair",
                 messages=[{"role": "user", "content": user}],
-                system_prompt=vibe_verify.CONFORMANCE_REPAIR_SYSTEM + vibe_contract.contract_for(model),
+                system_prompt=vibe_verify.CONFORMANCE_REPAIR_SYSTEM + vibe_contract.contract_for(model) + "\n\n" + vibe_api_catalog.reference(),
                 provider=provider, model=model, temperature=0.2, max_tokens=64000, allow_web_search=False,
             ),
             timeout=240,
@@ -5210,7 +5358,7 @@ async def coding_ai_interview_chat(
     async def call(extra: str = "") -> tuple[str, str, list[str]]:
         convo = [dict(m) for m in messages]
         convo[-1]["content"] += _state(extra)
-        interview_system = INTERVIEW_CHAT_SYSTEM_PROMPT + (vibe_platform_contract.PLANNING if vibe_platform_contract.MARKER in idea else "")
+        interview_system = INTERVIEW_CHAT_SYSTEM_PROMPT + (vibe_platform_contract.PLANNING if vibe_platform_contract.MARKER in idea else "") + "\n\n" + vibe_api_catalog.capabilities(vibe_platform_contract.MARKER in idea)
         response = await _coding_generate(messages=convo, system_prompt=interview_system, temperature=0.4, max_tokens=900)
         await _record_coding_cost(
             db, provider=response.provider, model=response.model,
@@ -5281,7 +5429,7 @@ async def _run_spec(db: AsyncSession, actor: StudentOrTeacher, body: dict) -> di
     if transcript_lines:
         content += "\n\nINTERVISTA:\n" + "\n".join(transcript_lines)
     spec_md, milestones, degraded = "", [], False
-    spec_system = SPEC_ARCHITECT_SYSTEM_PROMPT
+    spec_system = SPEC_ARCHITECT_SYSTEM_PROMPT + "\n\n" + vibe_api_catalog.capabilities(vibe_platform_contract.MARKER in idea)
     if vibe_platform_contract.MARKER in idea:
         spec_system += vibe_platform_contract.PLANNING + (
             "Nella specifica: «Ruoli e permessi» = docente (Admin.tsx) e studenti (App.tsx); «Pagine / schermate» divise in "
@@ -6679,7 +6827,7 @@ async def _generate_project_code_stream(
                     yield _sse({"type": "status", "message": f"Trovati {len(gate_remaining)} problemi di build: li correggo (tentativo {gate_round + 1}/2)..."})
                     repair_provider, repair_model = (gen_provider, gen_model) if gate_round == 0 else fallback_pair
                     changed: list[str] = []
-                    async for kind, value in _heartbeat_await(_gate_repair(files, gate_remaining, repair_provider, repair_model, brief_reminder)):
+                    async for kind, value in _heartbeat_await(_gate_repair(files, gate_remaining, repair_provider, repair_model, brief_reminder, wide=is_edit or gate_round > 0)):
                         if kind == "ping":
                             yield _sse({"type": "ping"})
                         else:
@@ -6722,11 +6870,10 @@ async def _generate_project_code_stream(
             conformance: dict = {"checked": 0, "gaps": [], "repaired": []}
             quality: dict = {"scorecard": None, "rounds": [], "tests": 0, "ran": False}
             # Milestone builds («MILESTONE i di n»): the mission closes on the LAST milestone (whole brief); earlier ones stay fast.
-            platform_project = vibe_platform_contract.is_platform(files)
             milestone = re.match(r"\s*MILESTONE (\d+) di (\d+)", user_prompt or "")
             closing = (milestone.group(1) == milestone.group(2)) if milestone else not is_edit
             if ((react_expected or _is_react_files(files)) and not is_fix and not gate_remaining and not broken_imports_unresolved
-                    and (closing or (platform_project and not milestone))):
+                    and closing):
                 spec_text = next((str(f.get("content") or "") for f in kb_files if str(f.get("path") or "").lower() == "spec.md"), "")
                 if closing and spec_text:
                     async for kind, value in _conformance_stage(files, spec_text, "", writer_pair[0], writer_pair[1], brief_reminder):
@@ -6735,13 +6882,22 @@ async def _generate_project_code_stream(
                         else:
                             files, conformance = value
                 async for kind, value in _quality_loop(files, reqs=vibe_contract.extract_requirements(spec_text), brief=brief_context, brief_reminder=brief_reminder,
-                                                        writer=writer_pair, architect=architect_pair, run=run, rounds=QUALITY_ROUNDS if closing else 2,
-                                                        focus="" if closing else user_prompt[:600]):
+                                                        writer=writer_pair, architect=architect_pair, run=run, rounds=2, visual=False):
                     if kind == "sse":
                         yield _sse(value)
                     else:
                         quality = value
                         files = value["files"]
+                files, _ = _sanitize_package_json(files)
+                files, _ = _autodeclare_packages(files)
+            elif (react_expected or _is_react_files(files)) and not gate_remaining and not broken_imports_unresolved and vibe_qa.available():
+                # Edits, fix turns, early milestones: the user is waiting. No review loop: only "does it still START" (a few seconds,
+                # repaired with the whole project in view if not). Deep checks stay in «Rifinisci».
+                async for kind, value in _stabilize(files, brief_reminder=brief_reminder, writer=writer_pair, architect=architect_pair, run=run):
+                    if kind == "sse":
+                        yield _sse(value)
+                    else:
+                        files = value[0]
                 files, _ = _sanitize_package_json(files)
                 files, _ = _autodeclare_packages(files)
 
@@ -6923,8 +7079,14 @@ async def _generate_project_code_stream(
                 await db.rollback()
             except Exception:
                 pass
-            yield _sse({"type": "error", "code": "model_timeout" if isinstance(exc, TimeoutError) else "generation_error",
-                "message": "Il modello non ha completato la risposta nel tempo disponibile; la versione precedente è conservata." if isinstance(exc, TimeoutError) else "Generazione interrotta. La versione precedente è conservata; riprova con una modifica più piccola.",
+            # A provider that refuses for billing (OpenRouter 402: key limit reached) fails every request the same way:
+            # asking for a smaller change would only send the user round in circles.
+            provider_billing = getattr(exc, "status_code", None) == 402
+            code = "model_timeout" if isinstance(exc, TimeoutError) else "provider_credits" if provider_billing else "generation_error"
+            yield _sse({"type": "error", "code": code,
+                "message": {"model_timeout": "Il modello non ha completato la risposta nel tempo disponibile; la versione precedente è conservata.",
+                            "provider_credits": "Il fornitore del modello AI ha esaurito il credito della piattaforma: la generazione non può partire. Avvisa l'amministratore; la versione precedente è conservata.",
+                            }.get(code, "Generazione interrotta. La versione precedente è conservata; riprova con una modifica più piccola."),
                 "diagnostics": run.diagnostic()})
 
     def track_progress(event: dict, state: background_jobs.ProgressState) -> None:

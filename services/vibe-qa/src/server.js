@@ -4,7 +4,7 @@ const { chromium } = require('playwright')
 const { createWorkspace } = require('./workspace')
 const { runTypecheck } = require('./typecheck')
 const { bundleProject } = require('./bundle')
-const { inspectViewport, crawl, VIEWPORTS } = require('./runtime')
+const { inspectViewport, crawl, smokeViewport, VIEWPORTS } = require('./runtime')
 const { runAcceptance } = require('./steps')
 
 const PORT = Number(process.env.PORT || 8100)
@@ -108,6 +108,38 @@ async function qa(input) {
   return report
 }
 
+
+// Fast "does it even start" check for the repair loop: bundle + ONE desktop render of the app (and of Admin when the project has one).
+// No tsc, axe, screenshots, crawl or tests: a crashing page needs fixing before any of those mean anything. A few seconds.
+async function smoke(input) {
+  const started = Date.now()
+  const files = Array.isArray(input.files) ? input.files : []
+  const ws = createWorkspace(files)
+  const report = { ok: true, build: null, viewports: [] }
+  try {
+    const seed = platformSeed(files)
+    const schema = platformSchema(files)
+    const hasAdmin = seed !== null && files.some((f) => f && (f.path === 'Admin.tsx' || f.path === 'Admin.jsx'))
+    const bundle = await bundleProject(ws, files)
+    report.build = { ok: bundle.ok, skipped: !!bundle.skipped, reason: bundle.reason || null, errors: bundle.errors || [] }
+    if (!bundle.ok) return report
+    const adminBundle = hasAdmin ? await bundleProject(ws, files, { entry: 'Admin' }) : null
+    const b = await getBrowser()
+    const desktop = VIEWPORTS[2]
+    const jobs = [smokeViewport(b, bundle, desktop, seed !== null ? { mode: 'app', seed, schema } : {})]
+    if (adminBundle && adminBundle.ok) jobs.push(smokeViewport(b, adminBundle, desktop, { mode: 'admin', seed: seed || {}, schema, prefix: 'docente-' }))
+    else if (adminBundle) report.adminBuild = { ok: false, errors: adminBundle.errors || [] }
+    for (const job of await Promise.allSettled(jobs)) report.viewports.push(job.status === 'fulfilled' ? job.value : { name: '?', error: String(job.reason && job.reason.message || job.reason).slice(0, 200) })
+  } catch (error) {
+    report.ok = false
+    report.error = String(error && error.message || error).slice(0, 300)
+  } finally {
+    ws.cleanup()
+  }
+  report.elapsedMs = Date.now() - started
+  return report
+}
+
 // Type check only (used by the generation gate, outside the browser slots: no Chromium involved).
 async function typecheckOnly(input) {
   const files = Array.isArray(input.files) ? input.files : []
@@ -118,7 +150,7 @@ async function typecheckOnly(input) {
 const server = http.createServer(async (req, res) => {
   const send = (status, body) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(body)) }
   if (req.method === 'GET' && req.url === '/health') return send(200, { ok: true, active, queued: queue.length })
-  if (req.method !== 'POST' || !['/qa', '/bundle', '/typecheck'].includes(req.url)) return send(404, { error: 'not found' })
+  if (req.method !== 'POST' || !['/qa', '/bundle', '/typecheck', '/smoke'].includes(req.url)) return send(404, { error: 'not found' })
   let size = 0
   const chunks = []
   req.on('data', (chunk) => { size += chunk.length; if (size > MAX_BODY) req.destroy(); else chunks.push(chunk) })
@@ -131,6 +163,7 @@ const server = http.createServer(async (req, res) => {
     try {
       const result = await withSlot(async () => {
         if (req.url === '/qa') return qa(input)
+        if (req.url === '/smoke') return smoke(input)
         const files = Array.isArray(input.files) ? input.files : []
         const ws = createWorkspace(files)
         try { return await bundleProject(ws, files, { production: true, entry: typeof input.entry === 'string' ? input.entry : 'App' }) } finally { ws.cleanup() }

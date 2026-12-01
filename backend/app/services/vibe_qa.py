@@ -79,6 +79,72 @@ async def run(files: list[dict], tests: list[dict] | None = None, budget_ms: int
         return None
 
 
+async def smoke(files: list[dict], timeout_s: float = 60.0) -> dict | None:
+    """Does it even start? Bundle + one desktop render (vibe-qa /smoke, a few seconds). None when the service is absent or fails."""
+    url = getattr(settings, "VIBE_QA_URL", "")
+    if not url:
+        return None
+    payload = {"files": [{"path": f.get("path"), "content": f.get("content")} for f in files if not str(f.get("path") or "").lower().endswith(".md")]}
+    try:
+        async with httpx.AsyncClient(timeout=timeout_s) as client:
+            response = await client.post(url.rstrip("/") + "/smoke", json=payload)
+            response.raise_for_status()
+            return response.json()
+    except Exception as exc:
+        logger.warning("vibe-qa smoke unavailable (%s)", exc)
+        return None
+
+
+_STACK_NAME = re.compile(r"\bat ([A-Z][\w$]*)")
+
+
+def crash_files(files: list[dict], crash: dict | None, entry: str = "App.tsx") -> list[str]:
+    """Paths of the components named in React's component stack (innermost first): where a render crash really lives."""
+    names = _STACK_NAME.findall(str((crash or {}).get("componentStack") or ""))
+    out: list[str] = []
+    for name in names:
+        pattern = re.compile(rf"(?:function\s+{name}\b|(?:const|let|var|class)\s+{name}\b)")
+        for f in files:
+            path = str(f.get("path") or "")
+            if path.lower().endswith((".tsx", ".jsx")) and path not in out and pattern.search(str(f.get("content") or "")):
+                out.append(path)
+                break
+    if entry not in out and any(str(f.get("path")) == entry for f in files):
+        out.append(entry)
+    return out
+
+
+def smoke_defects(report: dict | None, files: list[dict]) -> list[Defect]:
+    """Blockers from a smoke run: build failure, blank page, render crash, uncaught errors. Crashes carry the component stack."""
+    found: list[Defect] = []
+    if not report:
+        return found
+    build = report.get("build") or {}
+    if build.get("ok") is False and not build.get("skipped"):
+        for err in (build.get("errors") or [])[:4]:
+            found.append(Defect("blocker", "runtime", f"Build non riuscita: {err.get('message')}", err.get("file", ""), err.get("line", 0)))
+        return found
+    for err in ((report.get("adminBuild") or {}).get("errors") or [])[:3]:
+        found.append(Defect("blocker", "runtime", f"Build di Admin non riuscita: {err.get('message')}", err.get("file", "Admin.tsx"), err.get("line", 0)))
+    for vp in report.get("viewports") or []:
+        name = vp.get("name", "?")
+        entry = "Admin.tsx" if name.startswith("docente-") else "App.tsx"
+        if vp.get("error"):
+            continue
+        crash = vp.get("crash") or {}
+        # Uncaught exceptions (pageErrors) count; console noise alone must not trigger a repair call on a page that renders.
+        errors = (vp.get("pageErrors") or []) + ((vp.get("consoleErrors") or []) if (crash or vp.get("blank")) else [])
+        if crash or vp.get("blank") or errors:
+            message = crash.get("message") or (errors[0] if errors else "")
+            stack = str(crash.get("componentStack") or "").strip()
+            found.append(Defect("blocker", "runtime", ("Pagina vuota o in errore" if (crash or vp.get("blank")) else "Errore non gestito") + f" ({'docente' if entry == 'Admin.tsx' else 'studenti'}): {message}"
+                                + (f"\nComponenti coinvolti (dal piu' interno): {' < '.join(_STACK_NAME.findall(stack)[:6])}" if stack else ""),
+                                (crash_files(files, crash, entry) or [entry])[0],
+                                fix="il primo render deve mostrare contenuto e non lanciare eccezioni",
+                                extra={"files": crash_files(files, crash, entry), "entry": entry}))
+    return found
+
+
 # --- CSS coverage: classes the components use but nobody styled -----------------------------------------
 
 _CLASS_ATTR = re.compile(r"""className\s*=\s*(?:"([^"]*)"|'([^']*)'|\{\s*`([^`]*)`\s*\}|\{\s*"([^"]*)"\s*\}|\{\s*'([^']*)'\s*\})""")
@@ -235,9 +301,13 @@ def defects_from_report(report: dict, files: list[dict]) -> list[Defect]:
             found.append(Defect("major", "runtime", f"Controllo {name} non riuscito: {vp['error']}"))
             continue
         if vp.get("blank") or vp.get("crash"):
-            crash = (vp.get("crash") or {}).get("message", "")
-            found.append(Defect("blocker", "runtime", f"Pagina vuota o in errore su {name}" + (f": {crash}" if crash else ""), "Admin.tsx" if name.startswith("docente-") else "App.tsx",
-                                fix="il primo render deve mostrare contenuto e non lanciare eccezioni"))
+            crash_info = vp.get("crash") or {}
+            crash = crash_info.get("message", "")
+            entry = "Admin.tsx" if name.startswith("docente-") else "App.tsx"
+            stack = [n for n in _STACK_NAME.findall(str(crash_info.get("componentStack") or ""))[:6]]
+            owners = crash_files(files, crash_info, entry)
+            found.append(Defect("blocker", "runtime", f"Pagina vuota o in errore su {name}" + (f": {crash}" if crash else "") + (f"\nComponenti coinvolti (dal piu' interno): {' < '.join(stack)}" if stack else ""),
+                                (owners or [entry])[0], fix="il primo render deve mostrare contenuto e non lanciare eccezioni", extra={"files": owners, "entry": entry}))
         for message in (vp.get("pageErrors") or []) + (vp.get("consoleErrors") or []):
             found.append(Defect("blocker" if name.endswith("desktop") else "major", "runtime", f"Errore in console ({name}): {message}"))
             break

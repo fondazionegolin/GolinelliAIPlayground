@@ -158,6 +158,8 @@ def static_issues(files: list[dict], allowed_packages: set[str] | None = None) -
     from app.services import vibe_platform_contract
     if vibe_platform_contract.is_platform(files):
         issues.extend(Issue(path, message, line=line, rule="platform") for path, line, message in vibe_platform_contract.generation_issues(files))
+    from app.services import vibe_api_catalog
+    issues.extend(Issue(path, message, line=line, rule="platform-api") for path, line, message in vibe_api_catalog.issues(files, vibe_platform_contract.is_platform(files)))
 
     app = next((f for f in files if str(f.get("path") or "") in {"App.tsx", "App.jsx"}), None)
     if app is None:

@@ -358,3 +358,36 @@ def test_output_limits_are_four_times_larger_and_bounded():
     import inspect
     text = inspect.getsource(coding._parallel_build)
     assert 'max_tokens=128000' in text and 'max_tokens=56000' in text
+
+
+@pytest.mark.asyncio
+async def test_parallel_fix_merges_per_file_with_code_winning(monkeypatch):
+    from app.api.v1.endpoints import coding
+    from app.services.vibe_qa import Defect
+    base = [{"path": "App.tsx", "content": "a"}, {"path": "styles.css", "content": "s"}, {"path": "List.tsx", "content": "l"}]
+
+    async def stylist(files, gaps, provider, model):
+        return [dict(f, content="s2") if f["path"] == "styles.css" else dict(f, content="STYLE") if f["path"] == "App.tsx" else f for f in files], ["styles.css"]
+
+    async def repair(files, issues, provider, model, brief, head=None, *, include=None, wide=False):
+        return [dict(f, content="a2") if f["path"] == "App.tsx" else f for f in files], ["App.tsx"], 0, 0
+
+    async def visual_fix(files, defects, report, provider, model):
+        raise RuntimeError("provider down")  # one failing job must not lose the others
+
+    monkeypatch.setattr(coding, "_stylist", stylist)
+    monkeypatch.setattr(coding, "_gate_repair", repair)
+    monkeypatch.setattr(coding, "_visual_fix", visual_fix)
+    fixed = await coding._parallel_fix(base, gaps={"x": ["App.tsx"]}, code_defects=[Defect("major", "runtime", "boom", "App.tsx")],
+                                       sight_defects=[Defect("major", "visual", "ugly")], base_report={}, fixer=("p", "m"), writer=("p", "m"),
+                                       critic=("p", "m"), brief_reminder="")
+    by = {f["path"]: f["content"] for f in fixed}
+    assert by == {"App.tsx": "a2", "styles.css": "s2", "List.tsx": "l"}
+
+
+def test_quality_loop_keeps_visual_flag_separate_from_critic_result():
+    # Regression: a local `visual = None` (critic result) shadowed the `visual` parameter, so «Rifinisci» lost the visual review.
+    import inspect
+    from app.api.v1.endpoints import coding
+    source = inspect.getsource(coding._quality_rounds)
+    assert "visual = None" not in source and "critique = None" in source

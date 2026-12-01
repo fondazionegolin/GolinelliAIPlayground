@@ -78,3 +78,23 @@ def test_literal_backslash_in_jsx_text_is_a_visible_defect():
     assert any(d.kind == 'visual' and "affinità" in d.message for d in defects)
     ok = project('.a{}', "const s = 'l\\'uso'; export default () => <p className=\"a\">{s} l'affinità</p>")
     assert not [d for d in vibe_qa.defects_from_report({}, ok) if d.kind == 'visual']
+
+
+def test_smoke_crash_is_attributed_to_the_component_in_the_react_stack():
+    files = [{'path': 'App.tsx', 'content': "import Grid from './components/Grid'\nexport default function App(){return <Grid/>}"},
+             {'path': 'components/Grid.tsx', 'content': 'export default function Grid(){const v:any={};return <section>{v}</section>}'}]
+    report = {'build': {'ok': True}, 'viewports': [{'name': 'desktop', 'blank': True, 'crash': {
+        'message': 'Objects are not valid as a React child (found: object with keys {})',
+        'componentStack': '\n    at Grid (http://qa.local/:1:1)\n    at App (http://qa.local/:1:1)\n    at Boundary'}}]}
+    defects = vibe_qa.smoke_defects(report, files)
+    assert len(defects) == 1 and defects[0].severity == 'blocker'
+    assert defects[0].file == 'components/Grid.tsx'
+    assert defects[0].extra['files'] == ['components/Grid.tsx', 'App.tsx']
+    assert 'Grid < App' in defects[0].message
+
+
+def test_smoke_console_noise_alone_is_not_a_defect():
+    report = {'build': {'ok': True}, 'viewports': [{'name': 'desktop', 'blank': False, 'consoleErrors': ['Warning: each child needs a key'], 'pageErrors': []}]}
+    assert vibe_qa.smoke_defects(report, []) == []
+    report['viewports'][0]['pageErrors'] = ['TypeError: x is undefined']
+    assert [d.severity for d in vibe_qa.smoke_defects(report, [])] == ['blocker']

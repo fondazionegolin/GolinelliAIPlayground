@@ -1,9 +1,9 @@
 {
-  "generated_at": "2026-11-25T10:13:52.433701+00:00",
-  "version_label": "2026.11.25-cba1689d",
-  "title": "Aggiornamenti branch staging",
-  "summary": "Bozza generata automaticamente da 41 commit dall'ultima release pubblicata.",
-  "git_ref": "cba1689dfe03c7910995fd087d6984f9362b46c5",
+  "generated_at": "2026-11-30T08:13:33.440146+00:00",
+  "version_label": "2026.11.30-94e7be9e",
+  "title": "Aggiornamenti branch vibeplatform",
+  "summary": "Bozza generata automaticamente da 55 commit dall'ultima release pubblicata.",
+  "git_ref": "94e7be9ef26a3c3782c594b04e26989680a6ced3",
   "items": [
     {
       "category": "new",
@@ -209,6 +209,76 @@
       "category": "new",
       "title": "3d-lab: sketch regions closed by face edges, extrude mode, outliner, materials and studio render",
       "description": "3d-lab: sketch regions closed by face edges, extrude mode, outliner, materials and studio render"
+    },
+    {
+      "category": "improved",
+      "title": "Commit remaining working tree (Vibe Lab collaboration, Voice Lab lyrics, stress test, notebook, admin)",
+      "description": "Commit remaining working tree (Vibe Lab collaboration, Voice Lab lyrics, stress test, notebook, admin)"
+    },
+    {
+      "category": "new",
+      "title": "Ship Vibe Lab and 3D Lab updates",
+      "description": "Ship Vibe Lab and 3D Lab updates"
+    },
+    {
+      "category": "new",
+      "title": "Vibe: add managed platform publishing",
+      "description": "Vibe: add managed platform publishing"
+    },
+    {
+      "category": "improved",
+      "title": "Vibe-platform: safe point before platform refactor (state endpoints, manage redirect, contract tweaks)",
+      "description": "Vibe-platform: safe point before platform refactor (state endpoints, manage redirect, contract tweaks)"
+    },
+    {
+      "category": "new",
+      "title": "Vibe-platform: teacher back-end app (Admin.tsx), one-click publish with session picker, platform rules",
+      "description": "Vibe-platform: teacher back-end app (Admin.tsx), one-click publish with session picker, platform rules"
+    },
+    {
+      "category": "fixed",
+      "title": "Vibe-qa: expose same-name export as default when a module lacks one",
+      "description": "Vibe-qa: expose same-name export as default when a module lacks one"
+    },
+    {
+      "category": "fixed",
+      "title": "Vibe-qa: map browser/hash routers to MemoryRouter in sandboxed platform bundles",
+      "description": "Vibe-qa: map browser/hash routers to MemoryRouter in sandboxed platform bundles"
+    },
+    {
+      "category": "new",
+      "title": "Vibe-platform: Gestisci toolbar button, right-side view switch, platform planning rules for interview/spec",
+      "description": "Vibe-platform: Gestisci toolbar button, right-side view switch, platform planning rules for interview/spec"
+    },
+    {
+      "category": "fixed",
+      "title": "Single-shot 3D from image with AI cutout, teacherbot prompt priority + lower temperature, 7-day public links tracked in session control, preview contrast",
+      "description": "Single-shot 3D from image with AI cutout, teacherbot prompt priority + lower temperature, 7-day public links tracked in session control, preview contrast"
+    },
+    {
+      "category": "new",
+      "title": "Vibe-platform: flag unpublished changes, AI services in published frame",
+      "description": "Vibe-platform: flag unpublished changes, AI services in published frame"
+    },
+    {
+      "category": "new",
+      "title": "Vibe-platform: auto-republish after generation, drafts, faithful preview, back to project",
+      "description": "Vibe-platform: auto-republish after generation, drafts, faithful preview, back to project"
+    },
+    {
+      "category": "new",
+      "title": "Vibe-platform: platform checks in generation gate, tolerant ids, faithful QA bridge",
+      "description": "Vibe-platform: platform checks in generation gate, tolerant ids, faithful QA bridge"
+    },
+    {
+      "category": "new",
+      "title": "Vibe-lab: typecheck in build gate, platform data layer written once, QA of teacher panel, wider sample-data rule",
+      "description": "Vibe-lab: typecheck in build gate, platform data layer written once, QA of teacher panel, wider sample-data rule"
+    },
+    {
+      "category": "new",
+      "title": "Vibe-platform: json fields and actionable validation, student test preview, canvas collaborator, SegmentedControl",
+      "description": "Vibe-platform: json fields and actionable validation, student test preview, canvas collaborator, SegmentedControl"
     }
   ]
 }

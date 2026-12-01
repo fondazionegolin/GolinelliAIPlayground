@@ -2,82 +2,7 @@ import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createVibePlatformApi, platformError, platformRequestId, type FieldValue, type PlatformLaunch, type PlatformValues } from '@/lib/vibePlatform'
 import { tl } from '@/i18n/tl'
 import { codingApi, llmApi } from '@/lib/api'
-
-const marker = 'golinelli-vibe-platform'
-
-function documentSource(bundle: PlatformLaunch['bundle'], nonce: string) {
-  const js = bundle.js.replace(/<\/script/gi, '<\\/script')
-  const css = bundle.css.replace(/<\/style/gi, '<\\/style')
-  const origin = JSON.stringify(window.location.origin)
-  return `<!doctype html><html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; img-src data: blob:; media-src blob:; font-src data:; base-uri 'none'; form-action 'none'">
-<style>body{margin:0;min-height:100vh}${css}</style></head><body><div id="root"></div>
-<script nonce="${nonce}">
-(() => {
-  const nonce = ${JSON.stringify(nonce)};
-  const origin = ${origin};
-  document.addEventListener('submit', event => event.preventDefault(), true);
-  const ready = new Promise(resolve => {
-    function link(event) {
-      if (event.source !== parent || event.origin !== origin || event.data?.source !== "${marker}" || event.data.nonce !== nonce || !event.ports[0]) return;
-      removeEventListener("message", link);
-      resolve(event.ports[0]);
-    }
-    addEventListener("message", link);
-    parent.postMessage({source:"${marker}", nonce}, origin);
-  });
-  let next = 0;
-  function call(action, payload = {}, ms = 30000) {
-    return Promise.race([
-      ready.then(port => new Promise((resolve, reject) => {
-        const id = ++next;
-        function receive(event) {
-          if (event.data?.id !== id) return;
-          clearTimeout(timer);
-          port.removeEventListener("message", receive);
-          event.data.ok ? resolve(event.data.result) : reject(new Error(event.data.error));
-        }
-        const timer = setTimeout(() => {
-          port.removeEventListener("message", receive);
-          reject(new Error("Richiesta scaduta"));
-        }, ms);
-        port.addEventListener("message", receive);
-        port.start();
-        port.postMessage({id, action, payload});
-      })),
-      new Promise((_, reject) => setTimeout(() => reject(new Error("Richiesta scaduta")), ms + 2000)),
-    ]);
-  }
-  window.GolinelliAI = { platform: {
-    list: (collection, options = {}) => call("list", {collection, offset: options.offset}),
-    save: (collection, values, options = {}) => call("save", {collection, values, recordId: options.id, requestId: options.requestId, draft: options.draft === true}),
-    remove: (collection, recordId) => call("remove", {collection, recordId}),
-    upload: (collection, file) => call("upload", {collection, file, name: file.name}),
-    mediaUrl: id => call("asset", {assetId: id}).then(blob => URL.createObjectURL(blob)),
-    track: (action, details = {}) => call("track", {event: action, item: details.item, value: details.value}),
-    me: () => call("me"),
-    publish: (collection, recordId, visible = true) => call("visibility", {collection, recordId, visible}),
-    activity: () => call("activity"),
-    events: (options = {}) => call("events", {offset: options.offset, person: options.person, action: options.action})
-  }};
-  window.GolinelliAI.me = window.GolinelliAI.platform.me;
-  // Golinelli.ai tools inside the page: a teacherbot of the teacher's library, and a smart canvas opened in a new tab.
-  window.GolinelliAI.teacherbot = {
-    info: ({bot} = {}) => call("botInfo", {bot}),
-    chat: ({bot, content} = {}) => call("botChat", {bot, content}, 120000),
-    reset: ({bot} = {}) => call("botReset", {bot}),
-  };
-  window.GolinelliAI.canvas = { open: (options = {}) => call("canvasOpen", options, 60000) };
-  window.GolinelliAI.loadData = ({key} = {}) => call("loadData", {key});
-  window.GolinelliAI.saveData = ({key, value} = {}) => call("saveData", {key, value});
-  window.GolinelliAI.deleteData = ({key} = {}) => call("deleteData", {key});
-  // AI services, same signatures as the Vibe Lab preview; billed to the signed-in user.
-  window.GolinelliAI.chat = ({content, history = []} = {}) => call("chat", {content, history}, 90000);
-  window.GolinelliAI.json = ({prompt, schema, history = []} = {}) => call("json", {prompt, schema, history}, 120000);
-  window.GolinelliAI.generateImage = ({prompt} = {}) => call("generateImage", {prompt}, 200000);
-})();
-</script><script nonce="${nonce}">${js}</script></body></html>`
-}
+import { documentSource, marker } from './vibePlatformSrcdoc'
 
 const keyPattern = /^[a-z][a-z0-9_-]{0,47}$/
 const idPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i
@@ -193,6 +118,16 @@ export default function VibePlatformFrame({ launch }: { launch: PlatformLaunch }
         }
       }
       if (action === 'chat' || action === 'json') return aiCall(action, payload)
+      if (action === 'vision') {
+        const image = String(payload.image || '')
+        if (!/^(data:image\/|https:\/\/)/i.test(image) || image.length > 8_000_000) throw new Error('Immagine non valida: serve un data URL di immagine (o un URL https) sotto gli 8 MB')
+        return (await codingApi.aiVision({ image, prompt: typeof payload.prompt === 'string' ? payload.prompt.slice(0, 4000) : undefined })).data
+      }
+      if (action === 'places') {
+        const num = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) ? value : undefined)
+        const text = (value: unknown, max: number) => (typeof value === 'string' ? value.slice(0, max) : undefined)
+        return (await codingApi.aiPlaces({ query: text(payload.query, 200), lat: num(payload.lat), lon: num(payload.lon), limit: num(payload.limit), country: text(payload.country, 8), zoom: num(payload.zoom) })).data
+      }
       if (action === 'generateImage') {
         if (!manage) throw new Error('Generazione immagini disponibile solo nel pannello docente')
         const prompt = String(payload.prompt || '').trim().slice(0, 2000)

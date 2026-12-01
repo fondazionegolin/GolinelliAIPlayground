@@ -49,6 +49,8 @@ Stai costruendo una vera piattaforma che usa i servizi interni di Golinelli.ai: 
   già come array/oggetto (niente JSON.parse); image = immagine: il data URL restituito da generateImage OPPURE l'id di upload
   — mostrala con <img src={valore}> se inizia con "data:", altrimenti con l'URL di mediaUrl(id); file = id di upload (PDF, testo).
   Mai mettere dati strutturati o immagini in un campo text.
+  Un campo json può arrivare vuoto ({} o []) o di forma diversa da quella attesa: mai stamparlo direttamente in JSX ({valore} con oggetto/array = pagina bianca
+  «Objects are not valid as a React child»); mostra proprietà o stringhe, e per gli elenchi usa Array.isArray(v) ? v : [] prima di .map().
   RICETTA FILE SCELTI DALL'UTENTE (foto, immagini, PDF, documenti): <input type="file" accept="image/png,image/jpeg,image/webp"
   (o "application/pdf,.txt,.csv")> con <label> visibile → const { id } = await uploadAsset(coll, file) (da hooks/useAsset.ts,
   fornito) → salva QUELL'id nel campo image/file del record. Per mostrarlo: const src = useAssetUrl(record.immagine). MAI salvare
@@ -254,7 +256,11 @@ USE_ASSET = """import { useEffect, useState } from 'react'
 /** Fornito dalla piattaforma (non riscriverlo). Campi image/file: nel record si salva SEMPRE l'id restituito da
  *  uploadAsset (oppure il data URL di generateImage), MAI un URL. Per mostrarli: useAssetUrl(valore) → URL pronto per
  *  <img src> o <a href> (null mentre carica o se il valore è vuoto). */
-const platform = () => (window as any).GolinelliAI.platform
+const platform = () => {
+  const api = (window as any)?.GolinelliAI?.platform
+  if (!api) throw new Error('Piattaforma non disponibile: ricarica la pagina')
+  return api
+}
 
 export async function uploadAsset(collection: string, file: File): Promise<{ id: string; name: string; media_type: string }> {
   return platform().upload(collection, file)
@@ -299,6 +305,8 @@ come App.tsx, con le sue schermate."""
 
 
 _IMAGE_KEY = re.compile(r"(?:^|_)(?:image|immagine|img|foto|photo|picture|cover|copertina|thumbnail|avatar)(?:_url|_data)?(?:$|_)", re.I)
+# foto_id, image_ids, cover_count… reference or count an image, they do not hold one: text is right for them.
+_IMAGE_REF = re.compile(r"_(?:id|ids|ref|refs|key|keys|count|num|n|totale|total)$", re.I)
 _STRUCTURED_KEY = re.compile(r"(?:^|_)(?:questions|domande|options|opzioni|answers|risposte|items|elementi|quiz|steps|passaggi|choices|scelte)(?:$|_)", re.I)
 
 
@@ -327,7 +335,7 @@ def generation_issues(files: list[dict]) -> list[tuple[str, int, str]]:
         for coll in schema.get("collections") or []:
             for field in coll.get("fields") or []:
                 key, kind = str(field.get("key") or ""), field.get("type")
-                if kind in {"text", "long_text"} and _IMAGE_KEY.search(key):
+                if kind in {"text", "long_text"} and _IMAGE_KEY.search(key) and not _IMAGE_REF.search(key):
                     issues.append(("platform.json", 0, f"{coll.get('key')}.{key} è {kind} ma contiene un'immagine: dichiaralo type image "
                                                          "(accetta il data URL di generateImage o l'id di upload) e mostralo con <img src>"))
                 elif kind == "text" and _STRUCTURED_KEY.search(key):

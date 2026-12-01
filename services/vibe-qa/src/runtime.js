@@ -74,6 +74,20 @@ async function inspectViewport(browser, bundle, viewport, options = {}) {
   }
 }
 
+// Render once and report only what decides "does it start": blank page, crash (with React's component stack), console/page errors.
+async function smokeViewport(browser, bundle, viewport, options = {}) {
+  const { context, page, errors } = await openPage(browser, bundle, viewport, { ...options, settleMs: 700 })
+  try {
+    const state = await page.evaluate(() => {
+      const text = (document.body.innerText || '').trim()
+      return { textLength: text.length, blank: text.length < 15 && !document.querySelector('img, svg, canvas, video'), crash: window.__qaCrash || null }
+    })
+    return { name: (options.prefix || '') + viewport.name, ...state, consoleErrors: errors.console.slice(0, 6), pageErrors: errors.page.slice(0, 6) }
+  } finally {
+    await context.close().catch(() => {})
+  }
+}
+
 // What a user sees change when something is clicked: visible text, the whole markup (class changes count), hash and field values.
 const snapshot = (page) => page.evaluate(() => {
   const html = document.body.innerHTML
@@ -151,4 +165,4 @@ async function crawl(browser, bundle, deadlineMs, options = {}) {
   return report
 }
 
-module.exports = { inspectViewport, crawl, VIEWPORTS }
+module.exports = { inspectViewport, crawl, smokeViewport, VIEWPORTS }

@@ -19,7 +19,7 @@ ${'${STYLES}'}
 class Boundary extends React.Component<{ children: React.ReactNode }, { error: any }> {
   state = { error: null as any }
   static getDerivedStateFromError(error: any) { return { error } }
-  componentDidCatch(error: any) { (window as any).__qaCrash = { message: String(error && error.message || error), stack: String(error && error.stack || '').slice(0, 600) } }
+  componentDidCatch(error: any, info: any) { (window as any).__qaCrash = { message: String(error && error.message || error), stack: String(error && error.stack || '').slice(0, 600), componentStack: String(info && info.componentStack || '').slice(0, 700) } }
   render() { return this.state.error ? <pre data-qa-crash>Errore: {String((this.state.error as any).message || this.state.error)}</pre> : this.props.children }
 }
 createRoot(document.getElementById('root')!).render(<React.StrictMode><Boundary><App /></Boundary></React.StrictMode>)
