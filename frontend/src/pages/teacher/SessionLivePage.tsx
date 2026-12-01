@@ -21,13 +21,14 @@ import { useToast } from '@/components/ui/use-toast'
 import {
   ArrowLeft, Users, Copy, Play, Square,
   Bot, Brain, MessageSquare,
-  ClipboardList, ChevronDown, ChevronUp, History, User, BookOpen, Search, X,
+  ClipboardList, ChevronDown, ChevronUp, History, Sparkles, User, BookOpen, Search, X,
   MonitorPlay, ChevronRight, FileCode2, GitBranch, Code2, FileText, Filter, ArrowUpDown,
   ListChecks, SquareKanban, Video
 } from '@/components/icons'
 import { MushroomIcon, Cube3DIcon, CanvasEaselIcon } from '@/components/icons/CustomIcons'
 import { llmApi } from '@/lib/api'
 import TasksPanel from '@/components/tasks/TasksPanel'
+import InteractionsPanel from '@/components/session/InteractionsPanel'
 import type { TaskData } from '@/components/tasks/taskShared'
 import TeacherbotTestChat from '@/components/teacher/TeacherbotTestChat'
 import { MessageBubble } from '@/components/student/ChatConversationView'
@@ -91,12 +92,12 @@ export default function SessionLivePage() {
   const [searchParams] = useSearchParams()
   const [activeTab, setActiveTab] = useState(() => {
     const tab = searchParams.get('tab')
-    return tab === 'tasks' || tab === 'history' || tab === 'documents' || tab === 'calls' ? tab : 'modules'
+    return tab === 'tasks' || tab === 'history' || tab === 'documents' || tab === 'calls' || tab === 'ai' ? tab : 'modules'
   })
 
   useEffect(() => {
     const tab = searchParams.get('tab')
-    if (tab === 'tasks' || tab === 'history' || tab === 'documents' || tab === 'calls') setActiveTab(tab)
+    if (tab === 'tasks' || tab === 'history' || tab === 'documents' || tab === 'calls' || tab === 'ai') setActiveTab(tab)
   }, [searchParams])
   const [showPedagogicalAnalysis, setShowPedagogicalAnalysis] = useState(false)
   const [selectedConversationId, setSelectedConversationId] = useState<string | null>(null)
@@ -411,6 +412,7 @@ export default function SessionLivePage() {
                     { key: 'tasks',   icon: ClipboardList, label: t('teacher_dashboard.session_tasks') },
                     { key: 'documents', icon: FileText, label: tl("Documenti") },
                     { key: 'history', icon: History, label: t('teacher_dashboard.chat_history') },
+                    { key: 'ai', icon: Sparkles, label: tl("Interazioni AI") },
                     { key: 'calls', icon: Video, label: tl("Chiamate") },
                   ] as { key: string; icon: React.FC<{ className?: string }>; label: string }[]).map(tab => (
                     <TabsTrigger
@@ -609,6 +611,7 @@ export default function SessionLivePage() {
 
               {/* ── Chiamate: log delle videochiamate, registrazioni e strumenti AI ── */}
               {activeTab === 'calls' && <SessionCallsPanel sessionId={sessionId!} />}
+              {activeTab === 'ai' && <InteractionsPanel sessionId={sessionId!} />}
 
               {/* ── Storico ── */}
               {activeTab === 'history' && (

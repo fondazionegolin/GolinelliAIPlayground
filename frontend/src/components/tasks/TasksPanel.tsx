@@ -9,6 +9,7 @@ import { ArrowLeft, Calendar, Check, ChevronDown, ChevronRight, Download, FileTe
 import TaskBuilder from '@/components/TaskBuilder'
 import { CodingToolbarMenu, type ToolbarMenuItem } from '@/components/coding/CodingToolbarMenu'
 import { TaskContentView, splitPoints } from './TaskContentView'
+import { PlatformPage, PlatformRow, type PlatformSummary } from './PlatformResults'
 import { tl } from '@/i18n/tl'
 import {
   ExerciseCorrectionPanel,
@@ -115,7 +116,13 @@ export default function TasksPanel({ sessionId, tasks, studentCount }: { session
   const queryClient = useQueryClient()
   const { toast } = useToast()
   const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [platformId, setPlatformId] = useState<string | null>(null)
   const [creating, setCreating] = useState(false)
+  const { data: platforms } = useQuery<PlatformSummary[]>({
+    queryKey: ['session-platforms', sessionId],
+    queryFn: async () => (await teacherApi.getSessionPlatforms(sessionId)).data,
+    refetchInterval: 60000,
+  })
   const [search, setSearch] = useState('')
 
   const refresh = () => queryClient.invalidateQueries({ queryKey: ['session-tasks', sessionId] })
@@ -146,7 +153,12 @@ export default function TasksPanel({ sessionId, tasks, studentCount }: { session
   if (selected) {
     return <TaskPage key={selected.id} task={selected} sessionId={sessionId} onBack={() => setSelectedId(null)} />
   }
+  if (platformId) {
+    return <PlatformPage key={platformId} sessionId={sessionId} platformId={platformId} onBack={() => setPlatformId(null)} />
+  }
 
+  const terms = search.toLowerCase().split(/\s+/).filter(Boolean)
+  const visiblePlatforms = (platforms ?? []).filter(p => terms.every(term => p.title.toLowerCase().includes(term)))
   const total = tasks?.length ?? 0
   return (
     <section className="ds-panel space-y-5 rounded-[var(--ds-radius-panel)] p-4 sm:p-5">
@@ -166,11 +178,11 @@ export default function TasksPanel({ sessionId, tasks, studentCount }: { session
 
       {creating && <TaskBuilder onSubmit={data => createTask.mutate(data)} onCancel={() => setCreating(false)} isLoading={createTask.isPending} />}
 
-      {total > 4 && <SearchPill value={search} onValueChange={setSearch} placeholder={tl("Cerca compiti...")} className="max-w-sm" />}
+      {total + (platforms?.length ?? 0) > 4 && <SearchPill value={search} onValueChange={setSearch} placeholder={tl("Cerca compiti...")} className="max-w-sm" />}
 
-      {total === 0 ? (
+      {total === 0 && !(platforms ?? []).length ? (
         !creating && <p className="py-10 text-center text-sm text-[var(--text-secondary)]">{tl("Nessun compito. Crea il primo con «Nuovo compito».")}</p>
-      ) : published.length + drafts.length === 0 ? (
+      ) : published.length + drafts.length + visiblePlatforms.length === 0 ? (
         <p className="py-8 text-center text-sm text-[var(--text-secondary)]">{tl("Nessun compito corrisponde alla ricerca.")}</p>
       ) : (
         <>
@@ -179,6 +191,14 @@ export default function TasksPanel({ sessionId, tasks, studentCount }: { session
               <SectionTitle aside={tl("consegne")}>{tl("Assegnati")}</SectionTitle>
               <div className="ds-well space-y-2">
                 {published.map(task => <TaskRow key={task.id} task={task} studentCount={studentCount} onOpen={() => setSelectedId(task.id)} />)}
+              </div>
+            </div>
+          )}
+          {visiblePlatforms.length > 0 && (
+            <div>
+              <SectionTitle aside={tl("valutate dalle risposte nell'app")}>{tl("Piattaforme Vibe Lab")}</SectionTitle>
+              <div className="ds-well space-y-2">
+                {visiblePlatforms.map(platform => <PlatformRow key={platform.id} platform={platform} onOpen={() => setPlatformId(platform.id)} />)}
               </div>
             </div>
           )}

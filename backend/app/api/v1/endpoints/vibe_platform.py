@@ -556,7 +556,8 @@ async def delete_record(platform_id: UUID, key: str, record_id: UUID, db: Db, ac
 @router.post("/{platform_id}/events", status_code=204)
 async def report_event(platform_id: UUID, body: PlatformEventInput, db: Db, actor: Actor):
     platform, access = await _access(db, actor, platform_id)
-    if body.action not in platform.schema_json["events"]:
+    from app.services.platform_results import STANDARD_EVENTS
+    if body.action not in platform.schema_json["events"] and body.action not in STANDARD_EVENTS:
         raise HTTPException(422, "Evento non previsto per questa piattaforma")
     event = _event(platform, access, body.action, source="app", request_id=body.request_id,
                    details={"item": body.item, "value": body.value})

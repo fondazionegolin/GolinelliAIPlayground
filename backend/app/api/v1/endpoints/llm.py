@@ -4379,7 +4379,38 @@ async def load_session_context(db: AsyncSession, session_id_str: str, teacher: U
                         answer = str(resp_json)
                     parts.append(f"    - {nickname}: {str(answer)[:200]}")
 
+    # Every generative tool (chatbot, teacherbot, Vibe Lab, Notebook, canvas, images…), cached AI annotations and the
+    # published Vibe Lab platforms' results (evaluable like tasks).
+    try:
+        from app.services import session_interaction_context
+        interactions = await session_interaction_context.render(db, sess_uuid)
+        if interactions:
+            parts.append("\n" + interactions)
+    except Exception:
+        logger.warning("session interaction context unavailable", exc_info=True)
+
     return "\n".join(parts)
+
+
+async def annotate_for_request(db: AsyncSession, teacher: User, session_id_str: str | None, content: str):
+    """Async generator of status SSE strings: annotates the session's students on request (report / evaluation of AI use)."""
+    from uuid import UUID as _UUID
+    from app.services import interaction_annotations, session_interaction_context
+    if not session_id_str or not session_interaction_context.wants_interaction_review(content):
+        return
+    try:
+        session = (await db.execute(select(Session).where(Session.id == _UUID(session_id_str), Session.tenant_id == teacher.tenant_id))).scalar_one_or_none()
+    except ValueError:
+        return
+    if session is None:
+        return
+    yield f"data: {json.dumps({'type': 'status', 'message': 'Annoto le interazioni degli studenti con gli strumenti AI…'})}\n\n"
+    try:
+        await interaction_annotations.annotate(db, teacher, session)
+    except PermissionError:
+        yield f"data: {json.dumps({'type': 'status', 'message': 'Crediti AI esauriti: uso le annotazioni già disponibili.'})}\n\n"
+    except Exception:
+        logger.warning("on-request interaction annotation failed", exc_info=True)
 
 
 async def load_teacher_context(db: AsyncSession, teacher: User) -> tuple[str, dict]:
@@ -4768,6 +4799,9 @@ async def teacher_chat_stream(
 
                 context, _ = await load_teacher_context(db, teacher)
 
+                async for frame in annotate_for_request(db, teacher, session_id_str, content):
+                    yield frame
+
                 # If a session is active, prepend live session metrics to context
                 if session_id_str:
                     session_ctx = await load_session_context(db, session_id_str, teacher)
@@ -4895,8 +4929,12 @@ async def teacher_chat_stream(
                 full_ctx, structured_context = await load_teacher_context(db, teacher)
                 report_context = full_ctx
                 session_uuid_match = _re.search(r"\(([0-9a-f]{8}-[0-9a-f-]{27})\)", content, _re.IGNORECASE)
-                if session_uuid_match:
-                    selected_session_ctx = await load_session_context(db, session_uuid_match.group(1), teacher)
+                report_session = session_uuid_match.group(1) if session_uuid_match else request.get("session_id")
+                if report_session:
+                    # A report is a request: annotate how students use the AI tools now (never automatically).
+                    async for frame in annotate_for_request(db, teacher, report_session, "report " + content):
+                        yield frame
+                    selected_session_ctx = await load_session_context(db, report_session, teacher)
                     if selected_session_ctx:
                         report_context = selected_session_ctx
                 result = await generate_report_widgets(

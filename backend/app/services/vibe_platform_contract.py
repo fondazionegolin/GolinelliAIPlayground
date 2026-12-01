@@ -79,8 +79,14 @@ Stai costruendo una vera piattaforma che usa i servizi interni di Golinelli.ai: 
   Dati che il docente deve vedere (progressi, risposte, punteggi, tempi) vanno SOLO in raccolte personal: loadData/saveData
   sono privati di chi li scrive e il docente non li vede mai.
   remove(coll, id); upload(coll, file) → {id, name, media_type}; mediaUrl(assetId) → URL blob (revocalo dopo l'uso)
-  track(evento, {item, value}) per progressi e KPI: usa SOLO eventi dichiarati in "events" (es. tempo, punteggio, esercizio
-  completato); il server registra anche aperture e salvataggi.
+  track(evento, {item, value}) per progressi e KPI: usa SOLO eventi dichiarati in "events" (es. tempo, esercizio aperto)
+  oppure i TRE EVENTI DI VALUTAZIONE standard, sempre accettati senza dichiararli; il server registra anche aperture e salvataggi.
+  VALUTAZIONE (obbligatoria se l'app fa domande, quiz, esercizi o giochi con risposte giuste/sbagliate): il docente valuta la
+  piattaforma come un compito, quindi registra OGNI risposta dello studente nel momento in cui viene data:
+    track('risposta', {item: '<id o testo breve della domanda, max 100>', value: true|false})   ← true = corretta
+    track('punteggio', {item: '<attività>', value: <0-100>})   ← a fine attività, se l'app calcola un punteggio
+    track('completato', {item: '<attività>'})                  ← quando lo studente finisce un'attività
+  Usa item stabili (lo stesso id per la stessa domanda) così il docente vede quali domande sono più difficili.
   Solo in Admin.tsx (permessi di gestione): list/save/remove operano su TUTTI i record e sulle bozze; publish(coll, id, visible);
   activity() → [{key, name, opens, events, last_at}] (chi è entrato e quando); events({offset, person, action}) → {items, has_more}
   (registro dettagliato). Costruisci con questi dati un cruscotto: accessi, ultimo accesso, completamenti, tempi, punteggi.
@@ -144,7 +150,8 @@ PROGETTO PIATTAFORMA GOLINELLI.AI: l'utente è un docente che pubblicherà l'app
   (Admin.tsx) e studenti (App.tsx); i co-docenti gestiscono come il docente.
 - Dati = raccolte di platform.json: content (scrive il docente, leggono gli studenti), personal (ogni studente i propri,
   il docente tutti), community. Niente dati di esempio nel codice: le raccolte partono vuote con stati vuoti curati.
-- KPI per il docente tramite eventi (track) dichiarati: aperture, completamenti, tempi, punteggi.
+- KPI per il docente tramite eventi (track): aperture, tempi e, per ogni domanda o esercizio, gli eventi di valutazione
+  standard risposta / punteggio / completato (la piattaforma compare tra i Compiti della sessione con i risultati per studente).
 - Schermate come stati, non rotte/URL (l'app gira in un riquadro senza indirizzo).
 - Non chiedere all'utente come fare login, hosting, database o ruoli: sono già risolti dalla piattaforma.
 """

@@ -1054,6 +1054,12 @@ export const teacherApi = {
     api.get(`/teacher/sessions/${sessionId}/tasks/${taskId}/results.csv`, { responseType: 'blob' }),
   downloadTaskReportPdf: (sessionId: string, taskId: string, analysis?: unknown) =>
     api.post(`/teacher/sessions/${sessionId}/tasks/${taskId}/report.pdf`, { analysis: analysis ?? null }, { responseType: 'blob' }),
+  getSessionInteractions: (sessionId: string) => api.get(`/teacher/sessions/${sessionId}/interactions`),
+  getStudentInteractions: (sessionId: string, studentId: string) => api.get(`/teacher/sessions/${sessionId}/interactions/${studentId}`),
+  annotateInteractions: (sessionId: string, data: { student_ids?: string[]; force?: boolean } = {}) =>
+    api.post(`/teacher/sessions/${sessionId}/interactions/annotate`, data, { timeout: 600000 }),
+  getSessionPlatforms: (sessionId: string) => api.get(`/teacher/sessions/${sessionId}/platforms`),
+  getSessionPlatformResults: (sessionId: string, platformId: string) => api.get(`/teacher/sessions/${sessionId}/platforms/${platformId}`),
   getTaskInsights: (sessionId: string, taskId: string) =>
     api.get(`/teacher/sessions/${sessionId}/tasks/${taskId}/insights`),
   analyzeTask: (sessionId: string, taskId: string, question?: string, signal?: AbortSignal) =>

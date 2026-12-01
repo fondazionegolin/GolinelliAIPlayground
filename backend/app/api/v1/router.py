@@ -15,9 +15,11 @@ from app.api.v1.endpoints import presentation_studio
 from app.api.v1.endpoints import document_shares
 from app.api.v1.endpoints import teaching_protocol
 from app.api.v1.endpoints import vibe_platform
+from app.api.v1.endpoints import session_insights
 
 api_router = APIRouter()
 api_router.include_router(document_shares.router, prefix="/document-shares", tags=["document-shares"])
+api_router.include_router(session_insights.router, prefix="/teacher", tags=["session-insights"])
 api_router.include_router(teaching_protocol.router, prefix="/llm/teacher/protocol", tags=["teaching-protocol"])
 api_router.include_router(voice_lab.router, prefix="/voice-lab", tags=["voice-lab"])
 api_router.include_router(podcasts.router, prefix="/podcasts", tags=["podcasts"])
