@@ -9,7 +9,7 @@ from app.models.rag import RAGDocument, RAGChunk, RAGEmbedding, RAGCitation
 from app.models.ml import MLDataset, MLExperiment, MLResult
 from app.models.assessment import Lesson, Quiz, QuizAttempt, Badge, BadgeAward
 from app.models.file import File
-from app.models.task import Task, TaskSubmission, TaskStatus, TaskType
+from app.models.task import Task, TaskSubmission, TaskStatus, TaskType, TaskInsight
 from app.models.invitation import ClassTeacher, ClassInvitation, SessionTeacher, SessionInvitation
 from app.models.teacherbot import Teacherbot, TeacherbotStatus, TeacherbotPublication, TeacherbotConversation, TeacherbotMessage
 from app.models.teacherbot_share_link import TeacherbotShareLink, TeacherbotShareConversation, TeacherbotShareMessage

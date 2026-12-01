@@ -60,7 +60,7 @@ async def _get_class_for_teacher(class_id: str, teacher: User, db: AsyncSession)
     return cls
 
 
-def _uda_to_dict(uda: Task, children: list[Task] | None = None) -> dict:
+def _uda_to_dict(uda: Task, children: list[Task] | None = None, *, for_student: bool = False) -> dict:
     kb = {}
     plan = {}
     try:
@@ -80,14 +80,16 @@ def _uda_to_dict(uda: Task, children: list[Task] | None = None) -> dict:
         "plan": plan,
         "created_at": uda.created_at.isoformat() if uda.created_at else None,
         "updated_at": uda.updated_at.isoformat() if uda.updated_at else None,
-        "children": [_child_to_dict(c) for c in (children or [])],
+        "children": [_child_to_dict(c, for_student=for_student) for c in (children or [])],
     }
 
 
-def _child_to_dict(t: Task) -> dict:
+def _child_to_dict(t: Task, *, for_student: bool = False) -> dict:
+    from app.services import task_answer_key
     content = {}
+    raw = task_answer_key.student_content(t.content_json, reveal=False) if for_student else t.content_json
     try:
-        content = json.loads(t.content_json or "{}")
+        content = json.loads(raw or "{}")
     except Exception:
         pass
     return {
@@ -127,7 +129,7 @@ async def list_udas(
             .order_by(Task.created_at)
         )
         children = cr.scalars().all()
-        out.append(_uda_to_dict(uda, list(children)))
+        out.append(_uda_to_dict(uda, list(children), for_student=True))
     return out
 
 

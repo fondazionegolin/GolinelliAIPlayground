@@ -106,6 +106,23 @@
   --ds-frame-divider: rgba(115,115,115,0.10);
   --ds-radius-card: 1.5rem;
   --ds-radius-pill: 999px;
+  /* Content kinds (owner request 2026-12-01): one hue per kind of content, the same everywhere.
+     Fill = bars, icon tiles; ink = text on light surfaces; soft = tinted backgrounds. */
+  --ds-kind-document: #2b7de9; --ds-kind-document-ink: #1b5fbf; --ds-kind-document-soft: rgba(43, 125, 233, 0.12);
+  --ds-kind-presentation: #7b5bd9; --ds-kind-presentation-ink: #5b3fb8; --ds-kind-presentation-soft: rgba(123, 91, 217, 0.13);
+  --ds-kind-quiz: #f07f1a; --ds-kind-quiz-ink: #b25705; --ds-kind-quiz-soft: rgba(240, 127, 26, 0.14);
+  --ds-kind-sheet: #1f9e5a; --ds-kind-sheet-ink: #137042; --ds-kind-sheet-soft: rgba(31, 158, 90, 0.13);
+  --ds-kind-vibe: #e8457f; --ds-kind-vibe-ink: #b8265c; --ds-kind-vibe-soft: rgba(232, 69, 127, 0.13);
+  --ds-kind-exercise: #d9a106; --ds-kind-exercise-ink: #8a6500; --ds-kind-exercise-soft: rgba(217, 161, 6, 0.15);
+  --ds-kind-notebook: #0e9aa7; --ds-kind-notebook-ink: #0a6c75; --ds-kind-notebook-soft: rgba(14, 154, 167, 0.13);
+  --ds-kind-other: #6b7280; --ds-kind-other-ink: #4b5563; --ds-kind-other-soft: rgba(107, 114, 128, 0.13);
+  /* Status (owner request 2026-12-01): done green, in progress blue, needs attention amber, late/wrong red, idle grey. */
+  --ds-status-done: #1f9e5a; --ds-status-done-ink: #137042; --ds-status-done-soft: rgba(31, 158, 90, 0.13);
+  --ds-status-progress: #2b7de9; --ds-status-progress-ink: #1b5fbf; --ds-status-progress-soft: rgba(43, 125, 233, 0.12);
+  --ds-status-attention: #e08a00; --ds-status-attention-ink: #955b00; --ds-status-attention-soft: rgba(224, 138, 0, 0.15);
+  --ds-status-late: #e5484d; --ds-status-late-ink: #b4232a; --ds-status-late-soft: rgba(229, 72, 77, 0.13);
+  --ds-status-idle: #8a909a; --ds-status-idle-ink: #5f646e; --ds-status-idle-soft: rgba(138, 144, 154, 0.14);
+  --ds-progress-track: rgba(120, 128, 140, 0.18);
 }
 
 /* Dark: the same floating material, light inverted. Canvas is a very dark neutral grey whose
@@ -184,6 +201,20 @@
   --ds-shadow-cluster: var(--ds-shadow-inset), 0 2px 5px rgba(0,0,0,0.30), 0 8px 20px rgba(0,0,0,0.28);
   --ds-shadow-focus: 0 0 0 3px rgba(171,159,240,0.22), var(--ds-shadow-control);
   --ds-frame-divider: rgba(255,255,255,0.06);
+  --ds-kind-document: #4d94f2; --ds-kind-document-ink: #8dbbff; --ds-kind-document-soft: rgba(77, 148, 242, 0.18);
+  --ds-kind-presentation: #9478ea; --ds-kind-presentation-ink: #bba8ff; --ds-kind-presentation-soft: rgba(148, 120, 234, 0.2);
+  --ds-kind-quiz: #f5923a; --ds-kind-quiz-ink: #ffb877; --ds-kind-quiz-soft: rgba(245, 146, 58, 0.2);
+  --ds-kind-sheet: #34b873; --ds-kind-sheet-ink: #7ddca7; --ds-kind-sheet-soft: rgba(52, 184, 115, 0.18);
+  --ds-kind-vibe: #f0619a; --ds-kind-vibe-ink: #ff9cc2; --ds-kind-vibe-soft: rgba(240, 97, 154, 0.2);
+  --ds-kind-exercise: #e5b42a; --ds-kind-exercise-ink: #f5d06a; --ds-kind-exercise-soft: rgba(229, 180, 42, 0.18);
+  --ds-kind-notebook: #2bb5c2; --ds-kind-notebook-ink: #7fd9e1; --ds-kind-notebook-soft: rgba(43, 181, 194, 0.18);
+  --ds-kind-other: #9aa1ab; --ds-kind-other-ink: #c3c8cf; --ds-kind-other-soft: rgba(154, 161, 171, 0.18);
+  --ds-status-done: #34b873; --ds-status-done-ink: #7ddca7; --ds-status-done-soft: rgba(52, 184, 115, 0.18);
+  --ds-status-progress: #4d94f2; --ds-status-progress-ink: #8dbbff; --ds-status-progress-soft: rgba(77, 148, 242, 0.18);
+  --ds-status-attention: #eda32a; --ds-status-attention-ink: #f7c76e; --ds-status-attention-soft: rgba(237, 163, 42, 0.18);
+  --ds-status-late: #f0646a; --ds-status-late-ink: #ff9a9e; --ds-status-late-soft: rgba(240, 100, 106, 0.18);
+  --ds-status-idle: #8f96a1; --ds-status-idle-ink: #aeb3bc; --ds-status-idle-soft: rgba(143, 150, 161, 0.18);
+  --ds-progress-track: rgba(255, 255, 255, 0.09);
 }
 
 @layer components {

@@ -1,30 +1,29 @@
-import { InteractiveHtmlFrame } from '@/components/documents/InteractiveHtmlFrame'
-import { SearchPill } from '@/design/primitives/SearchPill'
-import { Loader2 as LoaderIcon, ListChecks as ListChecksIcon } from '@/components/icons'
-import { useState, useEffect, useMemo, useCallback } from 'react'
-import { useMobile } from '@/hooks/useMobile'
-import { createPortal } from 'react-dom'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { motion, AnimatePresence } from 'framer-motion'
-import { studentApi } from '@/lib/api'
-import { useToast } from '@/components/ui/use-toast'
-import { ClipboardList, Check, Clock, Send, Lightbulb, ChevronLeft, ChevronRight, X, Award, CheckCircle2, Monitor, PenTool, BookOpen, LayoutGrid, List } from '@/components/icons'
-import { loadStudentAccent, getStudentAccentTheme } from '@/lib/studentAccent'
-import { TrackedCorrectionText } from '@/components/tasks/TrackedCorrectionText'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
 import rehypeKatex from 'rehype-katex'
-import { markdownCodeComponents } from '@/components/CodeBlock'
 import 'katex/dist/katex.min.css'
+import { studentApi } from '@/lib/api'
+import { useToast } from '@/components/ui/use-toast'
+import { Button, CONTENT_KIND_LABEL, ProgressBar, SearchPill, SegmentedControl, StatusPill, Textarea, contentKindOf, type StatusTone } from '@/design'
+import { ContentKindIcon } from '@/components/ContentKindIcon'
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/design/primitives/Dialog'
+import { ChevronLeft, ChevronRight, LayoutGrid, Lightbulb, List, Loader2, Send, Check } from '@/components/icons'
+import { InteractiveHtmlFrame } from '@/components/documents/InteractiveHtmlFrame'
+import { markdownCodeComponents } from '@/components/CodeBlock'
+import { TrackedCorrectionText } from '@/components/tasks/TrackedCorrectionText'
+import { TaskContentView, parseContent, splitPoints, type ReviewAnswer } from '@/components/tasks/TaskContentView'
 import { tl } from '@/i18n/tl'
+
+// ─── Data ───────────────────────────────────────────────────────────────────
 
 interface QuizQuestion {
   question: string
   type?: 'mcq' | 'open' | 'scale'
   options: string[]
-  correctIndex?: number
   min?: number
   max?: number
   minLabel?: string
@@ -32,29 +31,21 @@ interface QuizQuestion {
 }
 
 type QuizAnswer = number | string
-const isOpenQuestion = (question: QuizQuestion) => question.type === 'open'
-const isScaleQuestion = (question: QuizQuestion) => question.type === 'scale'
-const isGradedQuestion = (question: QuizQuestion) => !isOpenQuestion(question) && !isScaleQuestion(question)
-const scaleBounds = (question: QuizQuestion) => ({ min: question.min ?? 1, max: question.max ?? 5 })
-const hasQuizAnswer = (question: QuizQuestion, answer: QuizAnswer | undefined) =>
-  isOpenQuestion(question) ? typeof answer === 'string' && answer.trim() !== '' : typeof answer === 'number'
-
+const isOpen = (q: QuizQuestion) => q.type === 'open'
+const isScale = (q: QuizQuestion) => q.type === 'scale'
+const answered = (q: QuizQuestion, a: QuizAnswer | undefined) => (isOpen(q) ? typeof a === 'string' && a.trim() !== '' : typeof a === 'number')
 
 interface TaskContent {
-  type: 'quiz' | 'exercise' | 'discussion' | 'presentation' | 'lesson' | 'presentation_v2' | 'document_v1' | 'student_presentation' | 'student_document' | 'student_sheet' | 'student_canvas'
   questions?: QuizQuestion[]
   text?: string
   hint?: string
   instructions?: string
   examples?: string[]
-  difficulty?: 'easy' | 'medium' | 'hard'
   title?: string
   description?: string
   response_mode?: 'free_text' | 'inline_blanks'
-  slides?: any[]
   htmlContent?: string
   html?: string
-  content?: string
 }
 
 interface TaskData {
@@ -66,6 +57,7 @@ interface TaskData {
   points: string | null
   content_json: string | null
   created_at: string
+  author_name?: string
   uda_folder?: string
   submission: {
     id: string
@@ -73,1219 +65,617 @@ interface TaskData {
     content_json?: string
     submitted_at: string
     score: string | null
-    feedback: string | null
-    answer_feedback?: Record<string, string>
-    feedback_published_at?: string | null
-    feedback_read_at?: string | null
     correction?: {
       kind: 'exercise_inline'
       status: 'pending' | 'read'
       original_content: string
       suggested_content: string
-      teacher_name?: string
       updated_at: string
       read_at?: string | null
     } | null
   } | null
 }
 
-interface StudentTaskDraft {
-  response?: string
-  exerciseResponse?: string
-  quizAnswers?: Record<number, QuizAnswer>
-  quizIndex?: number
-  updatedAt: string
+interface Draft { response?: string; exerciseResponse?: string; quizAnswers?: Record<number, QuizAnswer>; quizIndex?: number; updatedAt: string }
+
+const draftKey = (studentId: string, taskId: string) => `student-task-draft:${studentId}:${taskId}`
+const hasDraftContent = (d: Draft) => Boolean(d.response?.trim() || d.exerciseResponse?.trim() || Object.keys(d.quizAnswers || {}).length)
+function loadDraft(studentId: string, taskId: string): Draft | null {
+  try { const raw = localStorage.getItem(draftKey(studentId, taskId)); return raw ? JSON.parse(raw) as Draft : null } catch { return null }
 }
-
-const taskDraftKey = (studentId: string, taskId: string) => `student-task-draft:${studentId}:${taskId}`
-
-function loadTaskDraft(studentId: string, taskId: string): StudentTaskDraft | null {
+function saveDraft(studentId: string, taskId: string, draft: Draft) {
   try {
-    const raw = localStorage.getItem(taskDraftKey(studentId, taskId))
-    return raw ? JSON.parse(raw) as StudentTaskDraft : null
-  } catch {
-    return null
+    if (hasDraftContent(draft)) localStorage.setItem(draftKey(studentId, taskId), JSON.stringify(draft))
+    else localStorage.removeItem(draftKey(studentId, taskId))
+  } catch { /* storage unavailable: the draft lives only in this window */ }
+}
+
+// Written answers are typed, not pasted (same rule as before the redesign).
+const blockPaste = (event: React.ClipboardEvent) => event.preventDefault()
+
+const TYPE_LABEL: Record<string, string> = {
+  quiz: tl("Quiz"), exercise: tl("Esercizio"), lesson: tl("Documento"), presentation: tl("Presentazione"),
+  discussion: tl("Discussione"), reading: tl("Lettura"), project: tl("Progetto"),
+}
+
+const shortDate = (value: string) => new Date(value).toLocaleString('it-IT', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
+
+function dueText(due: string | null): { text: string; soon: boolean } | null {
+  if (!due) return null
+  const ms = new Date(due).getTime() - Date.now()
+  if (ms < 0) return { text: tl("scaduto il {0}", shortDate(due)), soon: true }
+  const hours = ms / 36e5
+  return { text: hours < 48 ? tl("scade {0}", shortDate(due)) : tl("entro il {0}", shortDate(due)), soon: hours < 48 }
+}
+
+function quizOutcome(score: string | null): { correct: number; total: number } | null {
+  const parts = score?.split('+')[0].trim().split('/')
+  if (!parts || parts.length !== 2 || !parts.every(p => /^\d+$/.test(p.trim()))) return null
+  return { correct: Number(parts[0]), total: Number(parts[1]) }
+}
+
+/** One coloured status per task: late red, due soon amber, started blue, to do grey, handed in green. */
+function taskStatus(task: TaskData, hasDraft: boolean): { tone: StatusTone; label: string; detail: string } {
+  if (task.submission) {
+    if (task.submission.correction?.status === 'pending') return { tone: 'attention', label: tl("Correzione da leggere"), detail: tl("consegnato") }
+    const outcome = task.task_type === 'quiz' ? quizOutcome(task.submission.score) : null
+    return { tone: 'done', label: outcome ? tl("{0}/{1} corrette", outcome.correct, outcome.total) : tl("Consegnato"), detail: shortDate(task.submission.submitted_at) }
   }
+  const due = dueText(task.due_at)
+  const overdue = !!task.due_at && new Date(task.due_at).getTime() < Date.now()
+  if (overdue) return { tone: 'late', label: tl("Scaduto"), detail: due?.text || '' }
+  if (due?.soon) return { tone: 'attention', label: tl("In scadenza"), detail: due.text }
+  if (hasDraft) return { tone: 'progress', label: tl("Iniziato"), detail: due?.text || tl("senza scadenza") }
+  return { tone: 'idle', label: tl("Da fare"), detail: due?.text || tl("senza scadenza") }
 }
 
-function hasMeaningfulDraft(draft: StudentTaskDraft) {
-  return Boolean(
-    draft.response?.trim()
-    || draft.exerciseResponse?.trim()
-    || Object.keys(draft.quizAnswers || {}).length
-  )
+/** How far the student is: 100 when handed in; for a started quiz the share of answered questions; a started text ~ half. */
+function taskProgress(task: TaskData, studentId: string): number {
+  if (task.submission) return 100
+  const draft = loadDraft(studentId, task.id)
+  if (!draft || !hasDraftContent(draft)) return 0
+  const questions = (parseContent(task.content_json) as TaskContent | null)?.questions
+  if (task.task_type === 'quiz' && questions?.length) {
+    const done = questions.filter((q, i) => answered(q, draft.quizAnswers?.[i])).length
+    return Math.round(done / questions.length * 100)
+  }
+  return 50
 }
 
-function saveTaskDraft(studentId: string, taskId: string, draft: StudentTaskDraft) {
-  if (hasMeaningfulDraft(draft)) localStorage.setItem(taskDraftKey(studentId, taskId), JSON.stringify(draft))
-  else localStorage.removeItem(taskDraftKey(studentId, taskId))
-}
+type ViewMode = 'grid' | 'list'
+const VIEW_KEY = 'student_tasks_view'
 
-interface TasksModuleProps {
+// ─── Module ─────────────────────────────────────────────────────────────────
+
+export default function TasksModule({ openTaskId, studentId = 'anonymous', onOpenDocument, readOnly = false }: {
   openTaskId?: string | null
   studentId?: string
   onOpenDocument?: (taskId: string) => void
   readOnly?: boolean
-}
-
-const fuzzyMatch = (query: string, ...fields: string[]) => {
-  if (!query.trim()) return true
-  const terms = query.toLowerCase().split(/\s+/).filter(Boolean)
-  const target = fields.join(' ').toLowerCase()
-  return terms.every(term => target.includes(term))
-}
-
-export default function TasksModule({ openTaskId, studentId = 'anonymous', onOpenDocument, readOnly = false }: TasksModuleProps) {
+}) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
   const { toast } = useToast()
-  const { isMobile } = useMobile()
-  const [headerCollapsed, setHeaderCollapsed] = useState(false)
-  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(openTaskId || null)
-  const [accentTheme] = useState(getStudentAccentTheme(loadStudentAccent()))
-  const [taskSearch, setTaskSearch] = useState('')
-  const [draftTaskIds, setDraftTaskIds] = useState<Set<string>>(new Set())
-  const [viewMode, setViewMode] = useState<'grid' | 'list'>(
-    () => (localStorage.getItem('student_tasks_view') as 'grid' | 'list') || 'grid'
-  )
-
-  useEffect(() => {
-    localStorage.setItem('student_tasks_view', viewMode)
-  }, [viewMode])
+  const [selectedId, setSelectedId] = useState<string | null>(openTaskId || null)
+  const [search, setSearch] = useState('')
+  const [drafts, setDrafts] = useState<Set<string>>(new Set())
+  const [view, setView] = useState<ViewMode>(() => { try { return localStorage.getItem(VIEW_KEY) === 'list' ? 'list' : 'grid' } catch { return 'grid' } })
+  useEffect(() => { try { localStorage.setItem(VIEW_KEY, view) } catch { /* ignore */ } }, [view])
 
   const { data: tasks, isLoading, refetch } = useQuery<TaskData[]>({
     queryKey: ['student-tasks'],
-    queryFn: async () => {
-      const res = await studentApi.getTasks()
-      return res.data
-    },
+    queryFn: async () => (await studentApi.getTasks()).data,
   })
 
   useEffect(() => {
     if (!tasks) return
-    setDraftTaskIds(new Set(tasks.filter(task => {
-      const draft = loadTaskDraft(studentId, task.id)
-      return !task.submission && draft && hasMeaningfulDraft(draft)
-    }).map(task => task.id)))
+    setDrafts(new Set(tasks.filter(task => { const d = loadDraft(studentId, task.id); return !task.submission && d && hasDraftContent(d) }).map(task => task.id)))
   }, [studentId, tasks])
 
-  const handleDraftStateChange = useCallback((taskId: string, hasDraft: boolean) => {
-    setDraftTaskIds(current => {
-      const next = new Set(current)
-      if (hasDraft) next.add(taskId)
-      else next.delete(taskId)
-      return next
-    })
+  const onDraftChange = useCallback((taskId: string, has: boolean) => {
+    setDrafts(current => { const next = new Set(current); if (has) next.add(taskId); else next.delete(taskId); return next })
   }, [])
 
   useEffect(() => {
-    const handleCorrection = (event: Event) => {
+    const onCorrection = (event: Event) => {
       const detail = (event as CustomEvent<{ task_id?: string }>).detail
       queryClient.invalidateQueries({ queryKey: ['student-tasks'] })
-      if (detail?.task_id) setSelectedTaskId(detail.task_id)
-      toast({
-        title: tl("Nuova correzione del docente"),
-        description: tl("Apri il compito, leggi le modifiche evidenziate e conferma con “Ho letto”."),
-      })
+      if (detail?.task_id) setSelectedId(detail.task_id)
+      toast({ title: tl("Il docente ha corretto un tuo esercizio"), description: tl("Apri il compito per vedere le modifiche.") })
     }
-    window.addEventListener('student-task-correction', handleCorrection)
-    return () => window.removeEventListener('student-task-correction', handleCorrection)
+    window.addEventListener('student-task-correction', onCorrection)
+    return () => window.removeEventListener('student-task-correction', onCorrection)
   }, [queryClient, toast])
 
+  useEffect(() => { if (openTaskId) setSelectedId(openTaskId) }, [openTaskId])
   useEffect(() => {
-    const handleFeedback = (event: Event) => {
-      const detail = (event as CustomEvent<{ task_id?: string }>).detail
-      queryClient.invalidateQueries({ queryKey: ['student-tasks'] })
-      if (detail?.task_id) setSelectedTaskId(detail.task_id)
-      toast({ title: tl("Nuovo feedback del docente"), description: tl("Apri il compito per leggere la valutazione e i commenti.") })
+    if (selectedId && !isLoading && tasks && !tasks.find(task => task.id === selectedId)) refetch()
+  }, [selectedId, tasks, isLoading, refetch])
+
+  const selected = useMemo(() => tasks?.find(task => task.id === selectedId), [tasks, selectedId])
+
+  const { todo, done } = useMemo(() => {
+    const terms = search.toLowerCase().split(/\s+/).filter(Boolean)
+    const visible = (tasks || []).filter(task => terms.every(term => `${task.title} ${TYPE_LABEL[task.task_type] || ''}`.toLowerCase().includes(term)))
+    const dueTime = (task: TaskData) => (task.due_at ? new Date(task.due_at).getTime() : Number.POSITIVE_INFINITY)
+    return {
+      todo: visible.filter(task => !task.submission).sort((a, b) => dueTime(a) - dueTime(b) || Number(drafts.has(b.id)) - Number(drafts.has(a.id))),
+      done: visible.filter(task => task.submission).sort((a, b) => new Date(b.submission!.submitted_at).getTime() - new Date(a.submission!.submitted_at).getTime()),
     }
-    window.addEventListener('student-task-feedback', handleFeedback)
-    return () => window.removeEventListener('student-task-feedback', handleFeedback)
-  }, [queryClient, toast])
+  }, [tasks, search, drafts])
 
-  const selectedTask = useMemo(() =>
-    tasks?.find(t => t.id === selectedTaskId),
-    [tasks, selectedTaskId]
-  )
+  // Recomputed when drafts change (answers saved while a task is open).
+  const progress = useMemo(() => new Map((tasks || []).map(task => [task.id, taskProgress(task, studentId)])), [tasks, studentId, drafts, selectedId])
 
-  const visibleTasks = useMemo(
-    () => (tasks || []).filter(task => fuzzyMatch(taskSearch, task.title, task.description || '', task.task_type)),
-    [taskSearch, tasks]
-  )
-  const pendingTasks = useMemo(() => visibleTasks
-    .filter(task => !task.submission)
-    .sort((a, b) => {
-      const aDue = a.due_at ? new Date(a.due_at).getTime() : Number.POSITIVE_INFINITY
-      const bDue = b.due_at ? new Date(b.due_at).getTime() : Number.POSITIVE_INFINITY
-      if (aDue !== bDue) return aDue - bDue
-      return Number(draftTaskIds.has(b.id)) - Number(draftTaskIds.has(a.id))
-    }), [draftTaskIds, visibleTasks])
-  const completedTasks = useMemo(() => visibleTasks
-    .filter(task => task.submission)
-    .sort((a, b) => new Date(b.submission!.submitted_at).getTime() - new Date(a.submission!.submitted_at).getTime()), [visibleTasks])
-
-  useEffect(() => {
-    if (openTaskId) setSelectedTaskId(openTaskId)
-  }, [openTaskId])
-
-  // If we need to open a specific task but it's not in the cache yet, refetch
-  useEffect(() => {
-    if (selectedTaskId && !isLoading && tasks && !tasks.find(t => t.id === selectedTaskId)) {
-      refetch()
-    }
-  }, [selectedTaskId, tasks, isLoading, refetch])
+  const open = (task: TaskData) => {
+    if ((task.task_type === 'lesson' || task.task_type === 'presentation') && onOpenDocument) onOpenDocument(task.id)
+    else setSelectedId(task.id)
+  }
 
   if (isLoading) {
-    return (
-      <div className="h-full flex items-center justify-center p-12">
-        <motion.div 
-          animate={{ rotate: 360 }}
-          transition={{ duration: 1, repeat: Infinity, ease: "linear" }}
-        >
-          <LoaderIcon className="h-8 w-8 text-slate-300" />
-        </motion.div>
-      </div>
-    )
+    return <div className="flex h-full items-center justify-center p-12"><Loader2 className="h-6 w-6 animate-spin text-[var(--text-secondary)]" /></div>
   }
 
-  if (!tasks || tasks.length === 0) {
-    return (
-      <div className="h-full flex flex-col items-center justify-center bg-slate-100 md:bg-transparent p-12 text-center">
-        <div className="w-20 h-20 rounded-xl border border-emerald-200 bg-emerald-100 flex items-center justify-center mb-6 shadow-sm">
-          <ClipboardList className="h-10 w-10 text-emerald-800" />
-        </div>
-        <h3 className="text-xl font-semibold text-slate-950 mb-2">{t('tasks.empty_title')}</h3>
-        <p className="text-slate-600 max-w-sm">
-          {t('tasks.empty_body')}
-        </p>
-      </div>
-    )
-  }
-
+  const total = tasks?.length ?? 0
   return (
-    <div className="h-full flex flex-col relative overflow-hidden bg-slate-100 md:bg-transparent">
-      <section className={`relative shrink-0 border-b border-slate-200 bg-white/95 md:border-0 md:ds-frame-header ${headerCollapsed ? 'py-1.5' : 'py-4 md:py-7'}`}>
-        <div className="mx-auto max-w-6xl px-4 md:px-6">
-          <div className="mx-auto max-w-3xl text-center">
-            <div className={headerCollapsed ? 'hidden' : 'grid grid-rows-[1fr]'}>
-              <div className="overflow-hidden">
-                <p className="text-[11px] font-semibold" style={{ color: accentTheme.text }}>{tl("Compiti")}</p>
-                <h2 className="mt-2 text-3xl font-semibold tracking-tight text-slate-950">{t('tasks.title')}</h2>
-                <p className="mx-auto mt-3 max-w-2xl text-sm leading-6 text-slate-600">
-                  {readOnly ? tl("Consulta attività, istruzioni e consegne in modalità sola lettura.") : t('tasks.subtitle')}
-                </p>
-              </div>
-            </div>
-            <SearchPill value={taskSearch} placeholder={tl("Cerca compiti...")} onValueChange={setTaskSearch} className={`mx-auto max-w-xl ${headerCollapsed ? "" : "mt-6"}`} />
-            <div className={headerCollapsed ? 'hidden' : 'grid grid-rows-[1fr]'}>
-              <div className="overflow-hidden">
-                <div className="mt-5 flex items-center justify-center gap-2">
-                  <div className="flex items-center gap-0.5 rounded-lg border border-slate-200 bg-slate-50 p-0.5 shadow-sm">
-                    <button
-                      type="button"
-                      onClick={() => setViewMode('grid')}
-                      aria-label={tl("Vista griglia")}
-                      title={tl("Vista griglia")}
-                      className={`flex h-7 w-7 items-center justify-center rounded-md transition-colors ${viewMode === 'grid' ? 'bg-[image:var(--selection-active-bg)] text-[var(--selection-active-text)] shadow-sm' : 'text-slate-400 hover:text-slate-600'}`}
-                    >
-                      <LayoutGrid className="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setViewMode('list')}
-                      aria-label={tl("Vista lista")}
-                      title={tl("Vista lista")}
-                      className={`flex h-7 w-7 items-center justify-center rounded-md transition-colors ${viewMode === 'list' ? 'bg-[image:var(--selection-active-bg)] text-[var(--selection-active-text)] shadow-sm' : 'text-slate-400 hover:text-slate-600'}`}
-                    >
-                      <List className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                  <div className="flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-100 px-3 py-1.5 text-emerald-800 shadow-sm">
-                    <Award className="h-3.5 w-3.5 text-emerald-700" />
-                    <span className="text-xs font-semibold">
-                      {tasks.filter(task => task.submission).length}/{tasks.length}
-                    </span>
-                  </div>
-                </div>
-              </div>
-            </div>
+    <div className="h-full overflow-y-auto px-4 pb-24 pt-6 md:px-6 md:pb-10">
+      <div className={`mx-auto w-full space-y-8 ${view === 'grid' ? 'max-w-6xl' : 'max-w-3xl'}`}>
+        <header className="space-y-4">
+          <div>
+            <h2 className="text-2xl font-semibold text-[var(--text-primary)]">{t('tasks.title')}</h2>
+            <p className="mt-1 text-sm text-[var(--text-secondary)]">
+              {total === 0 ? t('tasks.empty_body')
+                : readOnly ? tl("Consulta attività e istruzioni in sola lettura.")
+                : todo.length ? tl("{0} da fare · {1} consegnati", todo.length, done.length) : tl("Hai consegnato tutto.")}
+            </p>
           </div>
-        </div>
-      </section>
-
-      <div
-        className="min-h-0 flex-1 overflow-y-auto px-4 pb-24 pt-5 md:px-6 md:pb-8"
-        onScroll={isMobile ? (e) => {
-          const scrollTop = e.currentTarget.scrollTop
-          setHeaderCollapsed((collapsed) => collapsed ? scrollTop > 2 : scrollTop > 40)
-        } : undefined}
-      >
-        <div className="mx-auto w-full max-w-6xl">
-          {visibleTasks.length === 0 && taskSearch ? (
-            <p className="py-10 text-center text-sm text-slate-400">{tl("Nessun compito corrisponde a \"")}{taskSearch}"</p>
-          ) : (
-            <div className="space-y-8">
-              <TaskSection
-                title={tl("Da consegnare")}
-                subtitle={tl("Parti da qui: bozze e attività ancora da completare")}
-                tasks={pendingTasks}
-                viewMode={viewMode}
-                draftTaskIds={draftTaskIds}
-                accentColor={accentTheme.accent}
-                onOpenDocument={onOpenDocument}
-                onOpenTask={setSelectedTaskId}
-                emptyMessage={tl("Non hai compiti da consegnare")}
-              />
-              {completedTasks.length > 0 && (
-                <TaskSection
-                  title={tl("Consegnati")}
-                  subtitle={tl("Attività completate e materiali già inviati")}
-                  tasks={completedTasks}
-                  viewMode={viewMode}
-                  draftTaskIds={draftTaskIds}
-                  accentColor={accentTheme.accent}
-                  onOpenDocument={onOpenDocument}
-                  onOpenTask={setSelectedTaskId}
-                />
-              )}
+          {total > 0 && !readOnly && (
+            <ProgressBar value={((tasks || []).filter(task => task.submission).length / total) * 100} tone="done" size="md" label={tl("Compiti consegnati")} className="max-w-md" />
+          )}
+          {total > 0 && (
+            <div className="flex flex-wrap items-center gap-3">
+              {total > 5 && <SearchPill value={search} placeholder={tl("Cerca compiti...")} onValueChange={setSearch} className="min-w-0 max-w-md flex-1" />}
+              <SegmentedControl<ViewMode> label={tl("Vista")} value={view} onChange={setView} density="compact" className="ml-auto"
+                options={[{ value: 'grid', label: '', icon: <LayoutGrid className="h-4 w-4" />, title: tl("Card") }, { value: 'list', label: '', icon: <List className="h-4 w-4" />, title: tl("Lista") }]} />
             </div>
           )}
-        </div>
+        </header>
+
+        {total > 0 && (
+          <>
+            <TaskGroup title={tl("Da fare")} empty={search ? tl("Nessun compito da fare corrisponde alla ricerca.") : tl("Niente da consegnare.")}
+              tasks={todo} drafts={drafts} progress={progress} view={view} onOpen={open} />
+            {done.length > 0 && <TaskGroup title={tl("Consegnati")} tasks={done} drafts={drafts} progress={progress} view={view} onOpen={open} />}
+          </>
+        )}
       </div>
 
-      {/* Task Viewer Modal — rendered in a portal to escape any parent transform context */}
-      {createPortal(
-        <AnimatePresence>
-          {selectedTask && (
-            <TaskViewerOverlay
-              key={selectedTask.id}
-              task={selectedTask}
-              studentId={studentId}
-              onClose={() => setSelectedTaskId(null)}
-              accentTheme={accentTheme}
-              onSuccess={() => queryClient.invalidateQueries({ queryKey: ['student-tasks'] })}
-              onDraftStateChange={handleDraftStateChange}
-              readOnly={readOnly}
-            />
-          )}
-        </AnimatePresence>,
-        document.body
+      {selected && (
+        <TaskDialog
+          key={selected.id}
+          task={selected}
+          studentId={studentId}
+          readOnly={readOnly}
+          onClose={() => setSelectedId(null)}
+          onChanged={() => queryClient.invalidateQueries({ queryKey: ['student-tasks'] })}
+          onDraftChange={onDraftChange}
+        />
       )}
-
     </div>
   )
 }
 
-const TASK_TILE_STYLES: Record<string, { card: string; iconBg: string; icon: string; badge: string; time: string }> = {
-  completed:    { card: 'border-0 bg-[rgba(62,169,244,0.09)] bg-[image:var(--ds-semantic-shading)] shadow-[var(--ds-shadow-1)] hover:bg-[rgba(62,169,244,0.13)] hover:shadow-[var(--ds-shadow-2)]', iconBg: 'border-0 bg-sky-100', icon: 'text-sky-800', badge: 'border-0 bg-sky-100 text-sky-800', time: 'text-sky-800' },
-  quiz:         { card: 'border-0 bg-violet-50/90 bg-[image:var(--ds-semantic-shading)] shadow-[var(--ds-shadow-1)] hover:bg-violet-100/80 hover:shadow-[var(--ds-shadow-2)]', iconBg: 'border-0 bg-violet-100', icon: 'text-violet-800', badge: 'border-0 bg-violet-100 text-violet-800', time: 'text-violet-800' },
-  lesson:       { card: 'border-0 bg-[rgba(62,169,244,0.09)] bg-[image:var(--ds-semantic-shading)] shadow-[var(--ds-shadow-1)] hover:bg-[rgba(62,169,244,0.13)] hover:shadow-[var(--ds-shadow-2)]', iconBg: 'border-0 bg-sky-100', icon: 'text-sky-800', badge: 'border-0 bg-sky-100 text-sky-800', time: 'text-sky-800' },
-  presentation: { card: 'border-0 bg-[rgba(123,105,201,0.09)] bg-[image:var(--ds-semantic-shading)] shadow-[var(--ds-shadow-1)] hover:bg-[rgba(123,105,201,0.13)] hover:shadow-[var(--ds-shadow-2)]', iconBg: 'border-0 bg-indigo-100', icon: 'text-indigo-800', badge: 'border-0 bg-indigo-100 text-indigo-800', time: 'text-indigo-800' },
-  exercise:     { card: 'border-0 bg-orange-50/90 bg-[image:var(--ds-semantic-shading)] shadow-[var(--ds-shadow-1)] hover:bg-orange-100/80 hover:shadow-[var(--ds-shadow-2)]', iconBg: 'border-0 bg-orange-100', icon: 'text-orange-800', badge: 'border-0 bg-orange-100 text-orange-800', time: 'text-orange-800' },
-  default:      { card: 'border-0 bg-white/82 bg-[image:var(--ds-semantic-shading)] shadow-[var(--ds-shadow-1)] hover:bg-white hover:shadow-[var(--ds-shadow-2)]', iconBg: 'border-0 bg-slate-100', icon: 'text-slate-800', badge: 'border-0 bg-slate-100 text-slate-800', time: 'text-slate-700' },
-}
-
-const TASK_TYPE_LABELS: Record<string, string> = {
-  lesson: tl("Documento"),
-  quiz: tl("Quiz"),
-  exercise: tl("Esercizio"),
-  presentation: tl("Presentazione"),
-}
-
-function TaskSection({ title, subtitle, tasks, viewMode, draftTaskIds, accentColor, onOpenDocument, onOpenTask, emptyMessage }: {
-  title: string
-  subtitle: string
-  tasks: TaskData[]
-  viewMode: 'grid' | 'list'
-  draftTaskIds: Set<string>
-  accentColor: string
-  onOpenDocument?: (taskId: string) => void
-  onOpenTask: (taskId: string) => void
-  emptyMessage?: string
-}) {
-  const openTask = (task: TaskData) => {
-    if ((task.task_type === 'lesson' || task.task_type === 'presentation') && onOpenDocument) onOpenDocument(task.id)
-    else onOpenTask(task.id)
-  }
-
+function TaskGroup({ title, tasks, drafts, progress, empty, view, onOpen }: { title: string; tasks: TaskData[]; drafts: Set<string>; progress: Map<string, number>; empty?: string; view: ViewMode; onOpen: (task: TaskData) => void }) {
   return (
     <section>
-      <div className="mb-3 flex items-end justify-between gap-3">
-        <div>
-          <div className="flex items-center gap-2">
-            <h3 className="text-sm font-semibold text-slate-900">{title}</h3>
-            <span className="rounded-full border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-semibold text-slate-600">{tasks.length}</span>
-          </div>
-          <p className="mt-0.5 text-xs text-slate-500">{subtitle}</p>
-        </div>
-      </div>
+      <h3 className="mb-3 text-sm font-semibold text-[var(--text-primary)]">{title} <span className="font-normal text-[var(--text-secondary)]">· {tasks.length}</span></h3>
       {tasks.length === 0 ? (
-        <div className="rounded-2xl border border-dashed border-emerald-200 bg-emerald-50/50 px-5 py-7 text-center text-sm font-medium text-emerald-800">
-          <CheckCircle2 className="mx-auto mb-2 h-5 w-5" />
-          {emptyMessage}
-        </div>
-      ) : viewMode === 'list' ? (
-        <div className="ds-well space-y-2">
-          {tasks.map(task => (
-            <TaskRow key={task.id} task={task} hasDraft={draftTaskIds.has(task.id)} onClick={() => openTask(task)} />
-          ))}
+        <p className="text-sm text-[var(--text-secondary)]">{empty}</p>
+      ) : view === 'grid' ? (
+        <div className="ds-well grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
+          {tasks.map(task => <TaskCard key={task.id} task={task} hasDraft={drafts.has(task.id)} progress={progress.get(task.id) ?? 0} onOpen={() => onOpen(task)} />)}
         </div>
       ) : (
-        <div className="ds-well grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
-          {tasks.map(task => (
-            <TaskCard
-              key={task.id}
-              task={task}
-              hasDraft={draftTaskIds.has(task.id)}
-              onClick={() => openTask(task)}
-              accentColor={accentColor}
-            />
-          ))}
+        <div className="ds-well space-y-2">
+          {tasks.map(task => <TaskRow key={task.id} task={task} hasDraft={drafts.has(task.id)} progress={progress.get(task.id) ?? 0} onOpen={() => onOpen(task)} />)}
         </div>
       )}
     </section>
   )
 }
 
-function TaskCard({ task, hasDraft, onClick }: { task: TaskData; hasDraft: boolean; onClick: () => void; accentColor: string }) {
-  const isCompleted = !!task.submission
-  const hasUnreadFeedback = Boolean(task.submission?.feedback_published_at && !task.submission?.feedback_read_at)
-  const hasUnreadCorrection = task.submission?.correction?.status === 'pending'
-
-  const s = useMemo(() => {
-    if (isCompleted) return TASK_TILE_STYLES.completed
-    return TASK_TILE_STYLES[task.task_type] ?? TASK_TILE_STYLES.default
-  }, [task.task_type, isCompleted])
-
-  const typeIcon = useMemo(() => {
-    switch (task.task_type) {
-      case 'quiz': return <ListChecksIcon className="h-6 w-6" />
-      case 'lesson': return <BookOpen className="h-6 w-6" />
-      case 'presentation': return <Monitor className="h-6 w-6" />
-      case 'exercise': return <PenTool className="h-6 w-6" />
-      default: return <ClipboardList className="h-6 w-6" />
-    }
-  }, [task.task_type])
-
+function TaskCard({ task, hasDraft, progress, onOpen }: { task: TaskData; hasDraft: boolean; progress: number; onOpen: () => void }) {
+  const kind = contentKindOf(task.task_type)
+  const status = taskStatus(task, hasDraft)
   return (
-    <motion.div
-      whileHover={{ y: -2 }}
-      whileTap={{ scale: 0.97 }}
-      onClick={onClick}
-      className={`relative flex aspect-square min-h-0 cursor-pointer flex-col overflow-hidden rounded-[22px] p-3 text-left transition hover:-translate-y-0.5 ${s.card}`}
-    >
-      <div className="flex items-start justify-between gap-2">
-        <div className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl shadow-sm ${s.iconBg} ${s.icon}`}>
-          {typeIcon}
-        </div>
-        <span className={`max-w-[68%] truncate rounded-full border px-2 py-1 text-[9px] font-semibold ${hasDraft && !isCompleted ? 'border-amber-200 bg-amber-100 text-amber-800': s.badge}`}>
-          {isCompleted ? tl("Fatto") : hasDraft ? tl("Bozza") : (TASK_TYPE_LABELS[task.task_type] ?? task.task_type)}
-        </span>
-      </div>
-      <div className="mt-3 line-clamp-3 text-sm font-semibold leading-[1.25rem] text-slate-950">{task.title}</div>
-      {(hasUnreadFeedback || hasUnreadCorrection) && (
-        <span className="mt-1 inline-flex w-fit items-center rounded-full bg-amber-100 px-2 py-0.5 text-[9px] font-semibold text-amber-900">
-          {tl("Nuovo feedback")}
-        </span>
-      )}
-      <div className="mt-auto flex items-center justify-between gap-2 pt-3">
-        {task.due_at && !isCompleted && (
-          <div className={`flex items-center gap-1 ${s.time}`}>
-            <Clock className="h-3 w-3" />
-            <span className="text-[10px]">{new Date(task.due_at).toLocaleString('it-IT', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}</span>
-          </div>
-        )}
-        {isCompleted && (
-          <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-800"><Check className="h-3 w-3" /> {tl("Consegnato")}</span>
-        )}
-        {!task.due_at && !isCompleted && <span className="text-[10px] font-semibold text-slate-500">{tl("Apri")}</span>}
-        <ChevronRight className="h-4 w-4 text-slate-300" />
-      </div>
-    </motion.div>
-  )
-}
-
-function TaskRow({ task, hasDraft, onClick }: { task: TaskData; hasDraft: boolean; onClick: () => void }) {
-  const isCompleted = !!task.submission
-  const hasUnreadFeedback = Boolean(task.submission?.feedback_published_at && !task.submission?.feedback_read_at)
-  const hasUnreadCorrection = task.submission?.correction?.status === 'pending'
-
-  const s = useMemo(() => {
-    if (isCompleted) return TASK_TILE_STYLES.completed
-    return TASK_TILE_STYLES[task.task_type] ?? TASK_TILE_STYLES.default
-  }, [task.task_type, isCompleted])
-
-  const typeIcon = useMemo(() => {
-    switch (task.task_type) {
-      case 'quiz': return <ListChecksIcon className="h-5 w-5" />
-      case 'lesson': return <BookOpen className="h-5 w-5" />
-      case 'presentation': return <Monitor className="h-5 w-5" />
-      case 'exercise': return <PenTool className="h-5 w-5" />
-      default: return <ClipboardList className="h-5 w-5" />
-    }
-  }, [task.task_type])
-
-  return (
-    <motion.div
-      whileTap={{ scale: 0.995 }}
-      onClick={onClick}
-      className={`group flex cursor-pointer items-center gap-3 rounded-2xl px-4 py-3 transition ${s.card}`}
-    >
-      <div className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg shadow-sm ${s.iconBg} ${s.icon}`}>
-        {typeIcon}
-      </div>
-      <div className="min-w-0 flex-1">
-        <div className="truncate text-sm font-semibold text-slate-950">{task.title}</div>
-        {(hasUnreadFeedback || hasUnreadCorrection) && <span className="text-[10px] font-semibold text-amber-700">{tl("Nuovo feedback del docente")}</span>}
-      </div>
-      <span className={`hidden shrink-0 rounded-full border px-2.5 py-1 text-[10px] font-semibold sm:inline-block ${hasDraft && !isCompleted ? 'border-amber-200 bg-amber-100 text-amber-800': s.badge}`}>
-        {isCompleted ? tl("Fatto") : hasDraft ? tl("Bozza") : (TASK_TYPE_LABELS[task.task_type] ?? task.task_type)}
+    <button type="button" onClick={onOpen}
+      className="ui-card ui-card-interactive flex aspect-square min-h-0 w-full flex-col gap-2 overflow-hidden p-3.5 text-left outline-none focus-visible:shadow-[var(--ds-shadow-focus)]">
+      <span className="flex items-start justify-between gap-2">
+        <ContentKindIcon kind={kind} />
+        <span className="truncate text-[11px] font-semibold" style={{ color: `var(--ds-kind-${kind}-ink)` }}>{CONTENT_KIND_LABEL[kind]}</span>
       </span>
-      {task.due_at && !isCompleted && (
-        <div className={`hidden shrink-0 items-center gap-1 md:flex ${s.time}`}>
-          <Clock className="h-3 w-3" />
-          <span className="text-[10px]">{new Date(task.due_at).toLocaleString('it-IT', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}</span>
-        </div>
-      )}
-      {isCompleted && <Check className="h-4 w-4 shrink-0 text-emerald-600" />}
-      <ChevronRight className="h-4 w-4 shrink-0 text-slate-300 transition-colors group-hover:text-slate-400" />
-    </motion.div>
+      <span className="line-clamp-3 text-sm font-semibold leading-5 text-[var(--text-primary)]">{task.title}</span>
+      <span className="mt-auto space-y-2">
+        <ProgressBar value={progress} tone="done" size="sm" label={tl("Avanzamento {0}%", progress)} />
+        <StatusPill tone={status.tone}>{status.label}</StatusPill>
+        {status.detail && <span className="block truncate text-[11px] text-[var(--text-secondary)]">{status.detail}</span>}
+      </span>
+    </button>
   )
 }
 
-const TASK_TYPE_BADGE: Record<string, { bg: string; text: string; label: string }> = {
-  quiz:         { bg: 'bg-violet-100',  text: 'text-violet-700',  label: tl("Quiz") },
-  exercise:     { bg: 'bg-amber-100',   text: 'text-amber-700',   label: tl("Esercizio") },
-  lesson:       { bg: 'bg-blue-100',    text: 'text-blue-700',    label: tl("Documento") },
-  presentation: { bg: 'bg-indigo-100',  text: 'text-indigo-700',  label: tl("Presentazione") },
-  discussion:   { bg: 'bg-violet-100',  text: 'text-violet-700',  label: tl("Discussione") },
+function TaskRow({ task, hasDraft, progress, onOpen }: { task: TaskData; hasDraft: boolean; progress: number; onOpen: () => void }) {
+  const kind = contentKindOf(task.task_type)
+  const status = taskStatus(task, hasDraft)
+  return (
+    <button type="button" onClick={onOpen}
+      className="ui-card ui-card-interactive flex w-full items-center gap-3 p-3.5 text-left outline-none focus-visible:shadow-[var(--ds-shadow-focus)]">
+      <ContentKindIcon kind={kind} />
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-sm font-semibold text-[var(--text-primary)]">{task.title}</span>
+        <span className="mt-0.5 block truncate text-xs text-[var(--text-secondary)]">
+          <span style={{ color: `var(--ds-kind-${kind}-ink)` }} className="font-semibold">{CONTENT_KIND_LABEL[kind]}</span>
+          {task.uda_folder ? ` · ${task.uda_folder}` : ''}{status.detail ? ` · ${status.detail}` : ''}
+        </span>
+      </span>
+      <ProgressBar value={progress} tone="done" size="sm" className="hidden w-24 sm:block" label={tl("Avanzamento {0}%", progress)} />
+      <StatusPill tone={status.tone}>{status.label}</StatusPill>
+      <ChevronRight className="hidden h-4 w-4 shrink-0 text-[var(--text-secondary)] sm:block" />
+    </button>
+  )
 }
 
-const TASK_MODAL_THEMES: Record<string, {
-  shell: string
-  header: string
-  icon: string
-  iconBg: string
-  action: string
-}> = {
-  exercise: {
-    shell: 'border-orange-200', header: 'border-orange-200 bg-gradient-to-r from-orange-50 via-white to-amber-50',
-    icon: 'text-orange-700', iconBg: 'border-orange-200 bg-orange-100', action: 'border-orange-300 bg-orange-500 text-white hover:bg-orange-600',
-  },
-  quiz: {
-    shell: 'border-violet-200', header: 'border-violet-200 bg-gradient-to-r from-violet-50 via-white to-purple-50',
-    icon: 'text-violet-700', iconBg: 'border-violet-200 bg-violet-100', action: 'border-violet-300 bg-violet-600 text-white hover:bg-violet-700',
-  },
-  lesson: {
-    shell: 'border-blue-200', header: 'border-blue-200 bg-gradient-to-r from-blue-50 via-white to-sky-50',
-    icon: 'text-blue-700', iconBg: 'border-blue-200 bg-blue-100', action: 'border-blue-300 bg-blue-600 text-white hover:bg-blue-700',
-  },
-  presentation: {
-    shell: 'border-indigo-200', header: 'border-indigo-200 bg-gradient-to-r from-indigo-50 via-white to-violet-50',
-    icon: 'text-indigo-700', iconBg: 'border-indigo-200 bg-indigo-100', action: 'border-indigo-300 bg-indigo-600 text-white hover:bg-indigo-700',
-  },
-  default: {
-    shell: 'border-slate-200', header: 'border-slate-200 bg-gradient-to-r from-slate-50 via-white to-slate-50',
-    icon: 'text-slate-700', iconBg: 'border-slate-200 bg-slate-100', action: 'border-slate-300 bg-slate-800 text-white hover:bg-slate-900',
-  },
-}
+// ─── One task ───────────────────────────────────────────────────────────────
 
-function TaskTypeIcon({ type, className = 'h-5 w-5' }: { type: string; className?: string }) {
-  if (type === 'quiz') return <ListChecksIcon className={className} />
-  if (type === 'exercise') return <PenTool className={className} />
-  if (type === 'lesson') return <BookOpen className={className} />
-  if (type === 'presentation') return <Monitor className={className} />
-  return <ClipboardList className={className} />
-}
-
-function TaskViewerOverlay({ task, studentId, onClose, accentTheme, onSuccess, onDraftStateChange, readOnly }: {
+function TaskDialog({ task, studentId, readOnly, onClose, onChanged, onDraftChange }: {
   task: TaskData
   studentId: string
-  onClose: () => void
-  accentTheme: any
-  onSuccess: () => void
-  onDraftStateChange: (taskId: string, hasDraft: boolean) => void
   readOnly: boolean
+  onClose: () => void
+  onChanged: () => void
+  onDraftChange: (taskId: string, has: boolean) => void
 }) {
   const { t } = useTranslation()
   const { toast } = useToast()
-  const isCompleted = !!task.submission
-  const [isSubmitting, setIsSubmitting] = useState(false)
-  const [draft, setDraft] = useState<StudentTaskDraft>(() => loadTaskDraft(studentId, task.id) || { updatedAt: new Date().toISOString() })
-
-  const content = useMemo(() => {
-    if (!task.content_json) return null
-    try { return JSON.parse(task.content_json) as TaskContent } catch { return null }
-  }, [task.content_json])
-
-  const badge = TASK_TYPE_BADGE[task.task_type] ?? { bg: 'bg-slate-100', text: 'text-slate-600', label: task.task_type }
-  const theme = TASK_MODAL_THEMES[task.task_type] ?? TASK_MODAL_THEMES.default
-  const hasDraft = hasMeaningfulDraft(draft)
-  const hasUnreadFeedback = Boolean(task.submission?.feedback_published_at && !task.submission?.feedback_read_at)
+  const submitted = !!task.submission
+  const content = useMemo(() => parseContent(task.content_json) as TaskContent | null, [task.content_json])
+  const [draft, setDraft] = useState<Draft>(() => loadDraft(studentId, task.id) || { updatedAt: new Date().toISOString() })
+  const update = useCallback((patch: Partial<Draft>) => setDraft(current => ({ ...current, ...patch, updatedAt: new Date().toISOString() })), [])
 
   useEffect(() => {
-    if (!isCompleted || !hasUnreadFeedback) return
-    studentApi.acknowledgeTaskFeedback(task.id)
-      .then(() => onSuccess())
-      .catch(() => undefined)
-  }, [hasUnreadFeedback, isCompleted, onSuccess, task.id])
+    if (submitted || readOnly) return
+    saveDraft(studentId, task.id, draft)
+    onDraftChange(task.id, hasDraftContent(draft))
+  }, [draft, submitted, readOnly, studentId, task.id, onDraftChange])
 
-  const updateDraft = useCallback((updates: Partial<StudentTaskDraft>) => {
-    setDraft(current => ({ ...current, ...updates, updatedAt: new Date().toISOString() }))
-  }, [])
-
-  useEffect(() => {
-    if (isCompleted || readOnly) return
-    saveTaskDraft(studentId, task.id, draft)
-    onDraftStateChange(task.id, hasMeaningfulDraft(draft))
-  }, [draft, isCompleted, onDraftStateChange, readOnly, studentId, task.id])
-
-  const closeAndKeepDraft = useCallback(() => {
-    if (!isCompleted && !readOnly) {
-      saveTaskDraft(studentId, task.id, draft)
-      onDraftStateChange(task.id, hasMeaningfulDraft(draft))
-    }
-    onClose()
-  }, [draft, isCompleted, onClose, onDraftStateChange, readOnly, studentId, task.id])
-
-  useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || isSubmitting) return
-      event.preventDefault()
-      closeAndKeepDraft()
-    }
-    window.addEventListener('keydown', handleKeyDown)
-    return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [closeAndKeepDraft, isSubmitting])
-
-  const submitMutation = useMutation({
-    mutationFn: ({ content, content_json }: { content?: string; content_json?: string }) =>
-      studentApi.submitTask(task.id, content, content_json),
+  const submit = useMutation({
+    mutationFn: ({ text, json }: { text?: string; json?: string }) => studentApi.submitTask(task.id, text, json),
     onSuccess: () => {
-      localStorage.removeItem(taskDraftKey(studentId, task.id))
-      onDraftStateChange(task.id, false)
-      onSuccess()
+      try { localStorage.removeItem(draftKey(studentId, task.id)) } catch { /* ignore */ }
+      onDraftChange(task.id, false)
+      onChanged()
       toast({ title: t('tasks.submitted_title'), description: t('tasks.submitted_body') })
-      onClose()
     },
-    onError: () => {
-      toast({ variant: 'destructive', title: t('tasks.submit_error_title'), description: t('tasks.submit_error_body') })
-    },
-    onSettled: () => setIsSubmitting(false)
+    onError: (error: any) => toast({
+      variant: 'destructive',
+      title: t('tasks.submit_error_title'),
+      description: error?.response?.status === 409 ? tl("Hai già consegnato questo quiz.") : t('tasks.submit_error_body'),
+    }),
   })
 
-  const handleFinalSubmit = (submissionContent: string, submissionJson?: string) => {
-    setIsSubmitting(true)
-    submitMutation.mutate({ content: submissionContent, content_json: submissionJson })
-  }
+  const due = dueText(task.due_at)
+  const meta = [TYPE_LABEL[task.task_type] || task.task_type, task.author_name,
+    submitted ? tl("consegnato il {0}", shortDate(task.submission!.submitted_at)) : due?.text].filter(Boolean).join(' · ')
+
+  const body = (() => {
+    if (submitted) return <Review task={task} />
+    if (readOnly) return <TaskContentView task={task} audience="student" />
+    const intro = task.description ? <Instructions text={task.description} /> : null
+    const html = content?.htmlContent || content?.html
+    if (task.task_type === 'quiz' && content?.questions?.length) {
+      return (
+        <div className="space-y-5">
+          {intro}
+          <Quiz
+            questions={content.questions}
+            busy={submit.isPending}
+            initialAnswers={draft.quizAnswers || {}}
+            initialIndex={draft.quizIndex || 0}
+            onDraftChange={(quizAnswers, quizIndex) => update({ quizAnswers, quizIndex })}
+            onSubmit={answers => submit.mutate({
+              text: tl("Quiz consegnato"),
+              json: JSON.stringify({
+                answers: Object.entries(answers).map(([key, value]) => {
+                  const index = Number(key)
+                  if (typeof value === 'string') return { questionIndex: index, text: value.trim() }
+                  return isScale(content.questions![index]) ? { questionIndex: index, value } : { questionIndex: index, selectedIndex: value }
+                }),
+              }),
+            })}
+          />
+        </div>
+      )
+    }
+    if (task.task_type === 'exercise') {
+      return (
+        <div className="space-y-5">
+          {intro}
+          <Exercise content={content} busy={submit.isPending} response={draft.exerciseResponse || ''}
+            onResponseChange={exerciseResponse => update({ exerciseResponse })} onSubmit={text => submit.mutate({ text })} />
+        </div>
+      )
+    }
+    return (
+      <div className="space-y-5">
+        {intro}
+        {html && <InteractiveHtmlFrame srcDoc={html} title={task.title} className="h-[60dvh] min-h-80 w-full rounded-[var(--card-radius)] border-0 bg-white" />}
+        <Textarea value={draft.response || ''} onChange={event => update({ response: event.target.value })} rows={7} onPaste={blockPaste}
+          placeholder={t('tasks.answer_placeholder')} aria-label={tl("La tua risposta")} />
+        <div className="flex justify-end">
+          <Button tone="accent" surface="solid" disabled={!draft.response?.trim() || submit.isPending} onClick={() => submit.mutate({ text: draft.response || '' })}>
+            <Send className="mr-1.5 h-4 w-4" />{submit.isPending ? t('tasks.submitting') : t('tasks.submit_answer')}
+          </Button>
+        </div>
+      </div>
+    )
+  })()
 
   return (
-    <motion.div
-      initial={{ opacity: 0 }}
-      animate={{ opacity: 1 }}
-      exit={{ opacity: 0 }}
-      className="fixed inset-0 z-[60] flex items-end justify-center bg-slate-950/65 p-0 md:items-center md:p-4"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !isSubmitting) closeAndKeepDraft()
-      }}
-    >
-      <motion.div
-        initial={{ y: 30, opacity: 0 }}
-        animate={{ y: 0, opacity: 1 }}
-        exit={{ y: 30, opacity: 0 }}
-        transition={{ type: 'spring', stiffness: 320, damping: 32 }}
-        className={`flex max-h-[calc(100dvh-0.5rem)] w-full flex-col overflow-hidden rounded-t-[24px] border bg-white shadow-2xl md:max-h-[min(86vh,780px)] md:max-w-3xl md:rounded-[28px] ${theme.shell}`}
-      >
-        <div className="flex h-5 shrink-0 items-center justify-center md:hidden" aria-hidden="true">
-          <span className="h-1 w-10 rounded-full bg-slate-300" />
-        </div>
-        {/* Header */}
-        <div className={`flex shrink-0 items-center gap-3 border-b px-3 py-2.5 md:px-5 md:py-3.5 ${theme.header}`}>
-          <div className={`hidden h-10 w-10 shrink-0 items-center justify-center rounded-xl border shadow-sm sm:flex ${theme.iconBg} ${theme.icon}`}>
-            <TaskTypeIcon type={task.task_type} />
-          </div>
-          <div className="min-w-0 flex-1">
-            <div className="mb-0.5 flex flex-wrap items-center gap-2">
-              <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${badge.bg} ${badge.text}`}>
-                {badge.label}
-              </span>
-              {hasDraft && !isCompleted && !readOnly && (
-                <span className="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-white/80 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
-                  <Clock className="h-2.5 w-2.5" /> {tl("Bozza salvata")}
-                </span>
-              )}
-              {readOnly && !isCompleted && (
-                <span className="inline-flex items-center gap-1 rounded-full border border-sky-200 bg-white/80 px-2 py-0.5 text-[10px] font-semibold text-sky-800">
-                  <BookOpen className="h-2.5 w-2.5" /> {tl("Sola lettura")}
-                </span>
-              )}
-              {task.due_at && !isCompleted && (
-                <span className="flex items-center gap-1 text-[10px] text-slate-500">
-                  <Clock className="h-3 w-3" /> {new Date(task.due_at).toLocaleString('it-IT', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}
-                </span>
-              )}
-            </div>
-            <h2 className="line-clamp-1 text-base font-semibold leading-tight text-slate-950 md:text-lg">{task.title}</h2>
-          </div>
-          {isCompleted && (
-            <div className="hidden flex-shrink-0 items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 sm:flex">
-              <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
-              <span className="text-xs font-semibold text-emerald-700">{t('tasks.completed_badge')}</span>
-            </div>
-          )}
-          <button
-            onClick={closeAndKeepDraft}
-            disabled={isSubmitting}
-            className="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-xl border border-white/80 bg-white/70 text-slate-500 shadow-sm transition-colors hover:bg-white hover:text-slate-900 disabled:opacity-40"
-            aria-label={readOnly ? tl("Chiudi compito") : tl("Chiudi e salva la bozza")}
-            title={readOnly ? tl("Chiudi compito (Esc)") : tl("Chiudi e salva la bozza (Esc)")}
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-
-        {/* Content */}
-        <div className="flex-1 overflow-y-auto">
-          <div className="p-3 sm:p-4 md:p-6">
-            {isCompleted ? (
-              <SubmissionSummary task={task} accentTheme={accentTheme} />
-            ) : readOnly ? (
-              <ReadOnlyTaskContent task={task} content={content} />
-            ) : (
-              <div className="mx-auto max-w-2xl space-y-4">
-                {task.description && (
-                  <p className="rounded-xl border border-slate-200 bg-slate-50/80 px-4 py-3 text-sm leading-relaxed text-slate-600">{task.description}</p>
-                )}
-                {(content?.htmlContent || content?.html) && <InteractiveHtmlFrame srcDoc={content.htmlContent || content.html} title={task.title} className="h-[65dvh] min-h-96 w-full rounded-2xl border-0 bg-white" />}
-                {task.task_type === 'quiz' && content?.questions ? (
-                  <QuizCarousel
-                    questions={content.questions}
-                    onSubmit={(answers) => {
-                      let correct = 0
-                      const graded = content.questions!.filter(isGradedQuestion).length
-                      const freeCount = content.questions!.length - graded
-                      content.questions!.forEach((q, i) => { if (isGradedQuestion(q) && answers[i] === q.correctIndex) correct++ })
-                      const scoreText = graded ? `${correct}/${graded}${freeCount ? ` + ${freeCount} ${tl("da valutare")}` : ''}` : tl("Inviato")
-                      const content_json = JSON.stringify({
-                        answers: Object.entries(answers).map(([qIndex, value]) => {
-                          const index = parseInt(qIndex)
-                          if (typeof value === 'string') return { questionIndex: index, text: value.trim() }
-                          return isScaleQuestion(content.questions![index])
-                            ? { questionIndex: index, value }
-                            : { questionIndex: index, selectedIndex: value }
-                        })
-                      })
-                      handleFinalSubmit(scoreText, content_json)
-                    }}
-                    accentTheme={accentTheme}
-                    theme={theme}
-                    isSubmitting={isSubmitting}
-                    initialAnswers={draft.quizAnswers || {}}
-                    initialIndex={draft.quizIndex || 0}
-                    onDraftChange={(quizAnswers, quizIndex) => updateDraft({ quizAnswers, quizIndex })}
-                  />
-                ) : task.task_type === 'exercise' ? (
-                  <ExerciseViewer
-                    content={content}
-                    onSubmit={(text) => handleFinalSubmit(text)}
-                    accentTheme={accentTheme}
-                    isSubmitting={isSubmitting}
-                    response={draft.exerciseResponse || ''}
-                    onResponseChange={(exerciseResponse) => updateDraft({ exerciseResponse })}
-                  />
-                ) : (
-                  <div className="space-y-4">
-                    <textarea
-                      value={draft.response || ''}
-                      onChange={(e) => updateDraft({ response: e.target.value })}
-                      onPaste={(e) => e.preventDefault()}
-                      onCopy={(e) => e.preventDefault()}
-                      onCut={(e) => e.preventDefault()}
-                      placeholder={t('tasks.answer_placeholder')}
-                      className="min-h-[150px] w-full resize-y rounded-xl border border-slate-300 bg-white p-4 text-slate-800 shadow-sm outline-none focus:ring-2"
-                      style={{ '--tw-ring-color': accentTheme.accent } as React.CSSProperties}
-                    />
-                    <button
-                      onClick={() => handleFinalSubmit(draft.response || '')}
-                      disabled={!draft.response?.trim() || isSubmitting}
-                      className={`h-11 w-full rounded-xl border text-sm font-semibold transition disabled:cursor-not-allowed disabled:opacity-40 ${theme.action}`}
-                    >
-                      {isSubmitting ? t('tasks.submitting') : t('tasks.submit_answer')}
-                    </button>
-                  </div>
-                )}
-              </div>
-            )}
+    <Dialog open onOpenChange={next => { if (!next && !submit.isPending) onClose() }}>
+      <DialogContent size="lg" surface="base" className="!grid max-h-[92dvh] grid-rows-[auto_minmax(0,1fr)] gap-0 overflow-hidden p-0">
+        <div className="flex items-start gap-3 px-5 pb-4 pr-14 pt-5 sm:px-6">
+          <ContentKindIcon kind={contentKindOf(task.task_type)} />
+          <div className="min-w-0 space-y-1">
+            <DialogTitle className="text-lg font-semibold leading-snug text-[var(--text-primary)]">{task.title}</DialogTitle>
+            <DialogDescription className="text-sm text-[var(--text-secondary)]">{meta}</DialogDescription>
+            {!submitted && !readOnly && hasDraftContent(draft) && <p className="text-xs text-[var(--text-secondary)]">{tl("Le risposte restano salvate su questo dispositivo finché non consegni.")}</p>}
           </div>
         </div>
-      </motion.div>
-    </motion.div>
+        <div className="min-h-0 overflow-y-auto px-5 pb-6 sm:px-6">{body}</div>
+      </DialogContent>
+    </Dialog>
   )
 }
 
-function ReadOnlyTaskContent({ task, content }: { task: TaskData; content: TaskContent | null }) {
-  const html = content?.htmlContent || content?.html || content?.content
-  if (typeof html === 'string' && /<\/?[a-z][\s\S]*>/i.test(html)) {
-    return <InteractiveHtmlFrame srcDoc={html} title={task.title} className="h-[70dvh] min-h-96 w-full rounded-2xl border-0 bg-white" />
-  }
-  const body = content?.instructions || content?.text || content?.description || task.description
+function Instructions({ text }: { text: string }) {
   return (
-    <div className="mx-auto max-w-2xl space-y-5">
-      {body && <p className="whitespace-pre-wrap rounded-2xl border border-slate-200 bg-slate-50 p-5 text-sm leading-7 text-slate-700">{body}</p>}
-      {content?.questions?.map((question, index) => (
-        <section key={`${question.question}-${index}`} className="rounded-2xl border border-violet-100 bg-violet-50/60 p-5">
-          <p className="text-xs font-semibold text-violet-600">{tl("Domanda")} {index + 1}</p>
-          <h3 className="mt-2 font-semibold leading-6 text-slate-950">{question.question}</h3>
-          <div className="mt-4 space-y-2">
-            {(question.options || []).map((option, optionIndex) => (
-              <div key={`${option}-${optionIndex}`} className="flex min-h-[48px] items-center gap-3 rounded-xl border border-white bg-white/80 px-4 text-sm font-medium text-slate-600">
-                <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-violet-100 text-xs font-semibold text-violet-700">{String.fromCharCode(65 + optionIndex)}</span>
-                {option}
-              </div>
-            ))}
-          </div>
-        </section>
-      ))}
-      {content?.examples && content.examples.length > 0 && (
-        <section className="rounded-2xl border border-sky-100 bg-sky-50/70 p-5">
-          <h3 className="font-semibold text-slate-950">{tl("Esempi")}</h3>
-          <ul className="mt-3 space-y-2 text-sm leading-6 text-slate-600">
-            {content.examples.map((example, index) => <li key={`${example}-${index}`}>• {example}</li>)}
-          </ul>
-        </section>
-      )}
-      {content?.hint && <p className="rounded-2xl border border-amber-100 bg-amber-50 p-4 text-sm font-medium text-amber-900"><Lightbulb className="mr-2 inline h-4 w-4" />{content.hint}</p>}
-      {!body && !content?.questions?.length && <p className="py-10 text-center text-sm text-slate-400">{tl("Nessun contenuto aggiuntivo per questo compito.")}</p>}
+    <div className="rounded-[var(--card-radius)] bg-[var(--surface-muted)] p-4">
+      <div className="chat-markdown prose prose-sm max-w-none text-[var(--text-primary)]">
+        <ReactMarkdown remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[rehypeKatex]} components={markdownCodeComponents(false)}>{text}</ReactMarkdown>
+      </div>
     </div>
   )
 }
 
-function QuizCarousel({ questions, onSubmit, accentTheme, theme, isSubmitting, initialAnswers, initialIndex, onDraftChange }: {
-  questions: QuizQuestion[]; 
-  onSubmit: (answers: Record<number, QuizAnswer>) => void;
-  accentTheme: any;
-  theme: (typeof TASK_MODAL_THEMES)[string];
-  isSubmitting: boolean;
-  initialAnswers: Record<number, QuizAnswer>;
-  initialIndex: number;
-  onDraftChange: (answers: Record<number, QuizAnswer>, currentIndex: number) => void;
+function Markdown({ children }: { children: string }) {
+  return (
+    <div className="chat-markdown prose prose-sm max-w-none text-[var(--text-primary)]">
+      <ReactMarkdown remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[rehypeKatex]} components={markdownCodeComponents(false)}>{children}</ReactMarkdown>
+    </div>
+  )
+}
+
+// ─── Quiz: one question at a time ───────────────────────────────────────────
+
+function Quiz({ questions, busy, initialAnswers, initialIndex, onDraftChange, onSubmit }: {
+  questions: QuizQuestion[]
+  busy: boolean
+  initialAnswers: Record<number, QuizAnswer>
+  initialIndex: number
+  onDraftChange: (answers: Record<number, QuizAnswer>, index: number) => void
+  onSubmit: (answers: Record<number, QuizAnswer>) => void
 }) {
-  const [currentIndex, setCurrentIndex] = useState(Math.min(initialIndex, Math.max(questions.length - 1, 0)))
+  const [index, setIndex] = useState(Math.min(initialIndex, Math.max(questions.length - 1, 0)))
   const [answers, setAnswers] = useState<Record<number, QuizAnswer>>(initialAnswers)
+  const question = questions[index]
+  const missing = questions.filter((q, i) => !answered(q, answers[i])).length
+  const { points, text } = splitPoints(question.question || '')
 
-  const allAnswered = questions.every((question, i) => hasQuizAnswer(question, answers[i]))
-
-  const handleNext = () => {
-    if (currentIndex < questions.length - 1) {
-      const nextIndex = currentIndex + 1
-      setCurrentIndex(nextIndex)
-      onDraftChange(answers, nextIndex)
-    }
-  }
-
-  const handlePrev = () => {
-    if (currentIndex > 0) {
-      const nextIndex = currentIndex - 1
-      setCurrentIndex(nextIndex)
-      onDraftChange(answers, nextIndex)
-    }
-  }
+  const answer = (value: QuizAnswer) => { const next = { ...answers, [index]: value }; setAnswers(next); onDraftChange(next, index) }
+  const go = (next: number) => { setIndex(next); onDraftChange(answers, next) }
 
   return (
-    <div className="space-y-6">
-      {/* Progress */}
-      <div className="flex items-center gap-3">
-        <div className="flex-1 h-1.5 bg-slate-200/80 rounded-full overflow-hidden">
-          <motion.div
-            className="h-full rounded-full"
-            style={{ backgroundColor: accentTheme.accent }}
-            animate={{ width: `${((currentIndex + 1) / questions.length) * 100}%` }}
-            transition={{ type: 'spring', stiffness: 200, damping: 25 }}
-          />
-        </div>
-        <span className="text-xs font-semibold text-slate-400 tabular-nums flex-shrink-0">
-          {currentIndex + 1} / {questions.length}
-        </span>
-      </div>
-
-      <div className="relative min-h-[210px] overflow-hidden">
-        <AnimatePresence mode="wait">
-          <motion.div
-            key={currentIndex}
-            initial={{ x: 30, opacity: 0 }}
-            animate={{ x: 0, opacity: 1 }}
-            exit={{ x: -30, opacity: 0 }}
-            transition={{ duration: 0.18 }}
-            className="space-y-4"
-          >
-            <div className="rounded-xl border border-violet-200 bg-violet-50/60 p-4 shadow-sm">
-              <h3 className="text-base font-semibold text-slate-950 leading-snug">
-                {questions[currentIndex].question}
-              </h3>
-            </div>
-
-            {isOpenQuestion(questions[currentIndex]) && (
-              <textarea
-                value={typeof answers[currentIndex] === 'string' ? (answers[currentIndex] as string) : ''}
-                onChange={(event) => {
-                  const next = { ...answers, [currentIndex]: event.target.value }
-                  setAnswers(next)
-                  onDraftChange(next, currentIndex)
-                }}
-                rows={5}
-                placeholder={tl("Scrivi qui la tua risposta…")}
-                className="w-full resize-y rounded-lg border border-slate-300 bg-white p-3.5 text-sm font-medium text-slate-800 outline-none focus:border-violet-400 focus:ring-2 focus:ring-violet-100"
-              />
-            )}
-
-            {isScaleQuestion(questions[currentIndex]) && (() => {
-              const question = questions[currentIndex]
-              const { min, max } = scaleBounds(question)
-              const current = typeof answers[currentIndex] === 'number' ? (answers[currentIndex] as number) : undefined
-              const commit = (value: number) => {
-                const next = { ...answers, [currentIndex]: value }
-                setAnswers(next)
-                onDraftChange(next, currentIndex)
-              }
-              return (
-                <div className="space-y-3 rounded-lg border border-slate-200 bg-white p-4">
-                  <div className="text-center text-4xl font-semibold tabular-nums text-violet-700">{current ?? '–'}</div>
-                  <input
-                    type="range"
-                    min={min}
-                    max={max}
-                    step={1}
-                    value={current ?? Math.round((min + max) / 2)}
-                    onChange={(event) => commit(Number(event.target.value))}
-                    onPointerUp={(event) => { if (current === undefined) commit(Number((event.target as HTMLInputElement).value)) }}
-                    onKeyUp={(event) => { if (current === undefined) commit(Number((event.target as HTMLInputElement).value)) }}
-                    className="h-2 w-full cursor-pointer accent-violet-600"
-                    aria-label={question.question}
-                  />
-                  <div className="flex justify-between text-xs font-semibold text-slate-500">
-                    <span>{min}{question.minLabel ? ` · ${question.minLabel}` : ''}</span>
-                    <span>{question.maxLabel ? `${question.maxLabel} · ` : ''}{max}</span>
-                  </div>
-                  {current === undefined && <p className="text-center text-xs text-slate-400">{tl("Muovi o tocca lo slider per rispondere")}</p>}
-                </div>
-              )
-            })()}
-
-            <div className="space-y-2">
-              {isGradedQuestion(questions[currentIndex]) && (questions[currentIndex].options || []).map((opt, optIndex) => {
-                const isSelected = answers[currentIndex] === optIndex
-                return (
-                  <button
-                    key={optIndex}
-                    onClick={() => {
-                      const next = { ...answers, [currentIndex]: optIndex }
-                      setAnswers(next)
-                      onDraftChange(next, currentIndex)
-                    }}
-                    className="w-full text-left p-3.5 rounded-lg border transition flex items-center justify-between gap-3 backdrop-blur-sm"
-                    style={{
-                      backgroundColor: isSelected ? '#ede9fe' : '#ffffff',
-                      borderColor: isSelected ? '#a78bfa' : '#d4d4d4',
-                    }}
-                  >
-                    <span className={`text-sm font-semibold ${isSelected ? 'text-violet-950' : 'text-slate-700'}`}>
-                      {opt}
-                    </span>
-                    <div
-                      className="w-5 h-5 rounded-full border-2 flex items-center justify-center flex-shrink-0 transition"
-                      style={{
-                        backgroundColor: isSelected ? '#ffffff' : 'transparent',
-                        borderColor: isSelected ? '#7c3aed' : '#d4d4d4',
-                      }}
-                    >
-                      {isSelected && <Check className="h-3 w-3 text-violet-800" />}
-                    </div>
-                  </button>
-                )
-              })}
-            </div>
-          </motion.div>
-        </AnimatePresence>
-      </div>
-
-      {/* Navigation */}
-      <div className="flex items-center justify-between pt-4 border-t border-slate-200/50">
-        <button
-          onClick={handlePrev}
-          disabled={currentIndex === 0}
-          className="flex items-center gap-1.5 rounded-lg border border-transparent px-4 py-2 text-sm font-semibold text-slate-600 transition hover:border-violet-200 hover:bg-violet-50 disabled:cursor-not-allowed disabled:opacity-30"
-        >
-          <ChevronLeft className="h-4 w-4" /> {tl("Precedente")}
-        </button>
-
-        {currentIndex === questions.length - 1 ? (
-          <button
-            disabled={!allAnswered || isSubmitting}
-            onClick={() => onSubmit(answers)}
-            className={`flex items-center gap-2 rounded-lg border px-6 py-2 text-sm font-semibold transition disabled:cursor-not-allowed disabled:opacity-40 ${theme.action}`}
-          >
-            {isSubmitting ? tl("Invio...") : tl("Invia Quiz")} <Send className="h-3.5 w-3.5" />
+    <div className="space-y-5">
+      <ProgressBar value={(questions.length - missing) / questions.length * 100} tone="done" label={tl("Risposte date")} />
+      <div className="flex flex-wrap gap-1.5" role="tablist" aria-label={tl("Domande")}>
+        {questions.map((q, i) => (
+          <button key={i} type="button" role="tab" aria-selected={i === index} onClick={() => go(i)}
+            aria-label={tl("Domanda {0}", i + 1)}
+            className={`h-8 min-w-8 rounded-full px-2 text-xs font-semibold tabular-nums ${i === index ? 'ds-accent-selected' : answered(q, answers[i]) ? 'bg-[var(--surface-muted)] text-[var(--text-primary)]' : 'text-[var(--text-secondary)] hover:bg-[var(--ds-control-hover)]'}`}>
+            {i + 1}
           </button>
+        ))}
+      </div>
+
+      <div className="space-y-4">
+        <p className="text-xs text-[var(--text-secondary)]">{tl("Domanda {0} di {1}", index + 1, questions.length)}{points ? ` · ${points}` : ''}</p>
+        <div className="text-base font-medium"><Markdown>{text}</Markdown></div>
+
+        {isOpen(question) ? (
+          <Textarea value={typeof answers[index] === 'string' ? answers[index] as string : ''} onChange={event => answer(event.target.value)}
+            rows={5} placeholder={tl("Scrivi qui la tua risposta…")} aria-label={tl("Risposta alla domanda {0}", index + 1)} />
+        ) : isScale(question) ? (
+          <ScaleInput question={question} value={typeof answers[index] === 'number' ? answers[index] as number : undefined} onChange={answer} />
         ) : (
-          <button
-            onClick={handleNext}
-            disabled={!hasQuizAnswer(questions[currentIndex], answers[currentIndex])}
-            className={`flex items-center gap-2 rounded-lg border px-6 py-2 text-sm font-semibold transition disabled:cursor-not-allowed disabled:opacity-40 ${theme.action}`}
-          >
-            {tl("Avanti")} <ChevronRight className="h-3.5 w-3.5" />
-          </button>
+          <div className="space-y-2" role="radiogroup" aria-label={tl("Risposte possibili")}>
+            {(question.options || []).map((option, optionIndex) => {
+              const selected = answers[index] === optionIndex
+              return (
+                <button key={optionIndex} type="button" role="radio" aria-checked={selected} onClick={() => answer(optionIndex)}
+                  className={`flex w-full items-start gap-3 rounded-[var(--control-radius)] px-4 py-3 text-left text-sm ${selected ? 'ds-accent-selected' : 'ds-control hover:bg-[var(--ds-control-hover)]'}`}>
+                  <span className="mt-px w-4 shrink-0 font-semibold">{String.fromCharCode(65 + optionIndex)}</span>
+                  <span className="min-w-0 flex-1"><Markdown>{option}</Markdown></span>
+                  {selected && <Check className="mt-0.5 h-4 w-4 shrink-0" />}
+                </button>
+              )
+            })}
+          </div>
+        )}
+      </div>
+
+      <div className="flex items-center justify-between gap-3 pt-2">
+        <Button tone="neutral" surface="ghost" disabled={index === 0} onClick={() => go(index - 1)}>
+          <ChevronLeft className="mr-1 h-4 w-4" />{tl("Indietro")}
+        </Button>
+        {index < questions.length - 1 ? (
+          <Button tone="neutral" surface="soft" onClick={() => go(index + 1)}>{tl("Avanti")}<ChevronRight className="ml-1 h-4 w-4" /></Button>
+        ) : (
+          <Button tone="accent" surface="solid" disabled={missing > 0 || busy} onClick={() => onSubmit(answers)}
+            title={missing ? tl("Mancano {0} risposte", missing) : undefined}>
+            <Send className="mr-1.5 h-4 w-4" />{busy ? tl("Invio…") : missing ? tl("Mancano {0} risposte", missing) : tl("Consegna il quiz")}
+          </Button>
         )}
       </div>
     </div>
   )
 }
 
-function ExerciseViewer({ content, onSubmit, accentTheme, isSubmitting, response, onResponseChange }: {
-  content: TaskContent | null;
-  onSubmit: (text: string) => void;
-  accentTheme: any;
-  isSubmitting: boolean;
-  response: string;
-  onResponseChange: (response: string) => void;
-}) {
-  const exerciseText = content?.instructions || content?.text
-  const examples = Array.isArray(content?.examples) ? content.examples.filter(Boolean) : []
-  const blankPattern = /\[([^\]]*)\]\(#blank-([^)]+)\)/g
-  const blankIds = Array.from(exerciseText?.matchAll(blankPattern) || [], match => match[2])
-  const isInlineCompletion = content?.response_mode === 'inline_blanks' && blankIds.length > 0
-  const [blankAnswers, setBlankAnswers] = useState<Record<string, string>>(() => {
-    if (!response.trim().startsWith('{')) return {}
-    try {
-      const parsed = JSON.parse(response)
-      return parsed?.kind === 'inline_blanks_v1' && parsed.answers && typeof parsed.answers === 'object'
-        ? parsed.answers
-        : {}
-    } catch {
-      return {}
-    }
-  })
-
-  const updateBlankAnswer = (id: string, value: string) => {
-    const answers = { ...blankAnswers, [id]: value }
-    setBlankAnswers(answers)
-    onResponseChange(JSON.stringify({ kind: 'inline_blanks_v1', answers }))
-  }
-
-  const completedInlineText = () => (exerciseText || '').replace(
-    blankPattern,
-    (_placeholder, label: string, id: string) => blankAnswers[id]?.trim() || label || '________'
+function ScaleInput({ question, value, onChange }: { question: QuizQuestion; value: number | undefined; onChange: (value: number) => void }) {
+  const min = question.min ?? 1
+  const max = question.max ?? 5
+  return (
+    <div className="space-y-3 rounded-[var(--card-radius)] bg-[var(--surface-muted)] p-4">
+      <p className="text-center text-3xl font-semibold tabular-nums text-[var(--text-primary)]">{value ?? '–'}</p>
+      <input type="range" min={min} max={max} step={1} value={value ?? Math.round((min + max) / 2)}
+        onChange={event => onChange(Number(event.target.value))}
+        onPointerUp={event => { if (value === undefined) onChange(Number((event.target as HTMLInputElement).value)) }}
+        className="w-full" aria-label={question.question} />
+      <div className="flex justify-between text-xs text-[var(--text-secondary)]">
+        <span>{min}{question.minLabel ? ` · ${question.minLabel}` : ''}</span>
+        <span>{question.maxLabel ? `${question.maxLabel} · ` : ''}{max}</span>
+      </div>
+    </div>
   )
-  const allBlanksCompleted = blankIds.every(id => Boolean(blankAnswers[id]?.trim()))
-  const markdownComponents = {
+}
+
+// ─── Exercise (free text or fill-in blanks) ─────────────────────────────────
+
+function Exercise({ content, busy, response, onResponseChange, onSubmit }: {
+  content: TaskContent | null
+  busy: boolean
+  response: string
+  onResponseChange: (value: string) => void
+  onSubmit: (text: string) => void
+}) {
+  const text = content?.instructions || content?.text || ''
+  const examples = Array.isArray(content?.examples) ? content!.examples.filter(Boolean) : []
+  const blankPattern = /\[([^\]]*)\]\(#blank-([^)]+)\)/g
+  const blankIds = Array.from(text.matchAll(blankPattern), match => match[2])
+  const inline = content?.response_mode === 'inline_blanks' && blankIds.length > 0
+  const [blanks, setBlanks] = useState<Record<string, string>>(() => {
+    try { const parsed = JSON.parse(response); return parsed?.kind === 'inline_blanks_v1' ? parsed.answers || {} : {} } catch { return {} }
+  })
+  const setBlank = (id: string, value: string) => {
+    const next = { ...blanks, [id]: value }
+    setBlanks(next)
+    onResponseChange(JSON.stringify({ kind: 'inline_blanks_v1', answers: next }))
+  }
+  const filled = () => text.replace(blankPattern, (_m, label: string, id: string) => blanks[id]?.trim() || label || '________')
+  const ready = inline ? blankIds.every(id => blanks[id]?.trim()) : !!response.trim()
+  const components = {
     ...markdownCodeComponents(false),
     a: ({ href, children }: { href?: string; children?: React.ReactNode }) => {
-      if (href?.startsWith('#blank-')) {
-        const id = href.slice('#blank-'.length)
-        return (
-          <input
-            type="text"
-            value={blankAnswers[id] || ''}
-            onChange={(event) => updateBlankAnswer(id, event.target.value)}
-            onPaste={(event) => event.preventDefault()}
-            placeholder={String(children || '________')}
-            aria-label={tl("Parola mancante {0}", id)}
-            className="mx-1 inline-block min-w-24 max-w-48 border-0 border-b-2 border-amber-400 bg-amber-50 px-2 py-0.5 text-center font-semibold text-slate-900 outline-none focus:border-orange-600 focus:ring-0"
-          />
-        )
-      }
-      return <a href={href}>{children}</a>
-    }
+      if (!href?.startsWith('#blank-')) return <a href={href}>{children}</a>
+      const id = href.slice('#blank-'.length)
+      return <input type="text" value={blanks[id] || ''} onChange={event => setBlank(id, event.target.value)} onPaste={blockPaste} placeholder={String(children || '________')}
+        aria-label={tl("Parola mancante {0}", id)} className="ds-field mx-1 inline-block w-36 rounded-[var(--control-radius)] px-2 py-0.5 text-center text-sm" />
+    },
   }
 
   return (
-    <div className="space-y-4">
-      {exerciseText && (
-        <div className="bg-white border border-amber-300 rounded-xl p-5 shadow-sm">
-          <div className="flex items-center gap-2 mb-3">
-            <PenTool className="h-4 w-4 text-amber-600" />
-            <span className="text-xs font-semibold text-amber-500">{tl("Esercizio")}</span>
-          </div>
-          {content?.title && (
-            <h3 className="text-lg font-semibold text-slate-900 mb-2">{content.title}</h3>
-          )}
-          {content?.description && (
-            <div className="chat-markdown prose prose-sm max-w-none text-slate-600 mb-4">
-              <ReactMarkdown remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[rehypeKatex]} components={markdownCodeComponents(false)}>
-                {content.description}
-              </ReactMarkdown>
-            </div>
-          )}
-          <div className="chat-markdown prose prose-slate max-w-none text-slate-800 font-medium leading-relaxed">
-            <ReactMarkdown
-              remarkPlugins={[remarkGfm, remarkMath]}
-              rehypePlugins={[rehypeKatex]}
-              components={markdownComponents}
-            >
-              {exerciseText}
-            </ReactMarkdown>
+    <div className="space-y-5">
+      {text && (
+        <div className="rounded-[var(--card-radius)] bg-[var(--surface-muted)] p-4">
+          {content?.title && <p className="mb-2 font-semibold text-[var(--text-primary)]">{content.title}</p>}
+          <div className="chat-markdown prose prose-sm max-w-none text-[var(--text-primary)]">
+            <ReactMarkdown remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[rehypeKatex]} components={components}>{text}</ReactMarkdown>
           </div>
           {examples.length > 0 && (
-            <div className="mt-4 rounded-xl bg-white/70 border border-amber-100 p-3">
-              <div className="text-xs font-semibold text-amber-600 mb-2">{tl("Esempi")}</div>
-              <ul className="space-y-1.5 pl-4 text-sm text-slate-700">
-                {examples.map((example, index) => (
-                  <li key={index} className="chat-markdown prose prose-sm max-w-none">
-                    <ReactMarkdown remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[rehypeKatex]} components={markdownCodeComponents(false)}>
-                      {example}
-                    </ReactMarkdown>
-                  </li>
-                ))}
-              </ul>
+            <div className="mt-3">
+              <p className="mb-1 text-xs font-semibold text-[var(--text-secondary)]">{tl("Esempi")}</p>
+              <ul className="list-disc space-y-1 pl-5 text-sm">{examples.map((example, i) => <li key={i}><Markdown>{example}</Markdown></li>)}</ul>
             </div>
           )}
-          {content.hint && (
-            <div className="mt-4 flex items-start gap-2 text-xs text-amber-700 bg-amber-100/80 p-3 rounded-xl border border-amber-200/60">
-              <Lightbulb className="h-3.5 w-3.5 shrink-0 mt-0.5" />
-              <span>{content.hint}</span>
-            </div>
-          )}
+          {content?.hint && <p className="mt-3 flex items-start gap-2 text-sm text-[var(--text-secondary)]"><Lightbulb className="mt-0.5 h-4 w-4 shrink-0" />{content.hint}</p>}
         </div>
       )}
-
-      {!isInlineCompletion && (
-        <textarea
-          value={response}
-          onPaste={(e) => e.preventDefault()}
-          onCopy={(e) => e.preventDefault()}
-          onCut={(e) => e.preventDefault()}
-          placeholder={tl("Scrivi qui la tua risposta...")}
-          onChange={(e) => onResponseChange(e.target.value)}
-          className="min-h-[150px] w-full resize-y rounded-xl border border-orange-200 bg-orange-50/20 p-4 text-slate-800 shadow-sm outline-none focus:ring-2"
-          style={{ '--tw-ring-color': accentTheme.accent } as React.CSSProperties}
-        />
+      {!inline && (
+        <Textarea value={response} onChange={event => onResponseChange(event.target.value)} rows={7} onPaste={blockPaste}
+          placeholder={tl("Scrivi qui la tua risposta…")} aria-label={tl("La tua risposta")} />
       )}
-
-      <button
-        onClick={() => onSubmit(isInlineCompletion ? completedInlineText() : response)}
-        disabled={(isInlineCompletion ? !allBlanksCompleted : !response.trim()) || isSubmitting}
-        className="flex h-11 w-full items-center justify-center gap-2 rounded-xl border border-orange-300 bg-orange-500 text-sm font-semibold text-white transition hover:bg-orange-600 disabled:cursor-not-allowed disabled:opacity-40"
-      >
-        <Send className="h-4 w-4" />
-        {isSubmitting ? tl("Invio in corso...") : tl("Consegna Risposta")}
-      </button>
+      <div className="flex justify-end">
+        <Button tone="accent" surface="solid" disabled={!ready || busy} onClick={() => onSubmit(inline ? filled() : response)}>
+          <Send className="mr-1.5 h-4 w-4" />{busy ? tl("Invio…") : tl("Consegna")}
+        </Button>
+      </div>
     </div>
   )
 }
 
-function SubmissionSummary({ task, accentTheme }: { task: TaskData; accentTheme: any }) {
-  const submission = task.submission
+// ─── After submission ───────────────────────────────────────────────────────
+
+function Review({ task }: { task: TaskData }) {
   const queryClient = useQueryClient()
   const { toast } = useToast()
-
-  const acknowledgeCorrection = useMutation({
-    mutationFn: () => studentApi.acknowledgeTaskCorrection(task.id),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['student-tasks'] })
-      toast({ title: tl("Conferma inviata"), description: tl("Il docente vedrà che hai letto la correzione.") })
-    },
-    onError: () => {
-      toast({ title: tl("Impossibile inviare la conferma"), variant: 'destructive' })
-    },
-  })
-  if (!submission) return null
+  const submission = task.submission!
   const correction = submission.correction?.kind === 'exercise_inline' ? submission.correction : null
+  const outcome = task.task_type === 'quiz' ? quizOutcome(submission.score) : null
+  const acknowledge = useMutation({
+    mutationFn: () => studentApi.acknowledgeTaskCorrection(task.id),
+    onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['student-tasks'] }); toast({ title: tl("Il docente vedrà che hai letto la correzione.") }) },
+    onError: () => toast({ title: tl("Conferma non inviata, riprova."), variant: 'destructive' }),
+  })
+
+  const answers = useMemo(() => {
+    const data = parseContent(submission.content_json)
+    const out: Record<number, ReviewAnswer> = {}
+    for (const item of Array.isArray(data?.answers) ? data!.answers : []) {
+      const index = Number(item?.questionIndex)
+      if (Number.isFinite(index)) out[index] = { selectedIndex: item.selectedIndex, text: item.text, value: item.value }
+    }
+    return out
+  }, [submission.content_json])
+
+  if (task.task_type === 'quiz') {
+    return (
+      <div className="space-y-5">
+        <div className="rounded-[var(--card-radius)] bg-[var(--surface-muted)] p-4">
+          <p className="text-base font-semibold text-[var(--text-primary)]">
+            {outcome ? tl("{0} risposte corrette su {1}", outcome.correct, outcome.total) : tl("Quiz consegnato")}
+          </p>
+          {outcome && outcome.total > 0 && <ProgressBar value={outcome.correct / outcome.total * 100} tone="score" size="md" className="mt-3" label={tl("Risposte corrette")} />}
+          <p className="mt-1 text-sm text-[var(--text-secondary)]">{tl("Qui sotto trovi le tue risposte con quelle corrette e la spiegazione. Le risposte aperte le valuta il docente.")}</p>
+        </div>
+        <TaskContentView task={{ ...task, description: null }} audience="student" answers={answers} />
+      </div>
+    )
+  }
 
   return (
-    <div className="mx-auto max-w-2xl space-y-3 sm:space-y-5">
-      <div className="py-2 text-center sm:py-6">
-        <div className="mb-2 inline-flex h-11 w-11 items-center justify-center rounded-full border border-emerald-200/70 bg-emerald-50 sm:mb-4 sm:h-14 sm:w-14">
-          <CheckCircle2 className="h-6 w-6 text-emerald-500 sm:h-7 sm:w-7" />
-        </div>
-        <h3 className="text-lg font-semibold text-slate-900 sm:text-xl">{tl("Ottimo lavoro")}</h3>
-        <p className="text-slate-400 text-sm mt-1">{tl("Consegnato il")} {new Date(submission.submitted_at).toLocaleDateString('it-IT')}</p>
+    <div className="space-y-5">
+      <div>
+        <p className="mb-2 text-xs font-semibold text-[var(--text-secondary)]">{tl("La tua consegna")}</p>
+        <p className="whitespace-pre-wrap rounded-[var(--card-radius)] bg-[var(--surface-muted)] p-4 text-sm leading-6 text-[var(--text-primary)]">{submission.content || tl("Consegna vuota.")}</p>
       </div>
-
-      <div className="space-y-3">
-        {/* Answer Box */}
-        <div className="rounded-xl border border-slate-200/60 bg-white/60 p-4 backdrop-blur-sm sm:p-5">
-          <p className="text-[10px] font-semibold text-slate-400 mb-3">{tl("La tua consegna")}</p>
-          <p className="break-words text-sm leading-relaxed text-slate-700">
-            {submission.content}
-          </p>
+      {correction && (
+        <div>
+          <p className="mb-2 text-xs font-semibold text-[var(--text-secondary)]">{tl("Correzione del docente · le parti modificate sono evidenziate")}</p>
+          <div className="rounded-[var(--card-radius)] bg-[var(--surface-muted)] p-4">
+            <TrackedCorrectionText original={correction.original_content || submission.content || ''} corrected={correction.suggested_content} />
+          </div>
+          {correction.status === 'pending' && (
+            <div className="mt-3 flex justify-end">
+              <Button tone="accent" surface="solid" disabled={acknowledge.isPending} onClick={() => acknowledge.mutate()}>
+                <Check className="mr-1.5 h-4 w-4" />{tl("Ho letto")}
+              </Button>
+            </div>
+          )}
         </div>
-
-        {correction && (
-          <div className="overflow-hidden rounded-xl border border-amber-200 bg-amber-50/40">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-200 bg-amber-100/70 px-4 py-3 sm:px-5">
-              <div>
-                <p className="text-[10px] font-semibold text-amber-900">{tl("Correzioni del docente")}</p>
-                <p className="mt-0.5 text-xs text-amber-800">{tl("Le parti evidenziate in giallo sono state modificate.")}</p>
-              </div>
-              <span className={`rounded-full px-2.5 py-1 text-[10px] font-semibold ${
-                correction.status === 'read'
-                  ? 'bg-emerald-100 text-emerald-800'
-                  : 'bg-white text-amber-900'
-              }`}>
-                {correction.status === 'read' ? tl("Letto · docente avvisato") : tl("Da leggere")}
-              </span>
-            </div>
-            <div className="space-y-4 p-4 sm:p-5">
-              <TrackedCorrectionText
-                original={correction.original_content || submission.content || ''}
-                corrected={correction.suggested_content}
-              />
-              {correction.status === 'pending' && (
-                <div className="flex justify-end border-t border-amber-100 pt-4">
-                  <button
-                    type="button"
-                    onClick={() => acknowledgeCorrection.mutate()}
-                    disabled={acknowledgeCorrection.isPending}
-                    className="inline-flex h-10 items-center gap-2 rounded-lg border border-amber-300 bg-amber-100 px-4 text-sm font-semibold text-amber-950 transition-colors hover:bg-amber-200 disabled:opacity-50"
-                  >
-                    <Check className="h-4 w-4" />
-                    {acknowledgeCorrection.isPending ? tl("Invio…") : tl("Ho letto")}
-                  </button>
-                </div>
-              )}
-            </div>
-          </div>
-        )}
-
-        {/* Feedback / Score Box */}
-        {(submission.score || submission.feedback || (submission.answer_feedback && Object.keys(submission.answer_feedback).length > 0)) && (
-          <div
-            className="rounded-xl border p-4 backdrop-blur-sm sm:p-5"
-            style={{
-              backgroundColor: `${accentTheme.accent}08`,
-              borderColor: `${accentTheme.accent}25`,
-            }}
-          >
-            <div className="flex items-center justify-between mb-3">
-              <span className="text-[10px] font-semibold" style={{ color: accentTheme.accent }}>
-                {tl("Feedback del Docente")}
-              </span>
-              {submission.score && (
-                <div
-                  className="px-3 py-1 rounded-full text-xs font-semibold border bg-white/80"
-                  style={{ color: accentTheme.accent, borderColor: `${accentTheme.accent}30` }}
-                >
-                  {tl("Voto:")} {submission.score}
-                </div>
-              )}
-            </div>
-            {submission.feedback ? (
-              <p className="text-slate-700 leading-relaxed text-sm">{submission.feedback}</p>
-            ) : (
-              <p className="text-slate-400 text-sm italic">{tl("Il docente non ha ancora inserito un commento.")}</p>
-            )}
-            {submission.answer_feedback && Object.keys(submission.answer_feedback).length > 0 && (
-              <div className="mt-4 space-y-2 border-t border-slate-200 pt-3">
-                <p className="text-[10px] font-semibold text-slate-500">{tl("Commenti sulle risposte")}</p>
-                {Object.entries(submission.answer_feedback).sort(([a], [b]) => Number(a) - Number(b)).map(([questionIndex, comment]) => (
-                  <div key={questionIndex} className="rounded-lg border border-slate-200 bg-white/80 px-3 py-2 text-sm text-slate-700">
-                    <span className="mr-2 font-semibold">{tl("Domanda")} {Number(questionIndex) + 1}</span>{comment}
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
-      </div>
+      )}
+      <details className="group">
+        <summary className="cursor-pointer list-none text-sm font-semibold text-[var(--text-primary)]">{tl("Rivedi il testo del compito")}</summary>
+        <div className="mt-3"><TaskContentView task={task} audience="student" /></div>
+      </details>
     </div>
   )
 }

@@ -33,7 +33,7 @@ from app.models.invitation import ClassTeacher, ClassInvitation, SessionTeacher,
 from app.models.llm import AuditEvent
 from app.models.chat import ChatRoom, ChatMessage
 from app.models.enums import SessionStatus, ChatRoomType, SenderType, InvitationStatus, UserRole, TenantType
-from app.models.task import Task, TaskSubmission, TaskStatus, TaskType
+from app.models.task import Task, TaskSubmission, TaskStatus, TaskType, TaskInsight
 from app.models.document_draft import DocumentDraft, DocumentDraftVersion
 from app.models.session_canvas import SessionCanvas, normalize_canvas_key
 from app.schemas.document_draft import DocumentDraftCreate, DocumentDraftUpdate
@@ -3203,6 +3203,7 @@ def _parse_structured_task_analysis(
         })
 
     return {
+        "headline": str(payload.get("headline") or "").strip(),
         "overview": {
             "summary": str(overview.get("summary") or fallback["overview"]["summary"]).strip(),
             "completion_summary": str(overview.get("completion_summary") or "").strip(),
@@ -3404,46 +3405,25 @@ async def analyze_task_submissions(
 
     task_context = "\n".join(lines)
 
-    system_prompt = f"""Sei un assistente didattico esperto in analisi formativa e valutazione. \
-Il docente ti chiede di analizzare le risposte degli studenti a un compito/esercizio/quiz.
+    system_prompt = f"""Sei un assistente didattico. Analizzi in modo AGGREGATO le consegne di una classe a un compito, per il docente
+che deve capire in un minuto com'è andata e cosa fare alla prossima lezione.
 
-**REGOLA FONDAMENTALE:** Ogni affermazione che fai sulle competenze, errori o ragionamenti degli studenti \
-DEVE essere supportata da una citazione verbatim (tra virgolette) di ciò che lo studente ha scritto, \
-con il nickname dello studente. Non fare mai valutazioni generiche senza esempi concreti tratti dalle risposte.
+Regole di scrittura:
+- Italiano semplice, frasi brevi, nessun gergo, nessuna emoji, nessun markdown.
+- Ogni affermazione è concreta e verificabile: cita la domanda (D1, D2…) e quanti studenti (es. «9 su 14 sbagliano D3, scegliendo …»);
+  per le risposte aperte riporta una citazione breve tra virgolette con il nickname.
+- Non assegnare voti e non giudicare le persone. Niente frasi generiche («la classe è eterogenea», «serve più studio»).
 
-Produci un rapporto strutturato e critico che includa:
-
-1. **📊 Panoramica generale** — quanti hanno consegnato, livello generale della classe, trend complessivo
-2. **✅ Punti di forza** — cosa gli studenti hanno dimostrato di aver compreso, con citazioni dirette (es. «Mario ha scritto: "..."»)
-3. **⚠️ Debiti formativi** — errori ricorrenti e lacune comuni, sempre illustrati con esempi citati testualmente
-4. **🔴 Criticità individuali** — studenti con difficoltà particolari, con i loro errori specifici riportati testualmente
-5. **🔍 Anomalie e fuori topic** — risposte non pertinenti, troppo brevi, fuori tema, o sospettosamente simili tra loro
-6. **💡 Suggerimenti didattici** — azioni concrete che il docente potrebbe intraprendere per colmare le lacune
-
-Per i **quiz**: fai riferimento alla struttura domanda-per-domanda fornita; indica quanti studenti hanno sbagliato \
-ogni domanda e quale risposta errata era più comune.
-Per gli **esercizi aperti**: confronta esplicitamente ciò che lo studente ha scritto con la consegna originale.
-
-Non assegnare voti e non formulare giudizi definitivi. I flag sono indicatori di supporto che il docente deve verificare.
-
-Rispondi ESCLUSIVAMENTE con un oggetto JSON valido, senza markdown, con questa struttura:
+Rispondi ESCLUSIVAMENTE con un oggetto JSON valido:
 {{
+  "headline": "UNA frase netta su com'è andata, con il dato più importante",
   "overview": {{
-    "summary": "sintesi dell'andamento della classe",
-    "completion_summary": "consegne ricevute e mancanti",
-    "strengths": ["punto di forza comune"],
-    "gaps": ["difficoltà ricorrente"],
-    "suggestions": ["azione didattica concreta"]
+    "summary": "2-3 frasi: livello generale e andamento per argomento",
+    "completion_summary": "consegne ricevute e mancanti in una frase",
+    "strengths": ["massimo 3: cosa la classe ha capito, con domanda e dato"],
+    "gaps": ["massimo 3: errori ricorrenti, con domanda, quanti studenti e la risposta sbagliata più scelta"],
+    "suggestions": ["massimo 3: azioni concrete per la prossima lezione, legate alle lacune"]
   }},
-  "student_reports": [
-    {{
-      "student_nickname": "nickname esatto",
-      "response_summary": "sintesi chiara della risposta, oppure Nessuna risposta consegnata",
-      "strengths": ["punto di forza individuale supportato dalla risposta"],
-      "gaps": ["lacuna o errore individuale supportato dalla risposta"],
-      "suggestions": ["suggerimento concreto per lo studente"]
-    }}
-  ],
   "student_flags": [
     {{
       "student_nickname": "nickname esatto",
@@ -3459,9 +3439,8 @@ Rispondi ESCLUSIVAMENTE con un oggetto JSON valido, senza markdown, con questa s
     }}
   ]
 }}
-
-Includi in student_reports TUTTI gli studenti della sessione, uno per uno e nell'ordine fornito. Per chi non ha consegnato usa esattamente "Nessuna risposta consegnata" come response_summary e lascia vuoti strengths e gaps. Non inserire mai JSON o codice dentro i campi testuali.
-Inserisci un flag solo quando esiste un'evidenza concreta. Usa confidence tra 0 e 1. Per similar_answer indica nella motivazione gli altri nickname coinvolti.
+student_flags: al massimo 6 studenti, solo con un'evidenza concreta nelle risposte; per similar_answer indica gli altri nickname coinvolti.
+Per i quiz usa la struttura domanda per domanda fornita; per le risposte aperte confronta con la consegna e la risposta attesa.
 
 ---
 
@@ -3491,7 +3470,7 @@ Inserisci un flag solo quando esiste un'evidenza concreta. Usa confidence tra 0 
         system_prompt=system_prompt,
         provider=None,
         model=None,
-        max_tokens=3000,
+        max_tokens=2500,
     )
 
     try:
@@ -3517,6 +3496,7 @@ Inserisci un flag solo quando esiste un'evidenza concreta. Usa confidence tra 0 
         all_students,
         submitted_student_ids,
     )
+    structured_analysis["student_reports"] = []  # aggregated analysis: per-student rows would only be placeholders
     formatted_analysis = _format_task_analysis_markdown(
         structured_analysis,
         task_title=task.title,
@@ -3524,15 +3504,55 @@ Inserisci un flag solo quando esiste un'evidenza concreta. Usa confidence tra 0 
         submission_count=len(submissions),
         total_students=len(all_students),
     )
-    return {
-        "analysis": llm_response.content,
+    last_submitted_at = max((submission.submitted_at for submission, _ in submissions if submission.submitted_at), default=None)
+    generated_at = datetime.utcnow()
+    result = {
         "formatted_analysis": formatted_analysis,
         **structured_analysis,
         "task_title": task.title,
         "task_type": task.task_type.value,
         "submission_count": len(submissions),
         "total_students": len(all_students),
+        "generated_at": generated_at.isoformat() + "Z",
     }
+    # Kept so the task page shows it at once and refreshes it only when new submissions arrive.
+    insight = await db.get(TaskInsight, task.id)
+    if insight is None:
+        insight = TaskInsight(task_id=task.id)
+        db.add(insight)
+    insight.data_json = json.dumps(result, ensure_ascii=False)
+    insight.submission_count = len(submissions)
+    insight.last_submitted_at = last_submitted_at
+    insight.created_at = generated_at
+    await db.commit()
+    return {**result, "stale": False}
+
+
+@router.get("/sessions/{session_id}/tasks/{task_id}/insights")
+async def get_task_insights(
+    session_id: UUID,
+    task_id: UUID,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    teacher: Annotated[User, Depends(get_current_teacher)],
+):
+    """The cached aggregated analysis (or null) and whether submissions arrived after it (`stale`)."""
+    if not await teacher_can_access_session(db, teacher, session_id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
+    task = (await db.execute(select(Task).where(Task.id == task_id).where(Task.session_id == session_id))).scalar_one_or_none()
+    if not task:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found")
+    count, latest = (await db.execute(
+        select(func.count(func.distinct(TaskSubmission.student_id)), func.max(TaskSubmission.submitted_at)).where(TaskSubmission.task_id == task_id)
+    )).one()
+    insight = await db.get(TaskInsight, task_id)
+    if insight is None:
+        return {"analysis": None, "submission_count": count or 0, "stale": bool(count)}
+    try:
+        analysis = json.loads(insight.data_json)
+    except (TypeError, ValueError):
+        analysis = None
+    stale = (count or 0) != insight.submission_count or bool(latest and insight.last_submitted_at and latest > insight.last_submitted_at)
+    return {"analysis": analysis, "submission_count": count or 0, "stale": stale or analysis is None}
 
 
 @router.patch("/sessions/{session_id}/tasks/{task_id}/submissions/{submission_id}")

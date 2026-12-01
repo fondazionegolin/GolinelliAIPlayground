@@ -1054,6 +1054,8 @@ export const teacherApi = {
     api.get(`/teacher/sessions/${sessionId}/tasks/${taskId}/results.csv`, { responseType: 'blob' }),
   downloadTaskReportPdf: (sessionId: string, taskId: string, analysis?: unknown) =>
     api.post(`/teacher/sessions/${sessionId}/tasks/${taskId}/report.pdf`, { analysis: analysis ?? null }, { responseType: 'blob' }),
+  getTaskInsights: (sessionId: string, taskId: string) =>
+    api.get(`/teacher/sessions/${sessionId}/tasks/${taskId}/insights`),
   analyzeTask: (sessionId: string, taskId: string, question?: string, signal?: AbortSignal) =>
     api.post(`/teacher/sessions/${sessionId}/tasks/${taskId}/analyze`, { question: question || '' }, { signal }),
   // Profile

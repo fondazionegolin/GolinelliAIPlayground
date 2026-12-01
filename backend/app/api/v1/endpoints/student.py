@@ -15,6 +15,7 @@ from app.core.legal_documents import STUDENT_CONSENTS
 from app.models.credits import CreditLimit
 from app.models.credits import CreditTransaction
 from app.models.enums import LimitLevel, CreditTransactionType
+from app.services import task_answer_key
 from app.models.task import Task, TaskSubmission, TaskStatus, TaskType
 from app.models.document_draft import DocumentDraft
 from app.models.session_canvas import SessionCanvas, normalize_canvas_key
@@ -738,10 +739,6 @@ async def get_student_tasks(
                 "content_json": sub.content_json,
                 "submitted_at": sub.submitted_at.isoformat(),
                 "score": sub.score,
-                "feedback": sub.feedback,
-                "answer_feedback": _published_answer_feedback(sub),
-                "feedback_published_at": sub.feedback_published_at.isoformat() if sub.feedback_published_at else None,
-                "feedback_read_at": sub.feedback_read_at.isoformat() if sub.feedback_read_at else None,
                 "correction": _submission_correction(sub),
             }
 
@@ -751,17 +748,21 @@ async def get_student_tasks(
         content_json = t.content_json
         if uda_folder:
             content_json = _normalize_uda_content(task_type, content_json)
+        # Solutions stay with the teacher until a quiz is handed in (it cannot be handed in again); the answer key
+        # some generators append to the description never reaches students.
+        submission = submissions.get(str(t.id))
+        content_json = task_answer_key.student_content(content_json, reveal=bool(submission) and task_type == "quiz")
         row: dict = {
             "id": str(t.id),
             "title": t.title,
-            "description": t.description,
+            "description": task_answer_key.split_answer_key(t.description)[0] or None,
             "task_type": task_type,
             "due_at": task_due_at_iso(t.due_at),
             "points": t.points,
             "content_json": content_json,
             "created_at": t.created_at.isoformat(),
             "author_name": f"{fn} {ln}".strip() or "Docente",
-            "submission": submissions.get(str(t.id)),
+            "submission": submission,
         }
         if uda_folder:
             row["uda_folder"] = uda_folder
@@ -806,7 +807,12 @@ async def submit_task(
     )
     previous_submissions = list(result.scalars().all())
     existing = previous_submissions[0] if previous_submissions else None
-    
+    if existing and task.task_type == TaskType.QUIZ:
+        # After a quiz is handed in the student sees the solutions: a second attempt would only copy them.
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Hai già consegnato questo quiz.")
+    # The score is computed here from the answers and the task's key: never trust a score sent by the client.
+    server_score = task_answer_key.quiz_score(task.content_json, content_json) if task.task_type == TaskType.QUIZ else None
+
     if existing:
         # Update existing submission
         for duplicate in previous_submissions[1:]:
@@ -818,8 +824,6 @@ async def submit_task(
         existing.feedback_draft_json = None
         existing.answer_feedback_json = None
         existing.feedback_published_at = None
-        if task.task_type == TaskType.QUIZ:
-            existing.score = _quiz_score_from_submission(content)
         existing.submitted_at = datetime.utcnow()
         await db.commit()
         await db.refresh(existing)
@@ -864,7 +868,7 @@ async def submit_task(
         student_id=student.id,
         content=content,
         content_json=content_json,
-        score=_quiz_score_from_submission(content) if task.task_type == TaskType.QUIZ else None,
+        score=server_score,
     )
     db.add(submission)
     await db.commit()

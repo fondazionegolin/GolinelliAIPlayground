@@ -180,6 +180,7 @@ export default function SessionLivePage() {
         queryClient.invalidateQueries({ queryKey: ['task-results', sessionId, d.task_id] })
         queryClient.invalidateQueries({ queryKey: ['task-submissions', sessionId, d.task_id] })
         queryClient.invalidateQueries({ queryKey: ['task-overview', sessionId, d.task_id] })
+        queryClient.invalidateQueries({ queryKey: ['task-insights', sessionId, d.task_id] })
       }
     }
 

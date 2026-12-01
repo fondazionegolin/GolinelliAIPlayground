@@ -1,7 +1,7 @@
 """Task/Assignment models for teacher-assigned work"""
 import uuid
 from datetime import datetime
-from sqlalchemy import Column, String, Text, Boolean, DateTime, ForeignKey, Enum as SQLEnum
+from sqlalchemy import Column, String, Text, Boolean, DateTime, ForeignKey, Integer, Enum as SQLEnum
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import relationship
 import enum
@@ -116,3 +116,14 @@ class TaskSubmission(Base):
     
     # Relationships
     task = relationship("Task", back_populates="submissions")
+
+
+class TaskInsight(Base):
+    """Latest aggregated AI analysis of a task's submissions, with the submissions it covered: stale when more arrive."""
+    __tablename__ = "task_insights"
+
+    task_id = Column(UUID(as_uuid=True), ForeignKey("tasks.id", ondelete="CASCADE"), primary_key=True)
+    data_json = Column(Text, nullable=False)
+    submission_count = Column(Integer, nullable=False, default=0)
+    last_submitted_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
