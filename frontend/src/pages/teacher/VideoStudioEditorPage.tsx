@@ -6,7 +6,7 @@ import {
   ArrowLeft, Download, Film, FolderOpen, Loader2, Pause, Paperclip, Play, RefreshCw, Scissors,
   SkipForward, Sparkles, Trash2, Upload, Volume2, ZoomIn,
 } from '@/components/icons'
-import { Button, IconButton, Input, Select, Textarea } from '@/design'
+import { Button, IconButton, Input, Select, Textarea, ToolbarButton } from '@/design'
 import { adminApi } from '@/lib/api'
 import { useToast } from '@/components/ui/use-toast'
 import { Monitor } from '@/components/videostudio/Monitor'
@@ -312,7 +312,7 @@ export default function VideoStudioEditorPage() {
   return (
     <div className="flex h-full min-h-0 flex-col text-[var(--text-primary)]">
       <header className="ds-frame-header flex shrink-0 flex-wrap items-center gap-x-2 gap-y-2 px-3 py-2">
-        <IconButton tone="neutral" surface="ghost" size="sm" onClick={() => navigate('/teacher/video-studio')} title={tl("Tutti i video")}><ArrowLeft /></IconButton>
+        <ToolbarButton icon={<ArrowLeft />} label={tl("Tutti i video")} iconOnly onClick={() => navigate('/teacher/video-studio')} />
         <Input value={form.title} onChange={(e) => patchForm({ title: e.target.value })} density="compact" className="w-[200px] shrink-0 font-semibold" aria-label={tl("Titolo del video")} />
         {hasScript && !showSource && (
           <>

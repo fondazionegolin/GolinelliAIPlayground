@@ -3,6 +3,7 @@ import { Link, useLocation } from 'react-router-dom'
 import { useQueries } from '@tanstack/react-query'
 import { ChevronDown, ChevronRight } from '@/components/icons'
 import { hasSectionArt, NavSectionArt } from '@/components/NavSectionArt'
+import { NewBadge } from '@/design/primitives/Badge'
 import type { NavRecent, NavRecentsSpec } from '@/lib/navRecents'
 import { tl } from '@/i18n/tl'
 
@@ -47,14 +48,6 @@ function ClusterBadge({ count, className = '' }: { count: number; className?: st
   return (
     <span className={`flex h-4 min-w-4 items-center justify-center rounded-full bg-[#fe004d] px-1 text-[10px] font-semibold leading-none text-white shadow-[var(--ds-shadow-1)] ${className}`}>
       {count > 9 ? '9+' : count}
-    </span>
-  )
-}
-
-function NewTag() {
-  return (
-    <span className="brand-beta-pill shrink-0 rounded-full px-1.5 py-0.5 text-[8px] font-semibold leading-none tracking-[0.06em] shadow-[var(--ds-shadow-1)]">
-      NEW
     </span>
   )
 }
@@ -152,7 +145,7 @@ function ClusterPanel({ cluster, pathname, onPick, side = false, panelRef }: {
                     <span className="min-w-0 flex-1">
                       <span className="flex items-center gap-2">
                         <span className="truncate font-emphasis text-[16px] font-semibold leading-tight tracking-tight">{item.label}</span>
-                        {item.isNew && <NewTag />}
+                        {item.isNew && <NewBadge />}
                         <ClusterBadge count={item.badgeCount ?? 0} />
                       </span>
                       {(item.details || item.description) && <span className="mt-0.5 line-clamp-3 block text-[11.5px] leading-[1.35] text-slate-500">{item.details || item.description}</span>}
@@ -196,7 +189,7 @@ function ClusterPanel({ cluster, pathname, onPick, side = false, panelRef }: {
                   <span className="min-w-0 flex-1">
                     <span className="flex items-center gap-1.5">
                       <span className="truncate font-emphasis text-[13px] font-semibold leading-tight">{item.label}</span>
-                      {item.isNew && <NewTag />}
+                      {item.isNew && <NewBadge />}
                     </span>
                     {item.description && <span className="mt-0.5 block truncate text-[11px] leading-tight text-slate-500">{item.description}</span>}
                   </span>

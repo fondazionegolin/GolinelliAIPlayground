@@ -7,7 +7,7 @@ import { boardsApi, type BackgroundJob, type BoardCardFields, type BoardSprintIn
 import { findActiveJob, notifyJobsChanged, useTicker, waitForJob } from '@/lib/backgroundJobs'
 import { ArrowLeft, CalendarRange, CheckSquare, Square, ListChecks, GanttChartSquare, Edit2, FileUp, GripVertical, KanbanSquare, LayoutTemplate, Loader2, Lock, Palette, Plus, Share2, Sparkles, Tags, Trash2, UserRound, Users, X } from '@/components/icons'
 import { useToast } from '@/components/ui/use-toast'
-import { Button, Input, Select, SearchPill } from '@/design'
+import { Button, Input, LibraryCard, LibraryEmpty, LibraryGrid, LibraryHeader, LibraryLoading, LibraryPage, LibraryPill, LibrarySearch, Select, SearchPill, SegmentedControl, ToolbarButton } from '@/design'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/design/primitives/Dialog'
 import { useMobile } from '@/hooks/useMobile'
 import BoardShareDialog from './BoardShareDialog'
@@ -681,85 +681,38 @@ export default function BoardManager({ sessionId, isStudent = false }: { session
   return (
     <div className="flex h-full min-h-0 flex-col bg-transparent text-slate-900 lg:flex-row">
       {!board && (
-        <div className="h-full min-h-0 flex-1 overflow-y-auto">
-          <div className="mx-auto max-w-[1400px] px-5 py-7 md:px-8">
-            <header className="mb-6 flex flex-wrap items-end gap-4">
-              <div className="min-w-0 flex-1">
-                <SectionHeading
-                  section="/teacher/boards"
-                  className="text-2xl font-semibold tracking-tight text-[var(--text-primary)]"
-                  subtitle={isStudent ? tl("Board personali e condivise in un unico posto.") : tl("Crea e condividi board: backlog, sprint e task per i tuoi progetti.")}
-                  subtitleClassName="mt-3 max-w-2xl text-sm text-[var(--text-secondary)]"
-                >
-                  Board
-                </SectionHeading>
-              </div>
-              <Button type="button" tone="accent" surface="solid" density="roomy" onClick={() => setShowCreateForm(true)}>
-                {backlogJob ? <Loader2 className="animate-spin" /> : <Plus />} {tl("Nuova board")}
-              </Button>
-            </header>
-            {boards.length > 0 && (
-              <div className="mb-5 flex flex-wrap items-center gap-3">
-                <SearchPill value={boardListSearch} placeholder={tl("Cerca board...")} aria-label={tl("Cerca board")} onValueChange={setBoardListSearch} className="w-full sm:w-80" />
-              </div>
-            )}
-            {isLoading ? (
-              <div className="flex h-64 items-center justify-center"><Loader2 className="h-6 w-6 animate-spin text-[var(--app-accent)]" /></div>
-            ) : boards.length === 0 ? (
-              <button type="button" onClick={() => setShowCreateForm(true)} className="ui-card flex w-full flex-col items-center gap-3 px-6 py-20 text-center">
-                <span className="flex h-14 w-14 items-center justify-center rounded-2xl bg-[var(--ds-surface-muted)] text-[var(--app-accent)]"><KanbanSquare className="h-6 w-6" /></span>
-                <span className="text-lg font-semibold text-[var(--text-primary)]">{tl("Crea la tua prima board")}</span>
-                <span className="max-w-md text-sm text-[var(--text-secondary)]">{tl("Descrivi un progetto e l'AI genera il backlog, oppure parti da una board vuota.")}</span>
-              </button>
-            ) : filteredBoards.length === 0 ? (
-              <p className="py-16 text-center text-sm text-[var(--text-secondary)]">{tl("Nessuna board corrisponde a “{0}”.", boardListSearch)}</p>
-            ) : (
-              <div className="ds-well grid gap-5 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
-                {filteredBoards.map((item) => {
-                  const count = item.column_counts ? Object.values(item.column_counts).reduce((sum, n) => sum + n, 0) : (item.cards || []).length
-                  return (
-                    <article key={item.id} className="ui-card ui-card-interactive group relative overflow-hidden">
-                      <button type="button" onClick={() => setSelectedId(item.id)} className="block w-full text-left">
-                        <div className="relative flex aspect-video items-stretch gap-1.5 overflow-hidden bg-[var(--ds-surface-muted)] p-3 pb-9" aria-hidden="true">
-                          {item.columns.slice(0, 8).map((column) => {
-                            const inColumn = item.column_counts?.[column.id] ?? (item.cards || []).filter((card) => card.column_id === column.id).length
-                            return (
-                              <div key={column.id} className="flex min-w-0 flex-1 flex-col gap-1 overflow-hidden rounded-md bg-[var(--ds-surface-raised)] p-1">
-                                <span className="mb-0.5 h-1 w-2/3 shrink-0 rounded-full bg-[var(--app-accent)] opacity-70" />
-                                {Array.from({ length: Math.min(inColumn, 9) }).map((_, index) => <span key={index} className="h-2 shrink-0 rounded-[3px] bg-[var(--app-accent-soft-strong)]" />)}
-                                {inColumn > 9 && <span className="text-[8px] font-bold leading-none text-[var(--text-secondary)]">+{inColumn - 9}</span>}
-                              </div>
-                            )
-                          })}
-                          <span className="absolute bottom-2 right-3 inline-flex items-center gap-1 rounded-full bg-[var(--ds-surface-raised)] px-2.5 py-1 text-[10px] font-semibold text-[var(--text-secondary)] shadow-[var(--ds-shadow-1)]">
-                            {item.shared_with_me ? <Users className="h-3 w-3" /> : item.visibility === 'session_shared' ? <Share2 className="h-3 w-3" /> : <Lock className="h-3 w-3" />}
-                            {item.shared_with_me ? tl("Condivisa con te") : item.visibility === 'session_shared' ? tl("Condivisa") : tl("Privata")}
-                          </span>
-                        </div>
-                        <div className="px-4 pb-4 pt-3">
-                          <h2 className="truncate text-sm font-semibold text-[var(--text-primary)]">{item.title}</h2>
-                          <p className="mt-1 truncate text-[11px] text-[var(--text-secondary)]">
-                            {[item.created_by_display_name, !isStudent && item.session_title ? item.session_title : null, count ? tl("{0} task", count) : null].filter(Boolean).join(' · ') || `${item.columns.length} ${tl("colonne")}`}
-                          </p>
-                        </div>
-                      </button>
-                      {item.can_manage && (
-                        <button
-                          type="button"
-                          onClick={() => { if (window.confirm(tl("Eliminare la board \"{0}\"?", item.title))) deleteBoard.mutate(item.id) }}
-                          className="absolute right-2 top-2 flex h-8 w-8 items-center justify-center rounded-full bg-[var(--ds-surface-raised)] text-[var(--text-secondary)] shadow-[var(--ds-shadow-1)] opacity-0 transition hover:text-red-600 focus-visible:opacity-100 group-hover:opacity-100"
-                          aria-label={tl("Elimina {0}", item.title)}
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </button>
-                      )}
-                    </article>
-                  )
-                })}
-              </div>
-            )}
-          </div>
-        </div>
+        <LibraryPage>
+          <LibraryHeader section="/teacher/boards" title="Board" onNew={() => setShowCreateForm(true)} newLabel={tl("Nuova board")} newBusy={!!backlogJob}
+            subtitle={isStudent ? tl("Board personali e condivise in un unico posto.") : tl("Crea e condividi board: backlog, sprint e task per i tuoi progetti.")} />
+          {boards.length > 0 && <LibrarySearch value={boardListSearch} onValueChange={setBoardListSearch} placeholder={tl("Cerca board...")} />}
+          {isLoading ? <LibraryLoading /> : boards.length === 0 ? (
+            <LibraryEmpty icon={<KanbanSquare />} title={tl("Crea la tua prima board")} onClick={() => setShowCreateForm(true)}>{tl("Descrivi un progetto e l'AI genera il backlog, oppure parti da una board vuota.")}</LibraryEmpty>
+          ) : filteredBoards.length === 0 ? <LibraryEmpty title="" query={boardListSearch} /> : (
+            <LibraryGrid>
+              {filteredBoards.map((item) => {
+                const count = item.column_counts ? Object.values(item.column_counts).reduce((sum, n) => sum + n, 0) : (item.cards || []).length
+                return (
+                  <LibraryCard key={item.id} title={item.title} onOpen={() => setSelectedId(item.id)}
+                    preview={<div className="flex h-full items-stretch gap-1.5 p-3" aria-hidden="true">
+                      {item.columns.slice(0, 8).map((column) => {
+                        const inColumn = item.column_counts?.[column.id] ?? (item.cards || []).filter((card) => card.column_id === column.id).length
+                        return (
+                          <div key={column.id} className="flex min-w-0 flex-1 flex-col gap-1 overflow-hidden rounded-md bg-[var(--ds-surface-raised)] p-1">
+                            <span className="mb-0.5 h-1 w-2/3 shrink-0 rounded-full bg-[var(--app-accent)] opacity-70" />
+                            {Array.from({ length: Math.min(inColumn, 9) }).map((_, index) => <span key={index} className="h-2 shrink-0 rounded-[3px] bg-[var(--app-accent-soft-strong)]" />)}
+                            {inColumn > 9 && <span className="text-[8px] font-bold leading-none text-[var(--text-secondary)]">+{inColumn - 9}</span>}
+                          </div>
+                        )
+                      })}
+                    </div>}
+                    pills={item.shared_with_me ? <LibraryPill icon={<Users />}>{tl("Condivisa con te")}</LibraryPill> : item.visibility === 'session_shared' ? <LibraryPill icon={<Share2 />}>{tl("Condivisa")}</LibraryPill> : undefined}
+                    meta={[item.created_by_display_name, !isStudent && item.session_title ? item.session_title : null, count ? tl("{0} task", count) : null].filter(Boolean).join(' · ') || `${item.columns.length} ${tl("colonne")}`}
+                    actions={item.can_manage ? [{ label: tl("Elimina"), icon: <Trash2 />, danger: true, onClick: () => { if (window.confirm(tl("Eliminare la board \"{0}\"?", item.title))) deleteBoard.mutate(item.id) } }] : undefined} />
+                )
+              })}
+            </LibraryGrid>
+          )}
+        </LibraryPage>
       )}
       <Dialog open={showCreateForm} onOpenChange={setShowCreateForm}>
         <DialogContent size="md" surface="base" className="max-h-[88vh] overflow-y-auto">
@@ -857,26 +810,22 @@ export default function BoardManager({ sessionId, isStudent = false }: { session
           <div className="flex h-full items-center justify-center text-sm text-slate-500">{tl("Crea una board per iniziare.")}</div>
         ) : (
           <>
-            <header className="grid shrink-0 grid-cols-[auto_minmax(0,1fr)] items-center gap-1.5 border-b border-slate-200 bg-white px-3 py-1.5 md:flex md:flex-wrap md:justify-between md:gap-2 md:px-4 md:py-2">
+            <header className="grid shrink-0 grid-cols-[auto_minmax(0,1fr)] items-center gap-1.5 bg-[var(--ds-surface-raised)] shadow-[var(--ds-shadow-1)] px-3 py-1.5 md:flex md:flex-wrap md:justify-between md:gap-2 md:px-4 md:py-2">
               <div className="flex min-w-0 items-center gap-2">
-                <button type="button" onClick={() => setSelectedId(null)} className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-slate-700 md:h-9 md:w-9" aria-label={tl("Torna alle board")}><ArrowLeft className="h-5 w-5" /></button>
+                <ToolbarButton icon={<ArrowLeft />} label={tl("Torna alle board")} iconOnly onClick={() => setSelectedId(null)} />
                 <SectionHeading section="/teacher/boards" as="h2" compact className="truncate text-lg font-semibold">{board.title}</SectionHeading>
               </div>
               <div className="col-span-2 flex min-w-0 flex-1 flex-wrap items-center justify-end gap-2 md:col-span-1">
-                <div className="inline-flex h-11 shrink-0 items-center gap-0.5 rounded-xl bg-slate-100 p-1 md:h-9" role="tablist" aria-label={tl("Vista")}>
-                  {([['board', 'Board', KanbanSquare], ['timeline', 'Timeline', GanttChartSquare]] as const).map(([mode, label, Icon]) => (
-                    <button
-                      key={mode}
-                      type="button"
-                      role="tab"
-                      aria-selected={viewMode === mode}
-                      onClick={() => setViewMode(mode)}
-                      className={`inline-flex h-full items-center gap-1 rounded-lg px-2.5 text-xs font-semibold ${viewMode === mode ? 'bg-white text-slate-900 shadow-[var(--ds-shadow-1)]' : 'text-slate-500 hover:text-slate-800'}`}
-                    >
-                      <Icon className="h-4 w-4" /><span className="hidden sm:inline">{label}</span>
-                    </button>
-                  ))}
-                </div>
+                <SegmentedControl<'board' | 'timeline'>
+                  activeLabelOnly
+                  label={tl("Vista")}
+                  value={viewMode}
+                  onChange={setViewMode}
+                  options={[
+                    { value: 'board', label: 'Board', icon: <KanbanSquare className="h-4 w-4" /> },
+                    { value: 'timeline', label: 'Timeline', icon: <GanttChartSquare className="h-4 w-4" /> },
+                  ]}
+                />
                 <label className="inline-flex h-11 shrink-0 items-center gap-1.5 rounded-xl border border-slate-200 bg-white pl-2.5 pr-1 text-xs font-semibold text-slate-600 md:h-9">
                   <CalendarRange className="h-4 w-4 text-slate-400" aria-hidden="true" />
                   <span className="sr-only">{tl("Filtra per sprint")}</span>
@@ -900,30 +849,14 @@ export default function BoardManager({ sessionId, isStudent = false }: { session
                   className="min-w-0 flex-1 sm:w-[260px] sm:flex-none"
                 />
                 {board.can_edit && viewMode === 'board' && (
-                  <button
-                    type="button"
-                    onClick={() => (selectMode ? exitSelectMode() : setSelectMode(true))}
-                    aria-pressed={selectMode}
-                    className={`inline-flex h-11 items-center gap-1 rounded-xl border px-3 text-xs font-semibold md:h-9 ${selectMode ? 'border-[color:var(--selection-border-hover)] bg-[image:var(--selection-active-bg)] text-[var(--selection-active-text)]' : 'border-slate-200 text-slate-600 hover:bg-slate-50'}`}
-                  >
-                    <ListChecks className="h-4 w-4" /> {tl("Seleziona")}
-                  </button>
+                  <ToolbarButton icon={<ListChecks />} label={tl("Seleziona")} active={selectMode} aria-pressed={selectMode} onClick={() => (selectMode ? exitSelectMode() : setSelectMode(true))} />
                 )}
                 {board.me && (
-                  <button
-                    type="button"
-                    onClick={() => setMineOnly((value) => !value)}
-                    aria-pressed={mineOnly}
-                    className={`inline-flex h-11 items-center gap-1 rounded-xl border px-3 text-xs font-semibold md:h-9 ${mineOnly ? 'border-[color:var(--selection-border-hover)] bg-[image:var(--selection-active-bg)] text-[var(--selection-active-text)]' : 'border-slate-200 text-slate-600 hover:bg-slate-50'}`}
-                  >
-                    <UserRound className="h-4 w-4" /> {tl("I miei task")}
-                  </button>
+                  <ToolbarButton icon={<UserRound />} label={tl("I miei task")} active={mineOnly} aria-pressed={mineOnly} onClick={() => setMineOnly((value) => !value)} />
                 )}
                 {(labels.length > 0 || board.can_edit) && (
                   <div className="group relative">
-                    <button type="button" onClick={() => setLabelsMenuOpen((open) => !open)} aria-expanded={labelsMenuOpen} aria-label={tl("Filtra per etichetta")} className={`inline-flex h-11 w-11 items-center justify-center rounded-xl border text-slate-600 hover:bg-slate-50 md:h-9 md:w-9 ${labelFilter ? 'border-slate-500 bg-slate-100' : 'border-slate-200'}`} title={tl("Etichette")}>
-                      {autoLabeling ? <Loader2 className="h-4 w-4 animate-spin" /> : <Tags className="h-4 w-4" />}
-                    </button>
+                    <ToolbarButton icon={autoLabeling ? <Loader2 className="animate-spin" /> : <Tags />} label={tl("Etichette")} title={tl("Filtra per etichetta")} iconOnly active={labelsMenuOpen || !!labelFilter} aria-expanded={labelsMenuOpen} onClick={() => setLabelsMenuOpen((open) => !open)} />
                     <div className={`${labelsMenuOpen ? 'block' : 'hidden group-hover:block group-focus-within:block'} absolute right-0 top-full z-30 min-w-44 pt-1`}>
                       <div className="rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg" role="group" aria-label={tl("Etichette")}>
                         {labels.map((label) => (
@@ -962,10 +895,7 @@ export default function BoardManager({ sessionId, isStudent = false }: { session
                   </div>
                 )}
                 {board.can_manage && (
-                  <button type="button" onClick={() => setShareOpen(true)} className={`inline-flex h-11 w-11 items-center justify-center gap-1 rounded-xl border text-sm font-semibold md:h-9 md:w-auto md:px-3 ${isShared ? 'border-violet-200 bg-violet-50 text-violet-700 hover:bg-violet-100' : 'border-slate-200 text-slate-600 hover:bg-slate-50'}`} title={isShared ? tl("Condivisione") : tl("Condividi")}>
-                    {board.visibility === 'session_shared' ? <Share2 className="h-4 w-4" /> : <Lock className="h-4 w-4" />}
-                    <span className="hidden md:inline">{isShared ? tl("Condivisa") : tl("Condividi")}</span>
-                  </button>
+                  <ToolbarButton icon={board.visibility === 'session_shared' ? <Share2 /> : <Lock />} label={isShared ? tl("Condivisa") : tl("Condividi")} title={isShared ? tl("Condivisione") : tl("Condividi")} active={isShared} onClick={() => setShareOpen(true)} />
                 )}
               </div>
               {(sprints.length > 0 || board.can_manage) && (
@@ -981,7 +911,7 @@ export default function BoardManager({ sessionId, isStudent = false }: { session
                           aria-pressed={active}
                           onClick={() => setSprintFilter(active ? null : sprint.id)}
                           title={[sprint.name, sprint.goal].filter(Boolean).join(' — ')}
-                          className={`inline-flex shrink-0 items-center gap-2 rounded-xl px-2.5 py-1 text-left transition ${active ? 'bg-slate-900 text-white shadow-[var(--ds-shadow-1)]' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}
+                          className={`inline-flex shrink-0 items-center gap-2 rounded-xl px-2.5 py-1 text-left transition ${active ? 'ds-selected ds-toolbar-chip text-[var(--text-primary)]' : 'ds-toolbar-chip text-[var(--text-primary)]'}`}
                         >
                           <span className={`rounded-md px-1.5 py-0.5 text-[10px] font-semibold ${active ? 'bg-white/15' : status === 'current' ? 'bg-violet-600 text-white' : 'bg-white text-slate-700'}`}>{sprintCode[sprint.id]}</span>
                           <span className="text-[11px] font-semibold leading-4">
@@ -993,9 +923,7 @@ export default function BoardManager({ sessionId, isStudent = false }: { session
                     })}
                     {sprints.length === 0 && <span className="self-center text-[11px] text-slate-400">{tl("Nessuno sprint pianificato.")}</span>}
                     {board.can_manage && (
-                      <button type="button" onClick={() => setSprintsOpen(true)} className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-dashed border-slate-300 px-2.5 py-1 text-[11px] font-semibold text-slate-500 hover:border-slate-400 hover:text-slate-800">
-                        {sprints.length ? <><Edit2 className="h-3 w-3" /> {tl("Gestisci sprint")}</> : <><Plus className="h-3 w-3" /> {tl("Crea sprint")}</>}
-                      </button>
+                      <ToolbarButton icon={sprints.length ? <Edit2 /> : <Plus />} label={sprints.length ? tl("Gestisci sprint") : tl("Crea sprint")} onClick={() => setSprintsOpen(true)} className="self-center" />
                     )}
                   </div>
                   {activeSprintFilter && activeSprintFilter !== 'none' && sprintById[activeSprintFilter]?.goal && (

@@ -3,13 +3,13 @@ import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRe
 import { ColorPicker } from '@/components/ui/ColorPicker'
 import * as XLSX from 'xlsx'
 import { Button } from '@/components/ui/button'
-import { Button as DsButton } from '@/design'
+import { Button as DsButton, IconButton as DsIconButton, ToolbarButton } from '@/design'
 import { Input } from '@/components/ui/input'
 import { chatApi, teacherApi, studentApi } from '@/lib/api'
 import {
   Eraser, StickyNote, Type, ImagePlus, Table, Pencil, Frame, MoveRight,
   RectangleHorizontal, Circle, Undo2, Redo2, Maximize, Minimize,
-  LayoutTemplate, Maximize2, MousePointer, Trash2, Users, Move, Sparkles, Scissors, Box, QrCode, Loader2,
+  LayoutTemplate, Maximize2, MoreHorizontal, Tag, MousePointer, Trash2, Users, Move, Sparkles, Scissors, Box, QrCode, Loader2,
 } from '@/components/icons'
 import { tl } from '@/i18n/tl'
 import { BRAINSTORM_ACTIONS } from './canvasBrainstorm'
@@ -17,6 +17,7 @@ import katex from 'katex'
 import 'katex/dist/katex.min.css'
 import { FormulaEditor } from './FormulaEditor'
 import { MotionFrame, MotionPlayer } from './motion/MotionStage'
+import { CanvasGame } from './CanvasGame'
 import { CanvasShape } from './CanvasShape'
 import { CheckCard, FillInTable, FlashCard, QuizCard, type CheckResult } from './CanvasInteractive'
 import { canvasLabelColor, isToneStroke, shadeTopFor, shapeStrokeFor } from './canvasColors'
@@ -25,16 +26,17 @@ import { buildTutorial, TUTORIAL_SIZE } from './canvasTutorial'
 import type { Scene } from './motion/spec'
 import { CanvasMinimap, type MinimapItem } from './CanvasMinimap'
 import { plainToLatex } from './canvasMath'
-import { calloutInk, calloutTarget, leaderStart } from './canvasCallouts'
+import { CALLOUT_COLOR, calloutTarget, leaderStart } from './canvasCallouts'
 import type { PlotArea, PlotExtra, PlotRiemann, PlotVLine } from './canvasPlot'
 import { ModelExplorerDialog, ModelQrPopover, ModelViewer } from './CanvasModel3D'
+import { imageModelLabels, labelsForModel, type ModelBounds, type ModelLabel, type ModelLabelEdit } from './canvasModelLabels'
 import { cutoutImage } from './canvasCutout'
 import { CanvasFigure } from './CanvasFigure'
 import type { FigureSpec } from './canvasFigures'
 import { CanvasBoardTable, HAND_FONT, newBoardData, type BoardData } from './CanvasBoardTable'
 import { fitSize, isSvgFile, svgFromFile } from './canvasSvg'
 import { areaContext, layoutAreaCallouts, pointsBox, thin, type AreaLabelResult, type Box as AreaBox, type Pt } from './canvasArea'
-import { findFreeRect, graphFromFormula, makePath, normalizePath, applyAiOps, describeDoc, renderDocToPng, collectImages, plotGeometry, type AiOp, type SceneItem } from './canvasAi'
+import { findFreeRect, graphFromFormula, makePath, normalizePath, applyAiOps, describeDoc, renderDocToPng, collectImages, imageToDataUrl, plotGeometry, type AiOp, type SceneItem } from './canvasAi'
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -43,6 +45,8 @@ type Tool = 'select' | 'hand' | 'postit' | 'frame' | 'text' | 'pen' | 'roundedRe
 const SHAPE_TOOLS: Tool[] = ['roundedRect', 'ellipse']
 
 type Point = { x: number; y: number }
+type ImportBox = Point & { w: number; h: number }
+type CanvasImport = { box: ImportBox; read: () => Promise<CanvasItem[]> }
 type Anchor = 'top' | 'right' | 'bottom' | 'left'
 const ANCHORS: Anchor[] = ['top', 'right', 'bottom', 'left']
 type LockInfo = { userId: string; userType: string }
@@ -72,11 +76,13 @@ type CanvasItem =
   | (CanvasItemBase & { type: 'connector'; fromId: string; fromAnchor: Anchor; toId: string; toAnchor: Anchor; color: string; width: number; /** Free ends (no item): the connector then starts/ends at this board point. */ fromPoint?: Point; toPoint?: Point })
   | (CanvasPositionedItemBase & { type: 'line'; color: string; width: number; arrow?: boolean; flipX?: boolean; flipY?: boolean })
   | (CanvasPositionedItemBase & { type: 'animation'; scene: Scene })
+  /** Interactive mini-game: AI-written self-contained HTML, run in a sandboxed iframe (`CanvasGame`). */
+  | (CanvasPositionedItemBase & { type: 'game'; title: string; html: string; brief?: string; verified?: boolean; checks?: { passed: number; total: number; scenarios?: number } })
   | (CanvasPositionedItemBase & { type: 'formula'; latex: string; src?: string; fontSize: number; color: string })
   | (CanvasPositionedItemBase & { type: 'plot'; expr: string; xMin: number; xMax: number; yMin: number; yMax: number; color: string; title?: string; marks?: Array<{ x: number; y: number; label?: string }>; areas?: PlotArea[]; extra?: PlotExtra[]; vlines?: PlotVLine[]; riemann?: PlotRiemann; guided?: boolean })
-  | (CanvasPositionedItemBase & { type: 'image'; src: string; /** The picture before «Rimuovi sfondo», to restore it. */ origSrc?: string })
+  | (CanvasPositionedItemBase & { type: 'image'; src: string; /** The picture before «Rimuovi sfondo», to restore it. */ origSrc?: string; /** Its flags (callouts) are hidden. */ hideLabels?: boolean })
   /** A 3D model (GLB stored by the board): orbitable in place, QR code for AR on a phone. */
-  | (CanvasPositionedItemBase & { type: 'model3d'; src: string; poster?: string; usdz?: string; title?: string })
+  | (CanvasPositionedItemBase & { type: 'model3d'; src: string; poster?: string; usdz?: string; title?: string; labelImageId?: string; labels?: ModelLabel[]; labelEdits?: Record<string, ModelLabelEdit>; hideLabels?: boolean })
   /** A flag naming a point of an image: `rx/ry` = the point in 0..1 of the image box (so it follows the image), `tx/ty` = last known world point. */
   | (CanvasPositionedItemBase & { type: 'callout'; text: string; color: string; imageId?: string; rx: number; ry: number; tx: number; ty: number; edited?: boolean })
   | (CanvasPositionedItemBase & { type: 'table'; data: string[][] })
@@ -124,6 +130,11 @@ interface CollaborativeCanvasProps {
   chrome?: React.ReactNode
   /** Fill the parent's height instead of the viewport-based default. */
   fill?: boolean
+  /** AI background removal (segmentation model on the server): JPEG data URL in, stored transparent PNG out, cropped to the subject.
+   *  Without it (or when it fails) the board falls back to the local colour-keying cut-out. */
+  onCutout?: (image: string) => Promise<{ src: string; width: number; height: number }>
+  /** Side panel (e.g. the assistant) under the full-width top bar, at the right of the board. */
+  side?: React.ReactNode
   /** Lets formula actions (solve, explain…) hand a request to the AI assistant. */
   onAssist?: (prompt: string, itemIds: string[]) => void
   /** Called when an image lands on the board (paste, drop): the page may label its components automatically. */
@@ -472,6 +483,28 @@ const extractImageUrlsFromHtml = (html: string): string[] =>
 const looksLikeImageUrl = (v: string) =>
   Boolean(v) && (v.startsWith('data:image/') || v.startsWith('blob:') || /\.(png|jpe?g|gif|webp|bmp|svg)(\?|#|$)/i.test(v))
 
+const isCanvasImageSource = (src: string) => /^(https?:\/\/|blob:|data:image\/|\/(?!\/))/i.test(src)
+const isSpreadsheet = (file: File) => /\.(csv|xlsx?)$/i.test(file.name)
+const isCanvasImportFile = (file: File) => file.type.startsWith('image/') || isSvgFile(file) || isSpreadsheet(file)
+const looksLikeSvgMarkup = (text: string) => /^\s*(<\?xml[^>]*>\s*)?(<!--[\s\S]*?-->\s*)?(<!DOCTYPE[^>]*>\s*)?<svg[\s>]/i.test(text)
+
+async function decodeCanvasImage(src: string): Promise<HTMLImageElement> {
+  const image = new Image()
+  image.src = src
+  let timeout: ReturnType<typeof setTimeout> | undefined
+  try {
+    await Promise.race([
+      image.decode(),
+      new Promise<never>((_, reject) => { timeout = setTimeout(reject, 20000) }),
+    ])
+    return image
+  } catch {
+    throw new Error(tl("Immagine non leggibile."))
+  } finally {
+    clearTimeout(timeout)
+  }
+}
+
 const isContainedInFrame = (c: { x: number; y: number; w: number; h: number }, f: Extract<CanvasItem, { type: 'frame' }>) =>
   c.x >= f.x && c.y >= f.y && c.x + c.w <= f.x + f.w && c.y + c.h <= f.y + f.h
 
@@ -555,6 +588,8 @@ export const CollaborativeCanvas = forwardRef<CanvasHandle, CollaborativeCanvasP
   ownerCanWrite = false,
   chrome,
   fill = false,
+  side,
+  onCutout,
   onAssist,
   onImageAdded,
   onLabelImage,
@@ -636,6 +671,7 @@ export const CollaborativeCanvas = forwardRef<CanvasHandle, CollaborativeCanvasP
   const [selectedIds, setSelectedIds] = useState<string[]>([])
   const [editingId, setEditingId] = useState<string | null>(null)
   const [qrFor, setQrFor] = useState<string | null>(null)
+  const [modelBounds, setModelBounds] = useState<Record<string, ModelBounds>>({})
   const fileInputRef = useRef<HTMLInputElement>(null)
   const lassoRef = useRef<Pt[] | null>(null)
   const lassoRafRef = useRef<number | null>(null)
@@ -650,6 +686,10 @@ export const CollaborativeCanvas = forwardRef<CanvasHandle, CollaborativeCanvasP
     fromId: string; fromAnchor: Anchor; fromPoint?: Point; toPoint: Point; hoverTarget?: { id: string; anchor: Anchor }
   } | null>(null)
   const [isDropActive, setIsDropActive] = useState(false)
+  const [pendingImports, setPendingImports] = useState<Array<ImportBox & { id: string }>>([])
+  const [revealedImports, setRevealedImports] = useState<Set<string>>(() => new Set())
+  const importScope = useRef<object | null>(null)
+  const importedImages = useRef(new Set<string>())
   const [version, setVersion] = useState(0)
   const [previewPoints, setPreviewPoints] = useState<Point[]>([])
   const [previewCreate, setPreviewCreate] = useState<{ x: number; y: number; w: number; h: number } | null>(null)
@@ -699,11 +739,23 @@ export const CollaborativeCanvas = forwardRef<CanvasHandle, CollaborativeCanvasP
 
   // Derived
   const canEdit = !readOnly && (role === 'teacher' || !sessionId || studentsCanWrite || ownerCanWrite)
+  const canImport = useRef(canEdit)
+  canImport.current = canEdit
+  useEffect(() => {
+    importScope.current = {}
+    setPendingImports([])
+    setRevealedImports(new Set())
+    importedImages.current.clear()
+    return () => { importScope.current = null }
+  }, [sessionId, collaborationKey])
   const serializedDoc = useMemo(() => JSON.stringify(canvasDoc), [canvasDoc])
   const itemById = useMemo(() => new Map(canvasDoc.items.map((item) => [item.id, item])), [canvasDoc.items])
   const labeledImageIds = useMemo(() => new Set(canvasDoc.items.flatMap((c) => (c.type === 'callout' && c.imageId ? [c.imageId] : []))), [canvasDoc.items])
+  const modelLabelSources = useMemo(() => imageModelLabels(canvasDoc.items), [canvasDoc.items])
   const connectorItems = useMemo(() => canvasDoc.items.filter(isConnector) as Array<Extract<CanvasItem, { type: 'connector' }>>, [canvasDoc.items])
   const positionedItems = useMemo(() => canvasDoc.items.filter(isPositioned), [canvasDoc.items])
+  // Each image / 3D model carries its own «hide labels» switch (part of the board: e.g. cover the names before a quiz).
+  const hiddenLabelImages = useMemo(() => new Set(canvasDoc.items.flatMap((i) => (i.type === 'image' && i.hideLabels ? [i.id] : []))), [canvasDoc.items])
   const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds])
   // Frames are containers: by definition they always sit below every other element (larger frames under the ones
   // they contain), then the connector layer, then everything else in document order. «Porta avanti/indietro» reorders
@@ -735,7 +787,12 @@ export const CollaborativeCanvas = forwardRef<CanvasHandle, CollaborativeCanvasP
   }, [role])
   const viewer = useMemo(() => ({ key: currentUserId || author || 'me', name: author || (role === 'teacher' ? tl("Docente") : tl("Studente")) }), [author, currentUserId, role])
 
-  useEffect(() => { latestSerializedRef.current = serializedDoc }, [serializedDoc])
+  useEffect(() => {
+    latestSerializedRef.current = serializedDoc
+    for (const item of canvasDoc.items) {
+      if (importedImages.current.delete(item.id)) onImageAdded?.(item.id)
+    }
+  }, [canvasDoc.items, onImageAdded, serializedDoc])
 
   useEffect(() => {
     const seen = seenIdsRef.current!
@@ -918,19 +975,46 @@ export const CollaborativeCanvas = forwardRef<CanvasHandle, CollaborativeCanvasP
 
   // ─── AI handle ────────────────────────────────────────────────────────────
 
+  // Glides the view onto the given items (used after the AI or a quick action creates something). Reads the latest
+  // document, not the render's: the items were usually added a moment ago and this closure has not seen them yet.
+  const focusAnimRef = useRef(0)
   const focusItems = useCallback((ids: string[]) => {
     const container = containerRef.current
-    const targets = canvasDoc.items.filter((item) => ids.includes(item.id) && isPositioned(item))
+    const items = parseCanvasDoc(latestSerializedRef.current || '').items
+    const wanted = new Set(ids)
+    const targets = items.filter((item) => wanted.has(item.id) && isPositioned(item)) as Array<Exclude<CanvasItem, { type: 'connector' }>>
     if (!container || targets.length === 0) return
-    const boxes = targets as Array<Exclude<CanvasItem, { type: 'connector' }>>
-    const minX = Math.min(...boxes.map((i) => i.x)) - 60, minY = Math.min(...boxes.map((i) => i.y)) - 60
-    const maxX = Math.max(...boxes.map((i) => i.x + i.w)) + 60, maxY = Math.max(...boxes.map((i) => i.y + i.h)) + 60
+    const pad = 70
+    const minX = Math.min(...targets.map((i) => i.x)) - pad, minY = Math.min(...targets.map((i) => i.y)) - pad
+    const maxX = Math.max(...targets.map((i) => i.x + i.w)) + pad, maxY = Math.max(...targets.map((i) => i.y + i.h)) + pad
     const rect = container.getBoundingClientRect()
-    const nextZoom = Math.max(MIN_ZOOM, Math.min(1.2, Math.min(rect.width / (maxX - minX), rect.height / (maxY - minY))))
-    setZoom(nextZoom)
-    setPan({ x: (rect.width - (maxX - minX) * nextZoom) / 2 - minX * nextZoom, y: (rect.height - (maxY - minY) * nextZoom) / 2 - minY * nextZoom })
-    setSelectedIds(ids); setSelectedId(ids[0] ?? null)
-  }, [canvasDoc.items])
+    const toZoom = Math.max(MIN_ZOOM, Math.min(1.2, Math.min(rect.width / (maxX - minX), rect.height / (maxY - minY))))
+    const to = { x: (rect.width - (maxX - minX) * toZoom) / 2 - minX * toZoom, y: (rect.height - (maxY - minY) * toZoom) / 2 - minY * toZoom }
+    setSelectedIds(ids.filter((id) => targets.some((t) => t.id === id))); setSelectedId(targets[0].id)
+    const from = { ...panRef.current }, fromZoom = zoomRef.current
+    const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+    const run = ++focusAnimRef.current
+    const started = performance.now()
+    const duration = reduced ? 0 : 750
+    // Zoom is interpolated in log space and the pan follows the board point under the view centre, so the move reads
+    // as one smooth camera glide instead of a slide plus a separate zoom.
+    const centre = { x: rect.width / 2, y: rect.height / 2 }
+    const fromWorld = { x: (centre.x - from.x) / fromZoom, y: (centre.y - from.y) / fromZoom }
+    const toWorld = { x: (centre.x - to.x) / toZoom, y: (centre.y - to.y) / toZoom }
+    const step = (now: number) => {
+      if (run !== focusAnimRef.current) return
+      const t = duration ? Math.min((now - started) / duration, 1) : 1
+      const e = t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2
+      const z = Math.exp(Math.log(fromZoom) + (Math.log(toZoom) - Math.log(fromZoom)) * e)
+      const world = { x: fromWorld.x + (toWorld.x - fromWorld.x) * e, y: fromWorld.y + (toWorld.y - fromWorld.y) * e }
+      const nextPan = { x: centre.x - world.x * z, y: centre.y - world.y * z }
+      zoomRef.current = z; panRef.current = nextPan
+      paintViewport(nextPan, z)
+      if (t < 1) window.requestAnimationFrame(step)
+      else { setZoom(z); setPan(nextPan) }
+    }
+    window.requestAnimationFrame(step)
+  }, [paintViewport])
 
   const insertTutorialRef = useRef<() => void>(() => {})
   const focusItemsRef = useRef<(ids: string[]) => void>(() => {})
@@ -976,7 +1060,17 @@ export const CollaborativeCanvas = forwardRef<CanvasHandle, CollaborativeCanvasP
     if (!canEdit || !item || item.type !== 'image') return { ok: false, confident: false }
     setCutting((prev) => new Set(prev).add(id))
     try {
-      const result = await cutoutImage(item.src)
+      let result: { src: string; width: number; height: number; confident: boolean } | null = null
+      if (onCutout) {
+        try {
+          const image = await imageToDataUrl(item.src, 2048)
+          if (image) result = { ...(await onCutout(image)), confident: true }
+        } catch (err) {
+          const detail = (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail
+          if (typeof detail === 'string' && /soggetto/i.test(detail)) { setNotice(detail); return { ok: false, confident: false } }
+        }
+      }
+      if (!result) result = await cutoutImage(item.src)
       // keep the subject's size: fit the cut-out (cropped to the subject) inside the old box, centred
       const fit = Math.min(item.w / result.width, item.h / result.height)
       const w = Math.max(40, Math.round(result.width * fit)), h = Math.max(40, Math.round(result.height * fit))
@@ -1000,7 +1094,9 @@ export const CollaborativeCanvas = forwardRef<CanvasHandle, CollaborativeCanvasP
     const near = nearId ? canvasDoc.items.find((i) => i.id === nearId) : null
     const w = 340, h = 340
     const base = near && isPositioned(near) ? { x: near.x + near.w + 40, y: near.y } : { x: (-pan.x + 200) / zoom, y: (-pan.y + 120) / zoom }
-    const item: CanvasItem = { id: mkId(), type: 'model3d', x: base.x, y: base.y, w, h, src: model.src, poster: model.poster, usdz: model.usdz, title: model.title }
+    const item: CanvasItem = { id: mkId(), type: 'model3d', x: base.x, y: base.y, w, h, ...model,
+      labelImageId: near?.type === 'image' ? near.id : undefined,
+      labels: near?.type === 'image' ? modelLabelSources.get(near.id)?.labels : undefined }
     setCanvasDoc((prev) => ({ ...prev, items: [...prev.items, { ...item, parentFrameId: getParentFrameId(item, prev.items) }] }))
     setSelectedId(item.id); setSelectedIds([item.id])
     return item.id
@@ -1659,7 +1755,9 @@ export const CollaborativeCanvas = forwardRef<CanvasHandle, CollaborativeCanvasP
     const picked = new Set(ids)
     ids.forEach((id) => { const it = itemById.get(id); if (it && isFrame(it)) collectFrameDescendants(canvasDoc.items, id).forEach((child) => picked.add(child)) })
     canvasDoc.items.forEach((c) => { if (c.type === 'callout' && c.imageId && picked.has(c.imageId)) picked.add(c.id) })
-    const items = canvasDoc.items.filter((i) => picked.has(i.id) || (isConnector(i) && picked.has(i.fromId) && picked.has(i.toId)))
+    const items = canvasDoc.items
+      .filter((i) => picked.has(i.id) || (isConnector(i) && picked.has(i.fromId) && picked.has(i.toId)))
+      .map(i => i.type === 'model3d' ? { ...i, labels: labelsForModel(i, modelLabelSources) } : i)
     if (!items.length) return false
     canvasClipboard = { items: JSON.parse(JSON.stringify(items)), pastes: 0 }
     try { void navigator.clipboard?.writeText(CANVAS_CLIP_MARKER) } catch { /* the in-app copy still works */ }
@@ -1676,14 +1774,18 @@ export const CollaborativeCanvas = forwardRef<CanvasHandle, CollaborativeCanvasP
       if (isPositioned(i)) { copy.x = (i as any).x + shift; copy.y = (i as any).y + shift }
       if (copy.type === 'connector') { copy.fromId = idMap.get(copy.fromId) ?? copy.fromId; copy.toId = idMap.get(copy.toId) ?? copy.toId }
       if (copy.type === 'callout') { if (copy.imageId) copy.imageId = idMap.get(copy.imageId) ?? copy.imageId; if (typeof copy.tx === 'number') { copy.tx += shift; copy.ty += shift } }
+      if (i.type === 'model3d') {
+        copy.labelImageId = i.labelImageId ? idMap.get(i.labelImageId) ?? i.labelImageId : undefined
+        copy.labels = i.labels?.map(label => ({ ...label, id: idMap.get(label.id) ?? label.id }))
+        if (i.labelEdits) copy.labelEdits = Object.fromEntries(Object.entries(i.labelEdits).map(([id, edit]) => [idMap.get(id) ?? id, edit]))
+      }
       if (copy.parentFrameId) copy.parentFrameId = idMap.get(copy.parentFrameId)
       return copy as CanvasItem
     })
-    beginInteraction()
-    setCanvasDoc((prev) => ({ ...prev, items: [...prev.items, ...copies] }))
-    endInteraction()
-    const positionedIds = copies.filter(isPositioned).map((i) => i.id)
-    setSelectedIds(positionedIds); setSelectedId(positionedIds[0] ?? null)
+    const positioned = copies.filter(isPositioned)
+    const first = positioned[0]
+    const box = first ? { x: first.x, y: first.y, w: 240, h: 116 } : pasteImportBox()
+    importToCanvas([{ box, read: async () => copies }], 'copy')
     return true
   }
   const copySelectionRef = useRef(copySelection)
@@ -2335,154 +2437,201 @@ export const CollaborativeCanvas = forwardRef<CanvasHandle, CollaborativeCanvasP
     return () => el.removeEventListener('wheel', onNativeWheel)
   }, [applyZoom, paintViewport])
 
-  // Pasting an image (screenshot, copied picture) drops it at the centre of the view.
-  const onImageAddedRef = useRef(onImageAdded)
-  onImageAddedRef.current = onImageAdded
-  const pasteImagesRef = useRef<(files: File[]) => void>(() => {})
-  pasteImagesRef.current = (files) => {
-    if (!canEdit) return
+  // ─── Paste and drop ──────────────────────────────────────────────────────
+
+  function pasteImportBox(index = 0): ImportBox {
     const rect = containerRef.current?.getBoundingClientRect()
-    if (!rect) return
-    const centre = toWorld(rect.left + rect.width / 2, rect.top + rect.height / 2)
-    void (async () => {
-      let offset = 0
-      for (const file of files) {
-        try {
-          let src: string, natural: { w: number; h: number }
-          if (isSvgFile(file)) {
-            const svg = await svgFromFile(file)
-            if (!svg) { setNotice(tl("Questo file SVG non è valido o è troppo grande.")); continue }
-            src = svg.src; natural = { w: svg.w, h: svg.h }
-          } else {
-            src = await uploadImage(file)
-            natural = await new Promise<{ w: number; h: number }>((resolve) => {
-              const probe = new Image(); probe.onload = () => resolve({ w: probe.naturalWidth, h: probe.naturalHeight }); probe.onerror = () => resolve({ w: 4, h: 3 }); probe.src = src
-            })
-          }
-          const fitted = isSvgFile(file) ? fitSize(natural.w, natural.h, 520) : { w: Math.min(520, natural.w), h: 0 }
-          const w = fitted.w, h = Math.max(40, Math.round(w * natural.h / Math.max(natural.w, 1)))
-          const img: CanvasItem = { id: mkId(), type: 'image', x: centre.x - w / 2 + offset, y: centre.y - h / 2 + offset, w, h, src }
-          setCanvasDoc((prev) => ({ ...prev, items: [...prev.items, { ...img, parentFrameId: getParentFrameId(img, prev.items) }] }))
-          setSelectedId(img.id); setSelectedIds([img.id])
-          onImageAddedRef.current?.(img.id)
-          offset += 30
-        } catch (err) { console.error(err) }
-      }
-    })()
+    const center = rect ? toWorld(rect.left + rect.width / 2, rect.top + rect.height / 2) : { x: 0, y: 0 }
+    return { x: center.x - 120 + index * 30, y: center.y - 58 + index * 30, w: 240, h: 116 }
   }
-  useEffect(() => {
-    const onPaste = (event: ClipboardEvent) => {
-      const target = event.target as HTMLElement | null
-      if (target && (target.closest('input, textarea, [contenteditable="true"]'))) return
-      const files = Array.from(event.clipboardData?.files || []).filter((file) => file.type.startsWith('image/'))
-      if (!files.length) {
-        const text = event.clipboardData?.getData('text/plain') || ''
-        // SVG markup copied as text (design tools, editors): it becomes a picture on the board.
-        if (/^\s*(<\?xml[^>]*>\s*)?(<!--[\s\S]*?-->\s*)?(<!DOCTYPE[^>]*>\s*)?<svg[\s>]/i.test(text)) {
-          event.preventDefault()
-          pasteImagesRef.current([new File([text], 'incollato.svg', { type: 'image/svg+xml' })])
-          return
+
+  function importToCanvas(imports: CanvasImport[], mode: 'paste' | 'drop' | 'copy') {
+    const scope = importScope.current
+    if (!scope || !canImport.current || !imports.length) return
+    const jobs = imports.map(entry => ({ ...entry, placeholder: { ...entry.box, id: mkId() } }))
+    setPendingImports(prev => [...prev, ...jobs.map(job => job.placeholder)])
+    // Give the browser a frame to show placeholders before reading local files or parsing spreadsheets.
+    const painted = new Promise<void>(resolve => requestAnimationFrame(() => window.setTimeout(resolve, 0)))
+    const minimum = new Promise<void>(resolve => window.setTimeout(resolve, 260))
+    for (const { placeholder, read } of jobs) {
+      void (async () => {
+        try {
+          await painted
+          if (importScope.current !== scope) return
+          const items = await read()
+          await minimum
+          if (importScope.current !== scope || !canImport.current) return
+          const ids = items.map(item => item.id)
+          if (mode !== 'copy' && onImageAdded) {
+            for (const item of items) if (item.type === 'image') importedImages.current.add(item.id)
+          }
+          setRevealedImports(prev => new Set([...prev, ...ids]))
+          setCanvasDoc(prev => ({
+            ...prev, items: [...prev.items, ...(mode === 'copy' ? items : items.map(item => ({ ...item, parentFrameId: getParentFrameId(item, prev.items) })))],
+          }))
+          if (mode !== 'drop') {
+            const selected = items.filter(isPositioned).map(item => item.id)
+            setSelectedId(selected[0] ?? null)
+            setSelectedIds(selected)
+          }
+          window.setTimeout(() => {
+            if (importScope.current !== scope) return
+            setRevealedImports(prev => {
+              const next = new Set(prev)
+              ids.forEach(id => next.delete(id))
+              return next
+            })
+          }, 450)
+        } catch (error) {
+          await minimum
+          if (importScope.current === scope) setNotice(error instanceof Error ? error.message : tl("Importazione non riuscita."))
+        } finally {
+          if (importScope.current === scope) setPendingImports(prev => prev.filter(item => item.id !== placeholder.id))
         }
-        // Board elements copied inside the app (marker only, or nothing readable on the clipboard).
-        if (canvasClipboard && (!text || text.startsWith(CANVAS_CLIP_MARKER))) { if (pasteSelectionRef.current()) event.preventDefault(); return }
-        // A picture copied from a web page / slide may travel as HTML only: fetch it.
-        const html = event.clipboardData?.getData('text/html') || ''
-        const src = html ? extractImageUrlsFromHtml(html)[0] : ''
-        if (!src) return
-        event.preventDefault()
-        void fetch(src).then((r) => r.blob()).then((blob) => {
-          if (blob.type.startsWith('image/')) pasteImagesRef.current([new File([blob], 'pasted-image', { type: blob.type })])
-        }).catch((err) => console.error(err))
-        return
+      })()
+    }
+  }
+
+  /** Boards without a chat session keep their images inline and downscaled. */
+  const uploadImage = async (file: File): Promise<string> => {
+    if (sessionId) {
+      const { data } = await chatApi.uploadFiles(sessionId, [file])
+      if (!data?.urls?.[0]) throw new Error(tl("Caricamento immagine non riuscito."))
+      return String(data.urls[0])
+    }
+    const url = URL.createObjectURL(file)
+    try {
+      const image = await decodeCanvasImage(url)
+      const scale = Math.min(1, 1600 / Math.max(image.naturalWidth, image.naturalHeight))
+      const canvas = document.createElement('canvas')
+      canvas.width = Math.max(1, Math.round(image.naturalWidth * scale))
+      canvas.height = Math.max(1, Math.round(image.naturalHeight * scale))
+      const context = canvas.getContext('2d')
+      if (!context) throw new Error(tl("Caricamento immagine non riuscito."))
+      context.drawImage(image, 0, 0, canvas.width, canvas.height)
+      return canvas.toDataURL(file.type === 'image/png' ? 'image/png' : 'image/jpeg', 0.88)
+    } finally {
+      URL.revokeObjectURL(url)
+    }
+  }
+
+  const imageImport = async (image: File | string, box: ImportBox, drop: boolean): Promise<CanvasItem[]> => {
+    let source = image
+    if (typeof source === 'string' && (!drop || /^(blob:|data:)/i.test(source))) {
+      const response = await fetch(source, { signal: AbortSignal.timeout(20000) })
+      if (!response.ok) throw new Error(tl("Caricamento immagine non riuscito."))
+      const blob = await response.blob()
+      if (!blob.type.startsWith('image/')) throw new Error(tl("Immagine non leggibile."))
+      source = new File([blob], 'immagine', { type: blob.type })
+    }
+    let src: string, w: number, h: number
+    if (typeof source !== 'string' && isSvgFile(source)) {
+      const svg = await svgFromFile(source)
+      if (!svg) throw new Error(tl("Questo file SVG non è valido o è troppo grande."))
+      src = svg.src
+      ;({ w, h } = fitSize(svg.w, svg.h, drop ? 420 : 520))
+      await decodeCanvasImage(src)
+    } else {
+      src = typeof source === 'string' ? source : await uploadImage(source)
+      const decoded = await decodeCanvasImage(src)
+      const scale = Math.min(1, (drop ? 320 : 520) / Math.max(decoded.naturalWidth, drop ? decoded.naturalHeight : 1))
+      w = Math.max(1, Math.round(decoded.naturalWidth * scale))
+      h = Math.max(1, Math.round(decoded.naturalHeight * scale))
+    }
+    return [{
+      id: mkId(), type: 'image', src, w, h,
+      x: drop ? box.x : box.x + (box.w - w) / 2,
+      y: drop ? box.y : box.y + (box.h - h) / 2,
+    }]
+  }
+
+  const fileImport = (file: File, box: ImportBox, drop: boolean): CanvasImport => ({
+    box,
+    read: async () => {
+      if (!isSpreadsheet(file)) return imageImport(file, box, drop)
+      try {
+        const workbook = XLSX.read(await file.arrayBuffer(), { type: 'array' })
+        const sheet = workbook.Sheets[workbook.SheetNames[0]]
+        const rows = XLSX.utils.sheet_to_json<Array<string | number | boolean | null>>(sheet, { header: 1, raw: false })
+        const normalized = toCsvTable(rows).slice(0, 20).map(row => row.slice(0, 8))
+        return [{ id: mkId(), type: 'table', x: box.x, y: box.y, w: 440, h: 280, data: normalized.length ? normalized : [['']] }]
+      } catch {
+        throw new Error(tl("Questo foglio di calcolo non è leggibile."))
       }
+    },
+  })
+
+  const textImport = (text: string, box: ImportBox): CanvasImport => ({
+    box,
+    read: async () => [{
+      id: mkId(), type: 'text', x: box.x, y: box.y, w: 360,
+      h: Math.min(280, Math.max(46, 22 * text.split('\n').reduce((lines, line) => lines + Math.max(1, Math.ceil(line.length / 43)), 0))),
+      text, color: '#171717', textStyle: DEFAULT_TEXT_STYLE,
+    }],
+  })
+
+  const pasteImagesRef = useRef<(files: File[]) => void>(() => {})
+  pasteImagesRef.current = files => importToCanvas(files.filter(isCanvasImportFile).map((file, index) => fileImport(file, pasteImportBox(index), false)), 'paste')
+
+  const pasteTransferRef = useRef<(event: ClipboardEvent) => void>(() => {})
+  pasteTransferRef.current = (event) => {
+    if (!canEdit || (event.target instanceof HTMLElement && event.target.closest('input, textarea, [contenteditable="true"]'))) return
+    const transfer = event.clipboardData
+    const files = Array.from(transfer?.files ?? []).filter(isCanvasImportFile)
+    if (files.length) {
       event.preventDefault()
       pasteImagesRef.current(files)
+      return
     }
+    const text = transfer?.getData('text/plain') || ''
+    if (looksLikeSvgMarkup(text)) {
+      event.preventDefault()
+      pasteImagesRef.current([new File([text], 'incollato.svg', { type: 'image/svg+xml' })])
+      return
+    }
+    if (!text || text.startsWith(CANVAS_CLIP_MARKER)) {
+      if (pasteSelectionRef.current()) { event.preventDefault(); return }
+    }
+    const html = transfer?.getData('text/html') || ''
+    const src = extractImageUrlsFromHtml(html).find(isCanvasImageSource)
+    const box = pasteImportBox()
+    if (src) {
+      event.preventDefault()
+      importToCanvas([{ box, read: () => imageImport(src, box, false) }], 'paste')
+    } else if (text.trim() && !text.startsWith(CANVAS_CLIP_MARKER)) {
+      event.preventDefault()
+      importToCanvas([textImport(text, box)], 'paste')
+    }
+  }
+  useEffect(() => {
+    const onPaste = (event: ClipboardEvent) => pasteTransferRef.current(event)
     window.addEventListener('paste', onPaste)
     return () => window.removeEventListener('paste', onPaste)
   }, [])
 
-  // ─── Drop handler ─────────────────────────────────────────────────────────
-
-  /** Boards without a chat session keep their images inline (downscaled), so the document stays self-contained. */
-  const inlineImage = (file: File): Promise<string> => new Promise((resolve, reject) => {
-    const url = URL.createObjectURL(file)
-    const image = new Image()
-    image.onload = () => {
-      const scale = Math.min(1, 1600 / Math.max(image.naturalWidth, image.naturalHeight))
-      const canvas = document.createElement('canvas')
-      canvas.width = Math.max(1, Math.round(image.naturalWidth * scale)); canvas.height = Math.max(1, Math.round(image.naturalHeight * scale))
-      canvas.getContext('2d')!.drawImage(image, 0, 0, canvas.width, canvas.height)
-      URL.revokeObjectURL(url)
-      resolve(canvas.toDataURL(file.type === 'image/png' ? 'image/png' : 'image/jpeg', 0.88))
-    }
-    image.onerror = () => { URL.revokeObjectURL(url); reject(new Error(tl("Immagine non leggibile"))) }
-    image.src = url
-  })
-
-  const uploadImage = async (file: File): Promise<string> => {
-    if (!sessionId) return inlineImage(file)
-    const res = await chatApi.uploadFiles(sessionId, [file])
-    const url = res.data?.urls?.[0]
-    if (!url) throw new Error(tl("Upload immagine non riuscito"))
-    return String(url)
-  }
-
-  const handleDropFiles = async (e: React.DragEvent<HTMLDivElement>) => {
+  const handleDropFiles = (event: React.DragEvent<HTMLDivElement>) => {
     if (!canEdit) return
-    e.preventDefault()
+    event.preventDefault()
     setIsDropActive(false)
-    const files = Array.from(e.dataTransfer.files || [])
-    const uriListRaw = e.dataTransfer.getData('text/uri-list') || e.dataTransfer.getData('text/plain')
-    const uriCandidates = uriListRaw.split(/\s+/).map((p) => p.trim()).filter((p) => p && !p.startsWith('#') && looksLikeImageUrl(p))
-    const htmlRaw = e.dataTransfer.getData('text/html')
-    const htmlCandidates = htmlRaw ? extractImageUrlsFromHtml(htmlRaw) : []
-    const droppedImageUrls = Array.from(new Set([...uriCandidates, ...htmlCandidates])).filter(looksLikeImageUrl)
-    if (files.length === 0 && droppedImageUrls.length === 0) return
-
-    beginInteraction()
-    const wp = toWorld(e.clientX, e.clientY)
-    let ox = wp.x, oy = wp.y
-
-    for (const file of files) {
-      if (isSvgFile(file)) {
-        const svg = await svgFromFile(file)
-        if (!svg) { setNotice(tl("Questo file SVG non è valido o è troppo grande.")); continue }
-        const fitted = fitSize(svg.w, svg.h, 420)
-        const img: CanvasItem = { id: mkId(), type: 'image', x: ox, y: oy, w: fitted.w, h: fitted.h, src: svg.src }
-        setCanvasDoc((prev) => ({ ...prev, items: [...prev.items, { ...img, parentFrameId: getParentFrameId(img, prev.items) }] }))
-        oy += 30
-        continue
-      }
-      if (file.type.startsWith('image/')) {
-        try {
-          const imageUrl = await uploadImage(file)
-          const img: CanvasItem = { id: mkId(), type: 'image', x: ox, y: oy, w: 320, h: 220, src: imageUrl }
-          setCanvasDoc((prev) => ({ ...prev, items: [...prev.items, { ...img, parentFrameId: getParentFrameId(img, prev.items) }] }))
-          oy += 30
-        } catch (err) { console.error(err) }
-        continue
-      }
-      const lower = file.name.toLowerCase()
-      if (lower.endsWith('.csv') || lower.endsWith('.xlsx') || lower.endsWith('.xls')) {
-        const dataBuffer = await file.arrayBuffer()
-        const workbook = XLSX.read(dataBuffer, { type: 'array' })
-        const sheet = workbook.Sheets[workbook.SheetNames[0]]
-        const rows = XLSX.utils.sheet_to_json(sheet, { header: 1, raw: false }) as Array<Array<string | number | boolean | null>>
-        const normalized = toCsvTable(rows).slice(0, 20).map((row) => row.slice(0, 8))
-        const tableItem: CanvasItem = { id: mkId(), type: 'table', x: ox, y: oy, w: 440, h: 280, data: normalized.length ? normalized : [['']] }
-        setCanvasDoc((prev) => ({ ...prev, items: [...prev.items, { ...tableItem, parentFrameId: getParentFrameId(tableItem, prev.items) }] }))
-        oy += 34
-      }
+    const transfer = event.dataTransfer
+    const files = Array.from(transfer.files).filter(isCanvasImportFile)
+    const text = transfer.getData('text/plain')
+    const uris = (transfer.getData('text/uri-list') || text).split(/\s+/).filter(url => looksLikeImageUrl(url) && isCanvasImageSource(url))
+    const htmlImages = extractImageUrlsFromHtml(transfer.getData('text/html')).filter(isCanvasImageSource)
+    const point = toWorld(event.clientX, event.clientY)
+    const dropBox = (index: number) => ({ x: point.x + index * 20, y: point.y + index * 30, w: 240, h: 116 })
+    if (files.length) {
+      importToCanvas(files.map((file, index) => fileImport(file, dropBox(index), true)), 'drop')
+    } else if (looksLikeSvgMarkup(text)) {
+      importToCanvas([fileImport(new File([text], 'trascinato.svg', { type: 'image/svg+xml' }), dropBox(0), true)], 'drop')
+    } else if (uris.length || htmlImages.length) {
+      importToCanvas([...new Set([...uris, ...htmlImages])].map((src, index) => {
+        const box = dropBox(index)
+        return { box, read: () => imageImport(src, box, true) }
+      }), 'drop')
+    } else if (text.trim() && !text.startsWith(CANVAS_CLIP_MARKER)) {
+      importToCanvas([textImport(text, dropBox(0))], 'drop')
     }
-
-    for (const src of droppedImageUrls) {
-      const img: CanvasItem = { id: mkId(), type: 'image', x: ox, y: oy, w: 320, h: 220, src }
-      setCanvasDoc((prev) => ({ ...prev, items: [...prev.items, { ...img, parentFrameId: getParentFrameId(img, prev.items) }] }))
-      oy += 30
-    }
-
-    endInteraction()
   }
 
   // ─── SVG renderers ────────────────────────────────────────────────────────
@@ -2537,39 +2686,24 @@ export const CollaborativeCanvas = forwardRef<CanvasHandle, CollaborativeCanvasP
         isFullscreen ? 'fixed inset-0 z-[9999] rounded-none' : fill ? 'h-full rounded-none border-0' : 'h-[calc(100vh-170px)] rounded-xl'
       }`}
     >
-      {/* ── Top bar ─────────────────────────────────────────────────────── */}
-      <div className="flex shrink-0 items-center gap-1.5 border-b border-slate-200 bg-white px-2 py-1.5">
+      {/* ── Top bar: full width, control standard (wells + toolbar chips, one height) ── */}
+      <div className="relative z-10 flex shrink-0 items-center gap-2 bg-[var(--ds-surface-raised)] px-3 py-2 shadow-[var(--ds-shadow-1)]">
         {leading}
         {/* Title */}
-        <Input
+        <input
           value={title}
           onChange={(e) => onTitleChange?.(e.target.value)}
-          className="h-7 w-52 border-transparent text-sm shadow-none focus:border-slate-300"
+          title={tl("Titolo lavagna")}
           placeholder={tl("Titolo lavagna")}
           disabled={!canEdit}
+          className="h-[var(--button-height-default)] w-32 min-w-0 rounded-full border border-transparent bg-transparent px-3 text-sm font-semibold text-[var(--text-primary)] hover:border-[color:var(--border-subtle)] focus:border-[color:var(--selection-border-hover)] focus:outline-none disabled:hover:border-transparent xl:w-52"
         />
 
-        <div className="mx-1 h-5 w-px bg-slate-200" />
-
         {/* Undo / Redo */}
-        <button
-          type="button"
-          title={tl("Annulla (Ctrl+Z)")}
-          onClick={undo}
-          disabled={historyIndex <= 0}
-          className="flex h-7 w-7 items-center justify-center rounded text-slate-500 hover:bg-slate-100 disabled:opacity-30"
-        >
-          <Undo2 className="h-3.5 w-3.5" />
-        </button>
-        <button
-          type="button"
-          title={tl("Ripristina (Ctrl+Y)")}
-          onClick={redo}
-          disabled={historyIndex >= historyRef.current.length - 1}
-          className="flex h-7 w-7 items-center justify-center rounded text-slate-500 hover:bg-slate-100 disabled:opacity-30"
-        >
-          <Redo2 className="h-3.5 w-3.5" />
-        </button>
+        <div className="ds-toolbar-well flex shrink-0 items-center gap-0.5 rounded-full p-1">
+          <DsIconButton type="button" tone="neutral" surface="ghost" size="sm" className="rounded-full" title={tl("Annulla (Ctrl+Z)")} aria-label={tl("Annulla")} onClick={undo} disabled={historyIndex <= 0}><Undo2 /></DsIconButton>
+          <DsIconButton type="button" tone="neutral" surface="ghost" size="sm" className="rounded-full" title={tl("Ripristina (Ctrl+Y)")} aria-label={tl("Ripristina")} onClick={redo} disabled={historyIndex >= historyRef.current.length - 1}><Redo2 /></DsIconButton>
+        </div>
 
         <div className="flex-1" />
 
@@ -2598,40 +2732,32 @@ export const CollaborativeCanvas = forwardRef<CanvasHandle, CollaborativeCanvasP
 
         {/* The single edit flag for students: only meaningful on a board shared with a session */}
         {role === 'teacher' && sessionId && (
-          <button
-            type="button"
+          <ToolbarButton
+            icon={<Users />}
+            label={studentsCanWrite ? tl("Studenti: modificano") : tl("Studenti: guardano")}
             title={studentsCanWrite ? tl("Gli studenti possono modificare (e usare l'assistente) — clicca per disabilitare") : tl("Gli studenti guardano soltanto — clicca per permettere di modificare")}
+            active={studentsCanWrite}
+            tone={studentsCanWrite ? 'success' : 'neutral'}
             onClick={toggleStudentsCanWrite}
-            className={`flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border px-2 text-xs font-semibold transition-colors ${studentsCanWrite ? 'border-green-300 bg-green-50 text-green-700' : 'border-slate-200 text-slate-500 hover:bg-slate-50'}`}
-          >
-            <Users className="h-3.5 w-3.5" />
-            {tl("Studenti")}
-            <span className={`flex h-4 w-7 shrink-0 items-center rounded-full transition-colors ${studentsCanWrite ? 'bg-green-500' : 'bg-slate-300'}`}>
-              <span className={`mx-0.5 h-3 w-3 rounded-full bg-white shadow transition-transform ${studentsCanWrite ? 'translate-x-3' : 'translate-x-0'}`} />
-            </span>
-          </button>
+          />
         )}
 
         {/* Zoom */}
-        <div className="flex shrink-0 items-center gap-0.5 rounded-lg border border-slate-200 bg-slate-50 px-1">
-          <button type="button" onClick={zoomOut} aria-label={tl("Riduci")} className="flex h-6 w-6 items-center justify-center rounded text-xs text-slate-500 hover:bg-white">−</button>
-          <span className="w-10 text-center text-xs tabular-nums text-slate-600">{Math.round(zoom * 100)}%</span>
-          <button type="button" onClick={zoomIn} aria-label={tl("Ingrandisci")} className="flex h-6 w-6 items-center justify-center rounded text-xs text-slate-500 hover:bg-white">+</button>
+        <div className="ds-toolbar-well flex shrink-0 items-center gap-0.5 rounded-full p-1" role="group" aria-label={tl("Zoom")}>
+          <DsIconButton type="button" tone="neutral" surface="ghost" size="sm" className="rounded-full text-base" onClick={zoomOut} aria-label={tl("Riduci")} title={tl("Riduci")}>−</DsIconButton>
+          <span className="w-11 text-center text-xs font-semibold tabular-nums text-[var(--text-primary)]">{Math.round(zoom * 100)}%</span>
+          <DsIconButton type="button" tone="neutral" surface="ghost" size="sm" className="rounded-full text-base" onClick={zoomIn} aria-label={tl("Ingrandisci")} title={tl("Ingrandisci")}>+</DsIconButton>
         </div>
 
-        <button type="button" onClick={() => setIsFullscreen((v) => !v)} title={isFullscreen ? tl("Esci da schermo intero") : tl("Schermo intero")} aria-label={isFullscreen ? tl("Esci da schermo intero") : tl("Schermo intero")}
-          className={`flex h-7 w-7 shrink-0 items-center justify-center rounded ${isFullscreen ? 'bg-slate-800 text-white' : 'text-slate-500 hover:bg-slate-100'}`}>
-          {isFullscreen ? <Minimize className="h-4 w-4" /> : <Maximize className="h-4 w-4" />}
-        </button>
+        <ToolbarButton iconOnly icon={isFullscreen ? <Minimize /> : <Maximize />} label={isFullscreen ? tl("Esci da schermo intero") : tl("Schermo intero")} active={isFullscreen} onClick={() => setIsFullscreen((v) => !v)} />
 
         {/* Everything else lives in one menu */}
         <div className="relative shrink-0">
-          <button type="button" title={tl("Altro")} aria-label={tl("Altro")} aria-expanded={showMore} onClick={() => setShowMore((v) => !v)}
-            className={`flex h-7 w-7 items-center justify-center rounded text-base font-black leading-none ${showMore ? 'bg-slate-800 text-white' : 'text-slate-500 hover:bg-slate-100'}`}>⋯</button>
+          <ToolbarButton iconOnly icon={<MoreHorizontal />} label={tl("Altro")} aria-expanded={showMore} active={showMore} onClick={() => setShowMore((v) => !v)} />
           {showMore && (
             <>
               <div className="fixed inset-0 z-[9990]" onMouseDown={() => setShowMore(false)} />
-              <div className="absolute right-0 top-8 z-[9991] w-60 rounded-xl border border-slate-200 bg-white py-1 shadow-xl">
+              <div className="ds-popover absolute right-0 top-11 z-[9991] w-64 rounded-xl p-1">
                 {[
                   ...(tutorial && canEdit ? [{ icon: <span className="flex h-4 w-4 items-center justify-center rounded-full bg-[#e85c8d] text-[10px] font-bold text-white">?</span>, label: tl("Guida: come funziona"), run: () => insertTutorialRef.current() }] : []),
                   ...(canEdit ? [{ icon: <AnimationIcon className="h-4 w-4" />, label: tl("Animazioni scientifiche"), run: () => setShowAnimations(true) }] : []),
@@ -2641,8 +2767,8 @@ export const CollaborativeCanvas = forwardRef<CanvasHandle, CollaborativeCanvasP
                   { icon: <Maximize2 className="h-4 w-4" />, label: tl("Adatta alla schermata"), run: fitToScreen },
                   { icon: isFullscreen ? <Minimize className="h-4 w-4" /> : <Maximize className="h-4 w-4" />, label: isFullscreen ? tl("Esci da schermo intero") : tl("Schermo intero"), run: () => setIsFullscreen((v) => !v) },
                 ].map((entry) => (
-                  <button key={entry.label} type="button" onClick={() => { setShowMore(false); entry.run() }} className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50">
-                    <span className="flex h-4 w-4 items-center justify-center text-slate-500">{entry.icon}</span>{entry.label}
+                  <button key={entry.label} type="button" onClick={() => { setShowMore(false); entry.run() }} className="flex min-h-9 w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm font-medium text-[var(--text-primary)] hover:bg-[var(--ds-well)]">
+                    <span className="flex h-4 w-4 items-center justify-center text-[var(--text-secondary)]">{entry.icon}</span>{entry.label}
                   </button>
                 ))}
               </div>
@@ -2652,6 +2778,8 @@ export const CollaborativeCanvas = forwardRef<CanvasHandle, CollaborativeCanvasP
         {chrome}
       </div>
 
+      <div className="flex min-h-0 flex-1">
+      <div className="flex min-w-0 flex-1 flex-col">
       {/* ── Context property bar — always visible ───────────────────────── */}
       <div className={`flex shrink-0 flex-wrap items-center gap-2 border-b border-slate-100 bg-slate-50 px-3 py-1 text-xs transition-opacity duration-100 ${!selectedItem ? 'opacity-40 pointer-events-none' : ''}`} style={{ minHeight: 34 }}>
         {selectedItem ? (<>
@@ -2935,10 +3063,20 @@ export const CollaborativeCanvas = forwardRef<CanvasHandle, CollaborativeCanvasP
             ))}
 
             {/* Items */}
+            {pendingImports.map(({ id, x, y, w, h }) => (
+              <div key={id} role="status" className="canvas-import-placeholder pointer-events-none absolute grid place-items-center shadow-sm"
+                style={{ left: x, top: y, width: w, height: h, zIndex: connectorLayerZ + canvasDoc.items.length + 2 }}>
+                <span className="relative flex items-center gap-2 text-sm font-semibold">
+                  <Loader2 className="h-4 w-4 motion-safe:animate-spin" aria-hidden="true" />{tl("Caricamento contenuto…")}
+                </span>
+              </div>
+            ))}
             {positionedItems.map((item) => {
               const lockedByOther = isLockedByOther(item.id)
               const isEditing = editingId === item.id
-              if (!isPositioned(item)) return null
+              const allModelLabels = item.type === 'model3d' ? labelsForModel(item, modelLabelSources) : []
+              const modelLabels = item.type === 'model3d' && item.hideLabels ? [] : allModelLabels
+              if (!isPositioned(item) || (item.type === 'callout' && !!item.imageId && hiddenLabelImages.has(item.imageId))) return null
               return (
                 <div
                   key={item.id}
@@ -2946,7 +3084,7 @@ export const CollaborativeCanvas = forwardRef<CanvasHandle, CollaborativeCanvasP
                   data-canvas-x={item.x}
                   data-canvas-y={item.y}
                   data-canvas-type={item.type}
-                  className={`absolute ${selectedIdSet.has(item.id) ? (tool === 'move' ? 'ring-2 ring-pink-500 ring-offset-2' : 'ring-2 ring-blue-500 ring-offset-1') : ''} ${lockedByOther ? 'opacity-60' : ''} ${canEdit && !lockedByOther && !isEditing && (tool === 'select' || tool === 'move') && item.type !== 'path' && item.type !== 'board' ? 'cursor-grab active:cursor-grabbing [&_*:not(button)]:!cursor-grab [&_*:not(button)]:active:!cursor-grabbing' : ''}`}
+                  className={`absolute ${revealedImports.has(item.id) ? 'canvas-import-ready' : ''} ${selectedIdSet.has(item.id) ? (tool === 'move' ? 'ring-2 ring-pink-500 ring-offset-2' : 'ring-2 ring-blue-500 ring-offset-1') : ''} ${lockedByOther ? 'opacity-60' : ''} ${canEdit && !lockedByOther && !isEditing && (tool === 'select' || tool === 'move') && item.type !== 'path' && item.type !== 'board' ? 'cursor-grab active:cursor-grabbing [&_*:not(button)]:!cursor-grab [&_*:not(button)]:active:!cursor-grabbing' : ''}`}
                   style={{
                     left: item.x, top: item.y, width: item.w, height: item.h,
                     zIndex: itemZIndex.get(item.id) || 1,
@@ -3090,6 +3228,7 @@ export const CollaborativeCanvas = forwardRef<CanvasHandle, CollaborativeCanvasP
                   )}
 
                   {item.type === 'animation' && <MotionPlayer scene={item.scene} />}
+                  {item.type === 'game' && <CanvasGame title={item.title} html={item.html} verified={item.verified} checks={item.checks} />}
 
                   {item.type === 'formula' && (
                     <div className="flex h-full w-full items-center justify-center overflow-visible rounded-md" style={{ color: item.color, fontSize: item.fontSize }}>
@@ -3128,7 +3267,7 @@ export const CollaborativeCanvas = forwardRef<CanvasHandle, CollaborativeCanvasP
                   )}
 
                   {item.type === 'callout' && (() => {
-                    const ink = calloutInk(item.color)
+                    const ink = CALLOUT_COLOR
                     const target = calloutTarget(item, canvasDoc.items)
                     const local = { x: target.x - item.x, y: target.y - item.y }
                     const start = leaderStart(item.w, item.h, local)
@@ -3143,8 +3282,8 @@ export const CollaborativeCanvas = forwardRef<CanvasHandle, CollaborativeCanvasP
                     return (
                       <>
                         <svg className="pointer-events-none absolute left-0 top-0 overflow-visible" width={item.w} height={item.h} aria-hidden="true">
-                          <path d={path} fill="none" stroke="#ffffff" strokeWidth={5.5} strokeLinecap="round" opacity={0.92} />
-                          <path d={path} fill="none" stroke={ink} strokeWidth={2.25} strokeLinecap="round" />
+                          <path d={path} fill="none" stroke="#ffffff" strokeWidth={4.5} strokeLinecap="round" opacity={0.88} />
+                          <path d={path} fill="none" stroke={ink} strokeWidth={1.75} strokeLinecap="round" opacity={0.9} />
                           <circle cx={local.x} cy={local.y} r={8.5} fill="#ffffff" fillOpacity={0.85} />
                           <circle cx={local.x} cy={local.y} r={5.75} fill="none" stroke={ink} strokeWidth={2.25} />
                           <circle cx={local.x} cy={local.y} r={2.25} fill={ink} />
@@ -3156,17 +3295,15 @@ export const CollaborativeCanvas = forwardRef<CanvasHandle, CollaborativeCanvasP
                             onChange={(e) => updateItem(item.id, { text: e.target.value, edited: true })}
                             onBlur={() => setEditingId((prev) => (prev === item.id ? null : prev))}
                             onKeyDown={(e) => { if (e.key === 'Enter' || e.key === 'Escape') setEditingId(null) }}
-                            className={`relative h-full w-full bg-white px-3 text-center text-[13px] font-semibold text-slate-900 outline-none ${tall ? 'rounded-xl' : 'rounded-full'}`}
-                            style={{ boxShadow: `0 0 0 2px ${ink}, 0 6px 14px -6px rgba(124,45,18,0.5)` }}
+                            className={`relative h-full w-full px-3 text-center text-[13px] font-semibold ${tall ? 'rounded-xl' : 'rounded-full'}`}
                           />
                         ) : (
                           <div
-                            className={`relative flex h-full w-full cursor-grab items-center justify-center bg-white px-3 text-center active:cursor-grabbing ${tall ? 'rounded-xl' : 'rounded-full'}`}
-                            style={{ boxShadow: `0 0 0 2px ${ink}, 0 6px 14px -6px rgba(124,45,18,0.5)`, fontFamily: 'Inter, system-ui, sans-serif', color: '#292524' }}
+                            className={`canvas-label relative flex h-full w-full cursor-grab items-center justify-center px-3 text-center active:cursor-grabbing ${tall ? 'rounded-xl' : 'rounded-full'}`}
                             title={item.text}
                           >
                             <span className={tall ? 'text-[12px] leading-[1.25] [display:-webkit-box] [-webkit-box-orient:vertical] [-webkit-line-clamp:2] overflow-hidden' : 'block w-full truncate text-[13px] leading-tight'}>
-                              <b className="font-semibold" style={{ color: ink }}>{head}</b>{rest}
+                              <b>{head}</b>{rest}
                             </span>
                           </div>
                         )}
@@ -3187,6 +3324,12 @@ export const CollaborativeCanvas = forwardRef<CanvasHandle, CollaborativeCanvasP
                           <Box className="h-3.5 w-3.5" />{tl("Modello 3D")}
                         </button>
                       )}
+                      {labeledImageIds.has(item.id) && (
+                        <button type="button" aria-pressed={!!item.hideLabels} onPointerDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); updateItem(item.id, { hideLabels: !item.hideLabels || undefined } as Partial<CanvasItem>) }}
+                          className="flex items-center gap-1.5 whitespace-nowrap rounded-full bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white shadow-lg hover:brightness-110">
+                          <Tag className="h-3.5 w-3.5" />{item.hideLabels ? tl("Mostra etichette") : tl("Nascondi etichette")}
+                        </button>
+                      )}
                       {onLabelImage && !labeledImageIds.has(item.id) && (
                         <button type="button" onPointerDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); onLabelImage(item.id) }}
                           className="flex items-center gap-1.5 whitespace-nowrap rounded-full bg-[#e85c8d] px-3 py-1.5 text-xs font-semibold text-white shadow-lg hover:brightness-95">
@@ -3198,7 +3341,9 @@ export const CollaborativeCanvas = forwardRef<CanvasHandle, CollaborativeCanvasP
 
                   {item.type === 'model3d' && (
                     <div className="h-full w-full overflow-hidden rounded-2xl bg-[var(--ds-well-tile,#eef1f5)] shadow-sm">
-                      <ModelViewer src={item.src} poster={item.poster} interactive={isEditing} autoRotate={!isEditing} />
+                      <ModelViewer src={item.src} poster={item.poster} interactive={isEditing}
+                        autoRotate={!isEditing && modelLabels.length === 0} labels={modelLabels}
+                        onBounds={(bounds) => setModelBounds(prev => prev[item.src] === bounds ? prev : { ...prev, [item.src]: bounds })} />
                       {!isEditing && <p className="pointer-events-none absolute inset-x-0 bottom-2 text-center text-[11px] font-medium text-slate-500">{tl("Doppio clic per esplorarlo")}</p>}
                     </div>
                   )}
@@ -3213,8 +3358,14 @@ export const CollaborativeCanvas = forwardRef<CanvasHandle, CollaborativeCanvasP
                           className="flex items-center gap-1.5 whitespace-nowrap rounded-full bg-[#e85c8d] px-3 py-1.5 text-xs font-semibold text-white shadow-lg hover:brightness-95">
                           <QrCode className="h-3.5 w-3.5" />{tl("Vedi in AR")}
                         </button>
+                        {allModelLabels.length > 0 && canEdit && (
+                          <button type="button" aria-pressed={!!item.hideLabels} onPointerDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); updateItem(item.id, { hideLabels: !item.hideLabels || undefined } as Partial<CanvasItem>) }}
+                            className="flex items-center gap-1.5 whitespace-nowrap rounded-full bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white shadow-lg hover:brightness-110">
+                            <Tag className="h-3.5 w-3.5" />{item.hideLabels ? tl("Mostra etichette") : tl("Nascondi etichette")}
+                          </button>
+                        )}
                       </div>
-                      {qrFor === item.id && <ModelQrPopover model={item} onClose={() => setQrFor(null)} />}
+                      {qrFor === item.id && <ModelQrPopover model={item} labels={allModelLabels} bounds={modelBounds[item.src]} onClose={() => setQrFor(null)} />}
                     </div>
                   )}
 
@@ -3358,10 +3509,26 @@ export const CollaborativeCanvas = forwardRef<CanvasHandle, CollaborativeCanvasP
           </div>
         </div>
       </div>
+      </div>
+      {side}
+      </div>
 
       {explorerFor && (() => {
-        const model = canvasDoc.items.find((i) => i.id === explorerFor)
-        return model?.type === 'model3d' ? <ModelExplorerDialog model={model} onClose={() => setExplorerFor(null)} /> : null
+        const model = itemById.get(explorerFor)
+        if (model?.type !== 'model3d') return null
+        const editable = canEdit && !isLockedByOther(model.id)
+        const options = [...modelLabelSources.values()].filter(source => source.labels.length || source.image.id === model.labelImageId)
+        return <ModelExplorerDialog key={model.id} model={model} labels={labelsForModel(model, modelLabelSources)}
+          sourceImageId={model.labelImageId} imageOptions={options.map(({ image, labels }, index) => ({
+            id: image.id,
+            name: labels.length ? tl("Immagine {0} · {1}", index + 1, labels.slice(0, 2).map(label => label.text.split(': ')[0]).join(', ')) : tl("Immagine {0}", index + 1),
+          }))}
+          onSourceChange={editable ? (id) => {
+            const source = modelLabelSources.get(id)
+            if (source && id !== model.labelImageId) updateItem(model.id, { labelImageId: id, labels: source.labels, labelEdits: undefined })
+          } : undefined}
+          onLabelEdit={editable ? (id, edit) => updateItem(model.id, { labelEdits: { ...model.labelEdits, [id]: edit } }) : undefined}
+          onClose={() => setExplorerFor(null)} />
       })()}
       {notice && (
         <div className="fixed bottom-6 left-1/2 z-[210] flex -translate-x-1/2 items-center gap-3 rounded-full bg-slate-900 px-4 py-2 text-xs font-medium text-white shadow-xl" role="status">

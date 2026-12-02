@@ -1,11 +1,10 @@
-import { SectionHeading } from '@/design/primitives/SectionHeading'
 import { useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Smile, Brain, Camera, Copy, Download, Hand, Image as ImageIcon, Loader2, MoreHorizontal, Plus, Sparkles, Trash2, Upload, User, X, Zap } from '@/components/icons'
+import { Smile, Brain, Camera, Copy, Download, Hand, Image as ImageIcon, Trash2, Upload, User, X } from '@/components/icons'
 import { MODE_LABEL, modeOfEngine, type Mode } from '@/lib/mlFeatures'
 import { mlLabApi, type MLLabProjectSummary } from '@/lib/api'
 import { useToast } from '@/components/ui/use-toast'
-import { Button } from '@/components/ui/button'
+import { Button, LibraryCard, LibraryEmpty, LibraryGrid, LibraryHeader, LibraryLoading, LibraryPage, LibraryPill, LibrarySearch } from '@/design'
 import { tl } from '@/i18n/tl'
 
 const relative = (iso: string) => {
@@ -63,9 +62,9 @@ function ModeChooser({ onPick, onClose }: { onPick: (mode: Mode) => void; onClos
 
 function Collage({ project }: { project: MLLabProjectSummary }) {
   const tiles = project.classes.slice(0, 4)
+  if (!tiles.length) return <div className="flex h-full w-full items-center justify-center text-[var(--text-secondary)]"><Camera className="h-10 w-10 opacity-40" /></div>
   return (
-    <div className="grid h-28 grid-cols-2 gap-1 overflow-hidden rounded-2xl bg-slate-100 p-1 dark:bg-white/5">
-      {tiles.length === 0 && <div className="col-span-2 flex items-center justify-center text-slate-400"><Camera className="h-7 w-7" /></div>}
+    <div className="grid h-full w-full grid-cols-2 gap-1 p-1">
       {tiles.map((cls) => (
         <div key={cls.id} className="relative overflow-hidden rounded-xl" style={{ background: cls.color }}>
           {cls.thumbs[0] && <img src={cls.thumbs[0]} alt="" className="h-full w-full object-cover" />}
@@ -76,8 +75,7 @@ function Collage({ project }: { project: MLLabProjectSummary }) {
   )
 }
 
-function ProjectMenu({ project, onChanged }: { project: MLLabProjectSummary; onChanged: () => void }) {
-  const [open, setOpen] = useState(false)
+function ProjectCard({ project, onOpen, onChanged }: { project: MLLabProjectSummary; onOpen: () => void; onChanged: () => void }) {
   const { toast } = useToast()
   const duplicate = useMutation({ mutationFn: () => mlLabApi.duplicate(project.id), onSuccess: () => { onChanged(); toast({ title: tl("Progetto duplicato") }) }, onError: (e: any) => toast({ variant: 'destructive', title: tl("Duplicazione non riuscita"), description: e?.response?.data?.detail }) })
   const remove = useMutation({ mutationFn: () => mlLabApi.remove(project.id), onSuccess: onChanged })
@@ -89,30 +87,16 @@ function ProjectMenu({ project, onChanged }: { project: MLLabProjectSummary; onC
     link.href = url; link.download = `${full.name.replace(/[^\w-]+/g, '-')}.mlproject.json`; link.click()
     URL.revokeObjectURL(url)
   }
-  const items = [
-    { label: tl("Duplica"), icon: Copy, run: () => duplicate.mutate() },
-    { label: tl("Esporta"), icon: Download, run: () => void exportProject() },
-    { label: tl("Elimina"), icon: Trash2, danger: true, run: () => { if (window.confirm(tl("Eliminare «{0}»?", project.name))) remove.mutate() } },
-  ]
+  const mode = modeOfEngine(project.engine)
   return (
-    <div className="relative" onClick={(event) => event.stopPropagation()}>
-      <button type="button" onClick={() => setOpen((v) => !v)} aria-label={tl("Altre azioni")} className="flex h-8 w-8 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-white/10">
-        <MoreHorizontal className="h-5 w-5" />
-      </button>
-      {open && (
-        <>
-          <div className="fixed inset-0 z-20" onClick={() => setOpen(false)} />
-          <div className="ds-popover absolute right-0 top-full z-30 mt-1 w-40 rounded-2xl p-1.5 shadow-xl">
-            {items.map((item) => (
-              <button key={item.label} type="button" onClick={() => { setOpen(false); item.run() }}
-                className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-sm font-medium hover:bg-slate-100 dark:hover:bg-white/10 ${item.danger ? 'text-red-600' : 'text-slate-700'}`}>
-                <item.icon className="h-4 w-4" />{item.label}
-              </button>
-            ))}
-          </div>
-        </>
-      )}
-    </div>
+    <LibraryCard title={project.name} onOpen={onOpen} preview={<Collage project={project} />}
+      meta={`${MODE_LABEL[mode]} · ${project.class_count} ${tl("classi ·")} ${project.sample_count} ${tl("esempi")} · ${relative(project.updated_at)}`}
+      pills={<LibraryPill>{project.accuracy !== null ? `${tl("Affidabilità ~")}${Math.round(project.accuracy * 100)}%` : tl("Servono più esempi")}</LibraryPill>}
+      actions={[
+        { label: tl("Duplica"), icon: <Copy />, onClick: () => duplicate.mutate() },
+        { label: tl("Esporta"), icon: <Download />, onClick: () => void exportProject() },
+        { label: tl("Elimina"), icon: <Trash2 />, danger: true, onClick: () => { if (window.confirm(tl("Eliminare «{0}»?", project.name))) remove.mutate() } },
+      ]} />
   )
 }
 
@@ -126,6 +110,9 @@ export default function MLLabLibrary({ onOpen, onNew, onImported }: { onOpen: (i
   const query = useQuery({ queryKey: ['ml-lab', 'projects'], queryFn: async () => (await mlLabApi.list()).data.projects })
   const refresh = () => qc.invalidateQueries({ queryKey: ['ml-lab', 'projects'] })
   const projects = query.data ?? []
+  const [search, setSearch] = useState('')
+  const needle = search.trim().toLocaleLowerCase('it')
+  const visible = needle ? projects.filter((p) => p.name.toLocaleLowerCase('it').includes(needle)) : projects
 
   const importFile = async (file: File) => {
     try {
@@ -146,81 +133,20 @@ export default function MLLabLibrary({ onOpen, onNew, onImported }: { onOpen: (i
     </>
   )
 
-  if (query.isLoading) return <div className="flex justify-center py-24"><Loader2 className="h-6 w-6 animate-spin text-slate-400" /></div>
-
-  // ── first visit: a centred, explanatory welcome instead of an empty grid ──
-  if (projects.length === 0) {
-    const steps = [
-      { icon: Plus, color: '#7b69c9', title: tl("Crea le classi"), text: tl("Dai un nome a ciò che vuoi riconoscere: penne, quaderni, foglie…") },
-      { icon: Camera, color: '#3ea9f4', title: tl("Mostra degli esempi"), text: tl("Con la webcam o con le tue foto: bastano 5–10 esempi per classe.") },
-      { icon: Zap, color: '#e85c8d', title: tl("Provalo dal vivo"), text: tl("Il modello si addestra da solo in un attimo e ti dice cosa vede.") },
-    ]
-    return (
-      <div className="mx-auto flex min-h-[calc(100vh-9rem)] max-w-4xl flex-col items-center justify-center px-4 py-10 text-center">
-        {importInput}
-        <div className="relative mb-7 flex items-center justify-center" aria-hidden>
-          <span className="ds-squircle -mr-3 flex h-16 w-16 -rotate-6 items-center justify-center text-white shadow-lg" style={{ background: '#3ea9f4' }}><Camera className="h-7 w-7" strokeWidth={1.7} /></span>
-          <span className="ds-squircle relative z-10 flex h-24 w-24 items-center justify-center text-white shadow-xl" style={{ background: '#7b69c9' }}><Brain className="h-11 w-11" strokeWidth={1.6} /></span>
-          <span className="ds-squircle -ml-3 flex h-16 w-16 rotate-6 items-center justify-center text-white shadow-lg" style={{ background: '#e85c8d' }}><Sparkles className="h-7 w-7" strokeWidth={1.7} /></span>
-        </div>
-        <SectionHeading section="/teacher/ml-lab" className="text-3xl font-semibold tracking-tight text-slate-900" subtitle={<>{tl("Crea il tuo primo classificatore: oggetti, posizioni del corpo o gesti delle mani. Mostragli alcuni esempi e vedrai l'intelligenza artificiale imparare in tempo reale. I progetti che crei restano salvati qui.")}</>} subtitleClassName="mt-3 max-w-xl text-base text-slate-500">{tl("Insegna al computer a riconoscere immagini, pose e gesti")}</SectionHeading>
-        <div className="mt-7 flex flex-wrap items-center justify-center gap-3">
-          <Button tone="accent" surface="solid" size="lg" className="h-12 rounded-2xl px-7 text-base" onClick={startNew}><Plus className="h-5 w-5" /> {tl("Crea il primo progetto")}</Button>
-          <Button tone="neutral" surface="outline" size="lg" className="h-12 rounded-2xl px-6" onClick={() => fileInput.current?.click()}><Upload className="h-4 w-4" /> {tl("Importa un progetto")}</Button>
-        </div>
-        <ol className="mt-12 grid w-full gap-4 text-left sm:grid-cols-3">
-          {steps.map((step, index) => (
-            <li key={step.title} className="ui-card flex flex-col gap-3 p-5">
-              <div className="flex items-center gap-3">
-                <span className="ds-squircle flex h-11 w-11 shrink-0 items-center justify-center text-white" style={{ background: step.color }}><step.icon className="h-5 w-5" strokeWidth={1.8} /></span>
-                <span className="text-xs font-semibold text-slate-400">{tl("Passo")} {index + 1}</span>
-              </div>
-              <h2 className="text-base font-semibold text-slate-900">{step.title}</h2>
-              <p className="text-sm leading-relaxed text-slate-500">{step.text}</p>
-            </li>
-          ))}
-        </ol>
-      </div>
-    )
-  }
-
   return (
-    <div className="mx-auto max-w-6xl px-4 py-8">
+    <LibraryPage>
       {importInput}
-      <div className="mb-7 flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <SectionHeading section="/teacher/ml-lab" className="text-2xl font-semibold text-slate-900" subtitle={<>{tl("I tuoi progetti: aprine uno per continuare ad addestrarlo o per provarlo dal vivo, oppure creane uno nuovo.")}</>} subtitleClassName="mt-1 max-w-2xl text-sm text-slate-500">{tl("Lab ML · Immagini, pose e gesti")}</SectionHeading>
-        </div>
-        <div className="flex items-center gap-2">
-          <Button tone="neutral" surface="outline" onClick={() => fileInput.current?.click()}><Upload className="h-4 w-4" /> {tl("Importa")}</Button>
-          <Button tone="accent" surface="solid" onClick={startNew}><Plus className="h-4 w-4" /> {tl("Nuovo progetto")}</Button>
-        </div>
-      </div>
-
-      <div className="ds-well grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-        <button type="button" onClick={startNew} className="group flex min-h-[15rem] flex-col items-center justify-center gap-3 rounded-3xl ds-well-tile text-slate-500 transition hover:border-[var(--app-accent,#7c3aed)] hover:text-[var(--app-accent,#7c3aed)] dark:border-white/20">
-          <span className="ds-squircle flex h-14 w-14 items-center justify-center bg-slate-100 transition group-hover:bg-[var(--app-accent,#7c3aed)] group-hover:text-white dark:bg-white/10"><Plus className="h-6 w-6" /></span>
-          <span className="text-sm font-semibold">{tl("Nuovo progetto")}</span>
-        </button>
-        {projects.map((project) => (
-          <article key={project.id} onClick={() => onOpen(project.id)} className="ui-card group flex cursor-pointer flex-col gap-3 p-4 transition hover:-translate-y-0.5 hover:shadow-lg">
-            <Collage project={project} />
-            <div className="flex items-start gap-2">
-              <div className="min-w-0 flex-1">
-                <h3 className="truncate text-base font-semibold text-slate-900" title={project.name}>{project.name}</h3>
-                <p className="mt-0.5 text-xs text-slate-500"><span className="font-semibold" style={{ color: MODE_META[modeOfEngine(project.engine)].color }}>{MODE_LABEL[modeOfEngine(project.engine)]}</span> · {project.class_count} {tl("classi ·")} {project.sample_count} {tl("esempi")}</p>
-              </div>
-              <ProjectMenu project={project} onChanged={refresh} />
-            </div>
-            <div className="mt-auto flex items-center justify-between gap-2 text-[11px]">
-              {project.accuracy !== null
-                ? <span className={`rounded-full px-2.5 py-1 font-semibold ${project.accuracy >= 0.85 ? 'bg-emerald-100 text-emerald-700' : project.accuracy >= 0.65 ? 'bg-amber-100 text-amber-700' : 'bg-rose-100 text-rose-700'}`} title={tl("Stima su foto non usate per l'addestramento")}>{tl("Affidabilità ~")}{Math.round(project.accuracy * 100)}%</span>
-                : <span className="rounded-full bg-slate-100 px-2.5 py-1 font-semibold text-slate-500 dark:bg-white/10">{tl("Servono più esempi")}</span>}
-              <span className="text-slate-400">{tl("Aggiornato")} {relative(project.updated_at)}</span>
-            </div>
-          </article>
-        ))}
-      </div>
-    </div>
+      <LibraryHeader section="/teacher/ml-lab" title={tl("Lab ML")} onNew={startNew}
+        subtitle={tl("Insegna al computer a riconoscere immagini, pose, gesti ed espressioni: mostragli alcuni esempi e guardalo imparare in tempo reale.")}
+        actions={<Button type="button" variant="outline" density="roomy" onClick={() => fileInput.current?.click()}><Upload /> {tl("Importa")}</Button>} />
+      {projects.length > 0 && <LibrarySearch value={search} onValueChange={setSearch} placeholder={tl("Cerca progetti...")} />}
+      {query.isLoading ? <LibraryLoading /> : projects.length === 0 ? (
+        <LibraryEmpty icon={<Brain />} title={tl("Crea il tuo primo classificatore")} onClick={startNew}>
+          {tl("Crea le classi, mostra 5–10 esempi per classe con la webcam o con le tue foto e provalo dal vivo.")}
+        </LibraryEmpty>
+      ) : visible.length === 0 ? <LibraryEmpty title="" query={search} /> : (
+        <LibraryGrid>{visible.map((project) => <ProjectCard key={project.id} project={project} onOpen={() => onOpen(project.id)} onChanged={refresh} />)}</LibraryGrid>
+      )}
+    </LibraryPage>
   )
 }

@@ -2,8 +2,7 @@ import { motion, useReducedMotion } from 'framer-motion'
 import { useSlideRailDrag } from '@/hooks/useSlideRailDrag'
 import { rememberSlide, recalledSlideIndex } from '@/lib/slideNavigation'
 import { useAuthStore } from '@/stores/auth'
-import { SearchPill } from '@/design/primitives/SearchPill'
-import { SectionHeading } from '@/design/primitives/SectionHeading'
+import { LibraryEmpty, LibraryHeader, LibrarySearch, SegmentedControl } from '@/design'
 import { useState, useRef, useEffect, useCallback } from 'react'
 import { Button } from '@/components/ui/button'
 import {
@@ -20,7 +19,7 @@ import { createShapeBlock, applyStyleToBlocks, applyBlockGroupReplacement, block
 import { RichTextEditor } from '@/components/RichTextEditor'
 import { UnifiedToolbar } from '@/components/UnifiedToolbar'
 import { DocumentEditorHeader, HeaderExportMenu, HeaderAssistantButton, HeaderIconButton, HeaderPageSetupMenu, HeaderToolDivider } from '@/components/documents/DocumentEditorHeader'
-import { DEFAULT_PAGE_SETUP, documentRow, documentRulingBackground, documentUsableHeight, pageDimensions, readDocumentAgentPreference, readPageSetup, saveDocumentAgentPreference, withPageBreaks, type PageSetup } from '@/lib/documentPage'
+import { DEFAULT_DOCUMENT_MARGINS, DEFAULT_PAGE_SETUP, documentRow, documentRulingBackground, documentUsableHeight, pageDimensions, readDocumentAgentPreference, readDocumentMargins, readPageSetup, saveDocumentAgentPreference, withPageBreaks, type PageSetup } from '@/lib/documentPage'
 import { DOCUMENT_TARGETS, takeHandoff } from '@/lib/platformHandoff'
 import DocumentAgentChat, { type DocumentAssistContext } from '@/components/documents/DocumentAgentChat'
 import DocumentPageWidget from '@/components/documents/DocumentPageWidget'
@@ -39,6 +38,8 @@ import { useResourcePresence } from '@/hooks/useResourcePresence'
 import PresenceAvatars from '@/components/PresenceAvatars'
 import SlideStyleDialog from '@/components/presentation/SlideStyleDialog'
 import DocumentCreateRow from '@/components/documents/DocumentCreateRow'
+import AuthenticatedWritingBar from '@/components/documents/AuthenticatedWritingBar'
+import { authenticatedWritingApi } from '@/lib/authenticatedWriting'
 import { NewSlideDialog } from '@/components/documents/NewSlideDialog'
 import { withImage, createSlideAt, withSlideBlocks, type DeckTheme, type RenderedDeck, type StudioSlide } from '@/lib/presentationStudio'
 import DocumentCard from '@/components/documents/DocumentCard'
@@ -52,7 +53,6 @@ import { isNativeUndoTarget, useUndoHistory } from '@/hooks/useUndoHistory'
 import {
   PASTEL_ICON_BACKGROUNDS,
   PASTEL_ICON_TEXT,
-  PASTEL_SURFACES,
   type PastelTone,
 } from '@/design/themes/pastelSurfaces'
 import { tl } from '@/i18n/tl'
@@ -136,6 +136,9 @@ interface DraftDocument {
   contentJson: string
   /** contentJson is a thumbnail-sized stand-in: fetch the full draft before opening it. */
   lite?: boolean
+  /** «Scrittura autenticata»: keyboard-only, no AI, writing log on the server. */
+  authenticated?: boolean
+  sealedAt?: string | null
 }
 
 interface DocumentDraftVersion {
@@ -260,6 +263,9 @@ export default function TeacherDocumentsPage() {
   // Sidebar State
   const [storedDocuments, setStoredDocuments] = useState<StoredDocument[]>([])
   const [draftDocuments, setDraftDocuments] = useState<DraftDocument[]>([])
+  const activeDraft = draftId ? draftDocuments.find(item => item.id === draftId) : undefined
+  const authenticatedMode = Boolean(activeDraft?.authenticated)
+  const authenticatedSealed = Boolean(activeDraft?.sealedAt)
   const [docSearch, setDocSearch] = useState('')
   const [docTypeFilter, setDocTypeFilter] = useState<'all' | 'document' | 'presentation' | 'sheet' | 'canvas'>('all')
   const [catalogRefreshKey, setCatalogRefreshKey] = useState(0)
@@ -295,7 +301,7 @@ export default function TeacherDocumentsPage() {
   }, [mode, slideHistory])
   const [scale, setScale] = useState(1)
   const [docScale, setDocScale] = useState(1)
-  const [docMargins, setDocMargins] = useState({ vertical: 56, horizontal: 56 })
+  const [docMargins, setDocMargins] = useState(DEFAULT_DOCUMENT_MARGINS)
   const [pageSetup, setPageSetup] = useState<PageSetup>(DEFAULT_PAGE_SETUP)
   const docPage = pageDimensions(pageSetup)
   // Baseline grid: one row = the document line spacing; each sheet holds a whole number of rows.
@@ -619,6 +625,8 @@ export default function TeacherDocumentsPage() {
       canvasContent: DEFAULT_CANVAS_CONTENT,
       webUrl: '',
     })
+    setDocMargins(DEFAULT_DOCUMENT_MARGINS)
+    setPageSetup(DEFAULT_PAGE_SETUP)
     setMode('document')
     setCurrentSlideIndex(0)
     setSelectedBlockId(null)
@@ -832,6 +840,8 @@ export default function TeacherDocumentsPage() {
           type: res.data.doc_type,
           updatedAt: res.data.updated_at,
           contentJson: res.data.content_json,
+          authenticated: Boolean(res.data.authenticated),
+          sealedAt: res.data.sealed_at ?? null,
         }
         setDraftDocuments(prev => [updated, ...prev.filter(d => d.id !== updated.id)])
       } else {
@@ -851,6 +861,8 @@ export default function TeacherDocumentsPage() {
           type: res.data.doc_type,
           updatedAt: res.data.updated_at,
           contentJson: res.data.content_json,
+          authenticated: Boolean(res.data.authenticated),
+          sealedAt: res.data.sealed_at ?? null,
         }
         setDraftDocuments(prev => [created, ...prev.filter(d => d.id !== created.id)])
       }
@@ -1021,6 +1033,8 @@ export default function TeacherDocumentsPage() {
           updatedAt: d.updated_at,
           contentJson: d.content_json,
           lite: Boolean(d.lite),
+          authenticated: Boolean(d.authenticated),
+          sealedAt: d.sealed_at ?? null,
         }))
         setDraftDocuments(drafts)
       } catch (e) {
@@ -1218,12 +1232,7 @@ export default function TeacherDocumentsPage() {
         setDraftId(null)
         draftIdRef.current = null
         setPageSetup(readPageSetup(content.page))
-        if (content.margins) {
-          setDocMargins({
-            vertical: content.margins.vertical ?? content.margins.top ?? 56,
-            horizontal: content.margins.horizontal ?? content.margins.left ?? 56,
-          })
-        }
+        setDocMargins(readDocumentMargins(content.margins))
         setDocument({
           id: doc.id,
           title: doc.title,
@@ -1289,6 +1298,18 @@ export default function TeacherDocumentsPage() {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchParams, storedDocuments, draftDocuments])
+
+  const createAuthenticatedDocument = async () => {
+    try {
+      const { data } = await authenticatedWritingApi.create('teacher', { title: tl("Scrittura autenticata") })
+      const created: DraftDocument = { id: data.id, title: data.title, type: data.doc_type, updatedAt: data.updated_at, contentJson: data.content_json, authenticated: true, sealedAt: null }
+      setDraftDocuments(previous => [created, ...previous])
+      setDocumentAgentOpen(false)
+      loadDraft(created)
+    } catch (error: any) {
+      toast({ title: tl("Impossibile creare il documento"), description: error?.response?.data?.detail || error?.message, variant: 'destructive' })
+    }
+  }
 
   const loadDraft = (doc: DraftDocument) => {
     if (doc.lite) {
@@ -1386,12 +1407,7 @@ export default function TeacherDocumentsPage() {
         setDraftId(doc.id)
         draftIdRef.current = doc.id
         setPageSetup(readPageSetup(content.page))
-        if (content.margins) {
-          setDocMargins({
-            vertical: content.margins.vertical ?? content.margins.top ?? 56,
-            horizontal: content.margins.horizontal ?? content.margins.left ?? 56,
-          })
-        }
+        setDocMargins(readDocumentMargins(content.margins))
         setDocument({
           id: doc.id,
           title: doc.title,
@@ -2024,14 +2040,11 @@ export default function TeacherDocumentsPage() {
             />
           )}
           <input ref={documentFileInputRef} type="file" multiple accept={DOCUMENT_IMPORT_ACCEPT} className="hidden" onChange={(event) => void importDocumentFiles(Array.from(event.target.files || []))} />
-          <div className="ds-frame-header hidden h-14 items-center px-6 md:flex">
-            <div className="flex items-center gap-2">
-              <SectionHeading section="/teacher/documents" compact className="text-base font-semibold text-slate-800">{isEnglish ? 'Documents' : 'Documenti'}</SectionHeading>
-            </div>
-          </div>
-
-          <div className="flex-1 overflow-y-auto p-4 md:p-6">
-            <div className="mx-auto max-w-6xl space-y-6 md:space-y-7">
+          <div className="flex-1 overflow-y-auto">
+            <div className="mx-auto max-w-[1400px] space-y-6 px-5 py-7 md:space-y-7 md:px-8">
+              <LibraryHeader section="/teacher/documents" title={isEnglish ? 'Documents' : 'Documenti'}
+                subtitle={isEnglish ? 'Documents, presentations, tables and boards: write them with the assistant, share them with a session, import Word, PowerPoint and PDF files.'
+                  : 'Documenti, presentazioni, tabelle e lavagne: scrivili con l’assistente, condividili con una sessione, importa file Word, PowerPoint e PDF.'} />
 
               <DocumentCreateRow
                 isEnglish={isEnglish}
@@ -2041,30 +2054,21 @@ export default function TeacherDocumentsPage() {
                 onNewPresentation={() => setShowPresentationStudio(true)}
                 onNewSheet={createNewSheet}
                 onBrowseFiles={() => documentFileInputRef.current?.click()}
+                onNewAuthenticated={createAuthenticatedDocument}
               />
 
               {/* Search */}
               {(draftDocuments.length > 0 || storedDocuments.length > 0) && (
-                <div className="flex max-w-2xl flex-col gap-2 sm:flex-row">
-                  <SearchPill placeholder={isEnglish ? 'Search documents...' : 'Cerca documenti...'} value={docSearch} onValueChange={setDocSearch} className="min-w-0 flex-1" />
-                  <select value={docTypeFilter} onChange={event => setDocTypeFilter(event.target.value as typeof docTypeFilter)} aria-label={isEnglish ? 'Filter by type' : 'Filtra per tipo'} className="h-11 px-4 text-sm font-semibold text-slate-700 focus:outline-none">
-                    <option value="all">{isEnglish ? 'All types' : 'Tutti i tipi'}</option><option value="document">{isEnglish ? 'Documents' : 'Documenti'}</option><option value="presentation">{isEnglish ? 'Presentations' : 'Presentazioni'}</option><option value="sheet">{isEnglish ? 'Tables' : 'Tabelle'}</option><option value="canvas">{isEnglish ? 'Boards' : 'Lavagne'}</option>
-                  </select>
-                </div>
+                <LibrarySearch value={docSearch} onValueChange={setDocSearch} placeholder={isEnglish ? 'Search documents...' : 'Cerca documenti...'} className="!mb-0">
+                  <SegmentedControl label={isEnglish ? 'Filter by type' : 'Filtra per tipo'} value={docTypeFilter} onChange={(value) => setDocTypeFilter(value)}
+                    options={[{ value: 'all', label: isEnglish ? 'All' : 'Tutti' }, { value: 'document', label: isEnglish ? 'Documents' : 'Documenti' }, { value: 'presentation', label: isEnglish ? 'Presentations' : 'Presentazioni' }, { value: 'sheet', label: isEnglish ? 'Tables' : 'Tabelle' }, { value: 'canvas', label: isEnglish ? 'Boards' : 'Lavagne' }]} />
+                </LibrarySearch>
               )}
 
               {draftDocuments.length === 0 && storedDocuments.length === 0 && (
-                <div className={`flex flex-col items-center justify-center py-24 text-center rounded-[28px] shadow-sm ${PASTEL_SURFACES.slate}`}>
-                  <div className="w-20 h-20 rounded-[24px] bg-slate-100 flex items-center justify-center mb-5">
-                    <FileText className="h-10 w-10 text-slate-500" />
-                  </div>
-                  <h3 className="text-lg font-semibold text-slate-700 mb-1">{isEnglish ? 'No documents yet' : 'Nessun documento'}</h3>
-                  <p className="text-sm text-slate-400 mb-6">{isEnglish ? 'Create a document or a presentation to get started' : 'Crea un documento oppure una presentazione per iniziare'}</p>
-                  <Button onClick={() => setShowPresentationStudio(true)}>
-                    <Plus className="h-4 w-4 mr-2" />
-                    {isEnglish ? 'Create presentation' : 'Crea presentazione'}
-                  </Button>
-                </div>
+                <LibraryEmpty icon={<FileText />} title={isEnglish ? 'Create your first document' : 'Crea il tuo primo documento'} onClick={createNewDocument}>
+                  {isEnglish ? 'Or pick a presentation, a table or a board above, or drop a file here.' : 'Oppure scegli sopra una presentazione, una tabella o una lavagna, o trascina qui un file.'}
+                </LibraryEmpty>
               )}
 
               <div className={(draftDocuments.length > 0 || storedDocuments.length > 0) ? 'ds-well space-y-7' : ''}>
@@ -2347,12 +2351,21 @@ export default function TeacherDocumentsPage() {
               {(mode === 'document' || mode === 'slides') && (
                 <>
                   <HeaderToolDivider />
-                  <HeaderAssistantButton open={documentAgentOpen} onClick={() => setDocumentAgentOpen(value => !value)} label={isEnglish ? 'Assistant' : 'Assistente'} />
+                  {!authenticatedMode && <HeaderAssistantButton open={documentAgentOpen} onClick={() => setDocumentAgentOpen(value => !value)} label={isEnglish ? 'Assistant' : 'Assistente'} />}
                 </>
               )}
             </>
           )}
-          primary={activeStudentSubmissionId ? (
+          primary={mode === 'document' && authenticatedMode && draftId ? (
+            <AuthenticatedWritingBar
+              role="teacher"
+              draftId={draftId}
+              editor={editor}
+              sealedAt={activeDraft?.sealedAt ?? null}
+              onBeforeSeal={() => teacherApi.updateDocumentDraft(draftId, buildDraftPayload())}
+              onSealed={(sealedAt) => setDraftDocuments(previous => previous.map(item => item.id === draftId ? { ...item, sealedAt } : item))}
+            />
+          ) : activeStudentSubmissionId ? (
             <span className="rounded-full bg-amber-100 px-3 py-1.5 text-[11px] font-semibold text-amber-800">
               {isEnglish ? 'Changes are sent to the student' : 'Le modifiche vengono inviate allo studente'}
             </span>
@@ -2404,7 +2417,8 @@ export default function TeacherDocumentsPage() {
             activeBlockEditor={activeBlockEditor}
             snapOptions={snapOptions}
             onChangeSnapOptions={setSnapOptions}
-            onOpenAIAssist={() => setDocumentAgentOpen(true)}
+            allowAI={!authenticatedMode}
+            onOpenAIAssist={() => { if (!authenticatedMode) setDocumentAgentOpen(true) }}
             onAIAssistAnchorChange={setAiPanelAnchor}
             layersPanelOpen={layersPanelOpen}
             onToggleLayersPanel={() => setLayersPanelOpen(v => !v)}
@@ -2664,6 +2678,8 @@ export default function TeacherDocumentsPage() {
                       contentClassName="h-full min-h-full max-w-none focus:outline-none p-0 cursor-text [&_.ProseMirror]:min-h-full [&_.ProseMirror]:h-full [&_.ProseMirror]:text-[16px]"
                       aiPanelAnchor={aiPanelAnchor}
                       enableSelectionAssist={false}
+                      authenticated={authenticatedMode}
+                      readOnly={authenticatedSealed}
                       pagination={{
                         pageHeight: docPage.height,
                         pageGap: DOC_PAGE_GAP,
@@ -2787,7 +2803,7 @@ export default function TeacherDocumentsPage() {
             />
           </>)}
           </div>
-          {documentAgentOpen && (mode === 'slides' || mode === 'document') && (
+          {documentAgentOpen && !authenticatedMode && (mode === 'slides' || mode === 'document') && (
             <>
               <button
                 type="button"

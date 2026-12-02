@@ -10,7 +10,7 @@ import logging
 import re
 from typing import Awaitable, Callable, Literal
 
-from pydantic import ConfigDict, Field, model_validator
+from pydantic import ConfigDict, Field, field_validator, model_validator
 
 from app.services.llm_service import LLMResponse
 from app.services.visual_comprehension import _UNSTRUCTURED, DataModel, generate_validated
@@ -27,7 +27,7 @@ COLOR_PATTERN = r"^#[0-9a-fA-F]{6}$"
 MAX_OPS = 60
 MAX_ILLUSTRATIONS = 4
 LIMIT = 20000
-CREATES = ("shape", "text", "note", "frame", "arrow", "line", "plot", "figure", "curve", "formula", "animation", "cluster", "illustration", "quiz", "flashcard", "check")
+CREATES = ("shape", "icon", "game", "text", "note", "frame", "arrow", "line", "plot", "figure", "curve", "formula", "animation", "cluster", "illustration", "quiz", "flashcard", "check")
 
 
 class ImageMeta(DataModel):
@@ -86,7 +86,7 @@ class PlotRiemann(DataModel):
 
 
 class CanvasOp(DataModel):
-    kind: Literal["shape", "text", "note", "frame", "arrow", "line", "plot", "curve", "formula", "animation", "cluster", "illustration",
+    kind: Literal["shape", "icon", "game", "text", "note", "frame", "arrow", "line", "plot", "curve", "formula", "animation", "cluster", "illustration",
                   "figure", "quiz", "flashcard", "check", "label_image", "connect", "update", "delete"] = Field(description=(
         "figure: GRAFICO O DIAGRAMMA DA DATI (torta, barre, linee, istogramma, dispersione, box plot, normale, frazioni, Venn, retta numerica, tabella di verità, albero di probabilità, Vega-Lite, JSXGraph): servono id, x, y e 'spec' = TESTO JSON dello spec; dimensioni facoltative; "
         "label_image: ETICHETTA AUTOMATICAMENTE i componenti di un'immagine (schema, oggetto, organismo, circuito, mappa...): servono 'on' = id dell'immagine e, facoltativo, 'text' = su cosa concentrarsi; "
@@ -102,6 +102,10 @@ class CanvasOp(DataModel):
         "formula: formula matematica; in 'text' il LaTeX (es. \\frac{-b\\pm\\sqrt{b^2-4ac}}{2a}), in 'expr' (facoltativo) la stessa scritta in testo semplice (es. y=3x^2+3) se è una funzione disegnabile; "
         "plot: grafico cartesiano di y=f(x) (assi, tacche, curva esatta, punti notevoli) dentro il riquadro x,y,w,h; "
         "curve: curva liscia che passa per i punti 'points' (coordinate del mondo), per disegni a mano come spirali o onde; "
+        "game: MINI GIOCO INTERATTIVO sulla lavagna (oggetti da cliccare e trascinare, regole, feedback, ragionamento passo passo): servono id, x, y e 'brief' "
+        "(il progetto del gioco); w×h di default 720×480; un programmatore dedicato lo costruisce dal brief. Per modificarne uno: 'update' con target e 'brief'; "
+        "icon: PITTOGRAMMA grande e colorato (un'emoji su una tessera tonda dai colori chiari) per dare un riferimento visivo immediato: servono id, x, y e 'icon' = UNA emoji; "
+        "w = lato (48-200, default 96), 'fill' = colore chiaro della tessera; mettilo accanto o sopra a ciò che rappresenta; "
         "shape: forma geometrica; text: testo libero; note: post-it; frame: riquadro/sezione con titolo; "
         "arrow/line: freccia o linea libera dentro il riquadro x,y,w,h (dall'angolo in alto a sinistra a quello in basso a destra, "
         "flip_x/flip_y per le altre diagonali); connect: freccia incollata tra due elementi (from_id→to_id); "
@@ -113,10 +117,11 @@ class CanvasOp(DataModel):
     y: float | None = Field(default=None, ge=-LIMIT, le=LIMIT)
     w: float | None = Field(default=None, ge=0.5, le=4000)
     h: float | None = Field(default=None, ge=0.5, le=4000)
-    brief: str | None = Field(default=None, max_length=2500, description="animation: il piano dell'animazione (cosa si vede, fase per fase, con i valori scientifici corretti); con 'update' su un'animazione esistente: la modifica richiesta")
+    brief: str | None = Field(default=None, max_length=6000, description="game: il progetto del gioco; animation: il piano dell'animazione (cosa si vede, fase per fase, con i valori scientifici corretti); con 'update' su un'animazione o un gioco esistente: la modifica richiesta")
     on: str | None = Field(default=None, pattern=ID_PATTERN, description="Annotazione su un'immagine: id dell'elemento immagine; con 'on' x, y, w, h sono PERCENTUALI (0-100) dell'immagine, origine in alto a sinistra")
     opacity: float | None = Field(default=None, ge=0.05, le=1, description="Opacità del riempimento di una forma (es. 0.25 per evidenziare senza coprire)")
     text: str | None = Field(default=None, max_length=1200)
+    icon: str | None = Field(default=None, max_length=16, description="icon: UNA emoji (es. 🍎, 📦, 🏷️, ⚡, 🌍) mostrata grande su una tessera tonda")
     font_size: float | None = Field(default=None, ge=8, le=96)
     fill: str | None = Field(default=None, pattern=COLOR_PATTERN)
     stroke: str | None = Field(default=None, pattern=COLOR_PATTERN, description="Colore della freccia o della linea; per le forme OMETTILO (il bordo è in automatico in tono con lo sfondo, poco più scuro)")
@@ -150,6 +155,13 @@ class CanvasOp(DataModel):
     guided: bool | None = Field(default=None, description="figure/plot: modalità guidata, mostra il supporto visivo ma non i risultati calcolati (obbligatoria in modalità socratica)")
     spec: str | None = Field(default=None, max_length=70000, description="figure: spec JSON (con \"fig\" = pie|bar|line|histogram|scatter|boxplot|normal|fraction|venn|numberline|truth_table|tree|vega|jsxgraph); con update su una figura: lo spec completo aggiornato")
     points: list[list[float]] | None = Field(default=None, max_length=60, description="curve: lista di coppie [x, y] in pixel del mondo, almeno 3")
+
+
+    @field_validator("brief", mode="before")
+    @classmethod
+    def _clip_brief(cls, value):
+        # A long game/animation plan is a good plan: keep it (cut) instead of failing the whole turn.
+        return value[:6000] if isinstance(value, str) else value
 
 
 class CanvasReply(DataModel):
@@ -203,6 +215,12 @@ class CanvasReply(DataModel):
             elif op.kind == "check":
                 if not op.id or op.x is None or op.y is None or not op.text or not op.expected:
                     raise ValueError("check richiede id, x, y, text (domanda) ed expected (risposta attesa)")
+            elif op.kind == "game":
+                if not op.id or op.x is None or op.y is None or not op.brief:
+                    raise ValueError("game richiede id, x, y e brief")
+            elif op.kind == "icon":
+                if not op.id or op.x is None or op.y is None or not (op.icon or "").strip():
+                    raise ValueError("icon richiede id, x, y e 'icon' (una emoji)")
             elif op.kind == "curve":
                 if not op.id or not op.points or len(op.points) < 3 or any(len(p) != 2 for p in op.points):
                     raise ValueError("curve richiede id e almeno 3 punti [x, y]")
@@ -325,7 +343,7 @@ BRAINSTORMING E DESIGN THINKING COLLETTIVO (lavagne con post-it, testi, immagini
 - RIASSUMERE: crea un 'frame' «Sintesi» nella zona libera con un 'text' titolo (bold, 20-24 px) e 3-6 'note' o 'text' con i punti chiave
   (frasi brevi, cita il tema e quante idee lo sostengono); segnala tensioni, idee in disaccordo e domande aperte.
 - INFOGRAFICA: un 'frame' largo (~900-1200 px) nella zona libera con: titolo 'text' bold 28 px; sottotitolo 16 px; 3-6 schede 'shape'
-  rounded-rect 240×160 affiancate su una griglia regolare, ognuna con un'emoji iniziale, il tema in poche parole e una riga di spiegazione
+  rounded-rect 240×160 affiancate su una griglia regolare, ognuna con un pittogramma 'icon' (w 72) in alto e un'emoji iniziale nel testo, il tema in poche parole e una riga di spiegazione
   (colori chiari diversi per tema, bordo scuro coerente); se c'è un numero significativo (quante idee per tema) mettilo in grande;
   'connect' solo se rappresentano un flusso o una causa. Facoltativa UNA 'illustration' come immagine di copertina.
 - SPIEGARE CON UN'ANIMAZIONE i concetti emersi: un 'animation' il cui 'brief' è una ANIMAZIONE CONCETTUALE (non scientifica): parole chiave
@@ -347,6 +365,28 @@ SPIEGAZIONE E PROBLEM POSING (l'utente chiede di spiegare un fenomeno o un conce
      check 340×270, distanza 30 px; la sezione le contiene con 30 px di margine e 60 px in alto per il titolo.
 - Le domande verificano comprensione e applicazione, non la memoria di dettagli; lingua adatta all'età indicata dal contesto; una sola risposta giusta salvo indicazione.
 - Se la richiesta è solo una domanda informativa breve (una definizione, un dato) rispondi nel messaggio e aggiungi al massimo una flashcard.
+MINI GIOCHI INTERATTIVI: quando l'utente chiede un gioco, una simulazione da provare, «voglio cliccare / trascinare / provare io», oppure un enigma
+di logica o probabilità che si capisce FACENDO (scatole ed etichette, porte di Monty Hall, pesate con la bilancia, estrazioni da un'urna, ordinamenti,
+abbinamenti, classificazioni, percorsi), crea UN 'game' nella ZONA LIBERA (w 720, h 480; 960×600 se la scena è ricca) con un 'brief' DETTAGLIATO in italiano:
+  1) obiettivo didattico e consegna per il giocatore; 2) oggetti in scena con emoji e colori (es. tre scatole 📦 chiuse, tre etichette 🏷️ «Mele», «Pere», «Mele e pere»
+  attaccate in modo SBAGLIATO); 3) stato nascosto e come si randomizza a ogni partita restando coerente con il problema; 4) interazioni (clic su una scatola = pesca un frutto
+  🍎/🍐 che compare sopra di lei; trascina un'etichetta su una scatola per riattaccarla; «Verifica»); 5) vincoli fatti rispettare (un solo frutto per scatola);
+  6) feedback a ogni azione e verifica finale ✅/❌ con «Rigioca»; 7) pannello «Ragionamento» passo passo legato a ciò che il giocatore ha visto (es. «Ho pescato una 🍎
+  dalla scatola con scritto Mele e pere: l'etichetta è sbagliata, quindi non è mista → contiene solo mele») e pannello «Cosa sappiamo» con le possibilità ancora aperte e le loro
+  probabilità che si aggiornano dopo ogni pescata (incertezza che si riduce); 8) cosa NON va svelato prima che il giocatore provi.
+  Accanto al gioco (40 px) puoi mettere un 'frame' breve con l'idea chiave o 1-2 card di verifica; nel messaggio spiega come si gioca. Non ricostruire il gioco con forme statiche.
+  In modalità socratica il gioco non mostra la soluzione: il «Ragionamento» dà indizi graduati e si sblocca solo dopo un tentativo.
+GRAFICA, ICONE ED EMOJI (sempre, anche in modalità socratica): una lavagna didattica deve farsi capire a colpo d'occhio, non sembrare un foglio di calcolo.
+- Dai a OGNI concetto, categoria, oggetto o personaggio un'emoji pertinente e concreta, sempre la STESSA per la stessa cosa in tutta la lavagna (legenda implicita):
+  es. 🍎 mele, 🍐 pere, 🍎🍐 miste, 📦 scatola, 🏷️ etichetta, ✅/❌ vero/falso, ❓ incognita, 💡 idea/indizio, ⚠️ attenzione, 🔁 ciclo, ⏱️ tempo, 🌡️ temperatura,
+  ⚡ energia/elettricità, 🧪 esperimento, 🌍 Terra/ambiente, ☀️ Sole/luce, 💧 acqua, 🌱 pianta, 🧬 DNA, 🦠 cellula/batterio, 🧠 mente, 👥 persone, 💶 denaro, 📈 crescita, 📉 calo, 🎯 obiettivo, 🔑 chiave/concetto chiave.
+- Mettila all'INIZIO del testo («🍎 Mele»): nei titoli di sezioni e forme, nei post-it, nelle schede dell'infografica, nelle intestazioni di righe e colonne di tabelle e 'fillin'
+  (es. "corner":"📦 Scatola", "columns":["🏷️ Etichetta","🔍 Contenuti possibili"], righe "📦 Scatola 1"), nelle opzioni dei quiz quando aiuta a distinguerle e nei fronti delle flashcard.
+  Nei valori dati di una tabella usa emoji + parola («🍎 Mele»); nelle RISPOSTE ATTESE ('a', 'expected', 'correct') niente emoji: lo studente scrive parole.
+- Per gli elementi chiave di uno schema, di un'infografica o di un problema aggiungi anche 1-6 op 'icon' (pittogrammi grandi, w 72-120) accanto o sopra a ciò che rappresentano,
+  allineati sulla griglia, con lo stesso colore chiaro della scheda/tema a cui appartengono; in un problema con oggetti concreti (scatole, frutti, monete, animali, veicoli)
+  mostra gli oggetti come icone disposte come nella situazione reale (es. tre 📦 in fila, ciascuna con il suo cartellino 🏷️ sotto).
+- Misura: una emoji per etichetta (al massimo due se rappresentano una combinazione), niente decorazioni senza significato, niente emoji in formule e grafici.
 Il 3D interattivo non è ancora disponibile: se richiesto, dillo brevemente e offri la migliore alternativa (schema statico o animazione)."""
 
 

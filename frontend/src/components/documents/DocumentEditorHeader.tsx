@@ -2,6 +2,7 @@ import { SectionIllustration } from '@/design/primitives/SectionHeading'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { ChevronLeft, Download, Loader2, MessageSquareText, RectangleHorizontal, RectangleVertical, Ruler } from '@/components/icons'
 import { Button } from '@/design'
+import { cn } from '@/lib/utils'
 import { PAGE_SIZE_OPTIONS, type PageSetup } from '@/lib/documentPage'
 import { tl } from '@/i18n/tl'
 import { GoogleWorkspaceExportDialog } from './GoogleWorkspaceExportDialog'
@@ -54,7 +55,7 @@ export function DocumentEditorHeader({
 
   return (
     <div className="relative z-30 flex h-12 shrink-0 items-center gap-2 bg-[var(--ds-surface-raised)] px-2.5 shadow-[inset_0_-1px_0_var(--ds-frame-divider)]">
-      <HeaderIconButton label={backLabel} onClick={onBack}>
+      <HeaderIconButton label={backLabel} onClick={onBack} standalone>
         <ChevronLeft className="h-4 w-4" />
       </HeaderIconButton>
 
@@ -81,7 +82,7 @@ export function DocumentEditorHeader({
       {presence}
 
       {tools && (
-        <div className="flex shrink-0 items-center gap-0.5 rounded-full bg-[var(--ds-control)] p-1 shadow-[var(--ds-shadow-control)]">
+        <div className="ds-toolbar-well flex shrink-0 items-center gap-0.5 rounded-full p-1">
           {tools}
         </div>
       )}
@@ -108,31 +109,33 @@ export function HeaderAssistantButton({ open, onClick, label }: { open: boolean;
   )
 }
 
-export function HeaderIconButton({ label, onClick, active = false, emphasis = false, disabled = false, children }: {
+export function HeaderIconButton({ label, onClick, active = false, emphasis = false, disabled = false, standalone = false, children }: {
   label: string
   onClick: () => void
   active?: boolean
   /** Primary call-to-action tool (e.g. start the presentation): solid violet fill. */
   emphasis?: boolean
   disabled?: boolean
+  /** Outside the tools cluster: sits on its own darker chip (inside the cluster the well is the background). */
+  standalone?: boolean
   children: ReactNode
 }) {
   return (
-    <button
+    <Button
       type="button"
+      tone="neutral"
+      surface="ghost"
+      density="icon"
       onClick={onClick}
       disabled={disabled}
       title={label}
       aria-label={label}
       aria-pressed={active || undefined}
-      className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-35 ${emphasis
-        ? 'bg-[var(--logo-violet-strong)] text-white shadow-[var(--ds-shadow-1)] hover:brightness-110'
-        : active
-        ? 'bg-[image:var(--ds-choice-bg)] text-[var(--logo-violet-strong)] shadow-[var(--ds-shadow-1)]'
-        : 'text-slate-500 hover:bg-[var(--ds-control-hover)] hover:text-slate-900'}`}
+      className={cn('h-8 w-8 shrink-0 rounded-full', standalone && 'ds-toolbar-chip', active && !emphasis && 'ds-selected',
+        emphasis && '!bg-[var(--logo-violet-strong)] !text-white !shadow-[var(--ds-shadow-1)] hover:brightness-110')}
     >
       {children}
-    </button>
+    </Button>
   )
 }
 

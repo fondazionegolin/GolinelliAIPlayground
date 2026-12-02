@@ -15,7 +15,7 @@ from app.models.teacherbot import Teacherbot, TeacherbotStatus, TeacherbotPublic
 from app.models.teacherbot_share_link import TeacherbotShareLink, TeacherbotShareConversation, TeacherbotShareMessage
 from app.models.shared_chat import SharedChatRoom, SharedChatParticipant, SharedChatMessage
 from app.models.inquiry import InquirySession
-from app.models.document_draft import DocumentDraft, DocumentDraftVersion
+from app.models.document_draft import DocumentDraft, DocumentDraftVersion, AuthenticatedWritingBatch
 from app.models.session_canvas import SessionCanvas
 from app.models.template_version import TenantTemplateVersion
 from app.models.alert import ContentAlert

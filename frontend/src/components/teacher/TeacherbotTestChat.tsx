@@ -7,9 +7,10 @@ import { usePromptHistory } from '@/hooks/usePromptHistory'
 import { useAutoGrow } from '@/hooks/useAutoGrow'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Button } from '@/components/ui/button'
-import { ArrowLeft, Send, Bot, Loader2, RefreshCw } from '@/components/icons'
+import { ArrowLeft, Send, Loader2, RefreshCw } from '@/components/icons'
 import { useToast } from '@/components/ui/use-toast'
 import { teacherbotsApi } from '@/lib/api'
+import { TeacherbotGlyph, teacherbotHue } from '@/lib/teacherbotIcons'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { markdownCodeComponents } from '@/components/CodeBlock'
@@ -21,6 +22,11 @@ interface TeacherbotTestChatProps {
   teacherbotId: string
   onBack: () => void
   mode?: 'test' | 'chat'
+  /** Chat mode: the conversation to show; null = a new chat, undefined = the most recent one. */
+  conversationId?: string | null
+  /** Chat mode: called when the chat gets a conversation id (first answer) or is restarted (null). */
+  onConversationChange?: (conversationId: string | null, firstMessage?: string) => void
+  backLabel?: string
 }
 
 interface Message {
@@ -33,7 +39,7 @@ interface Message {
   token_usage_json?: TokenUsageJson | null
 }
 
-export default function TeacherbotTestChat({ teacherbotId, onBack, mode = 'test' }: TeacherbotTestChatProps) {
+export default function TeacherbotTestChat({ teacherbotId, onBack, mode = 'test', conversationId: requestedConversationId, onConversationChange, backLabel }: TeacherbotTestChatProps) {
   const { toast } = useToast()
   const queryClient = useQueryClient()
   const [messages, setMessages] = useState<Message[]>([])
@@ -54,14 +60,16 @@ export default function TeacherbotTestChat({ teacherbotId, onBack, mode = 'test'
     },
   })
 
-  const history = useQuery({ queryKey: ['teacherbot-chat-history', teacherbotId], enabled: mode === 'chat', refetchOnWindowFocus: false,
-    queryFn: async () => (await teacherbotsApi.chatHistory(teacherbotId)).data,
+  const historyKey = ['teacherbot-chat-history', teacherbotId, requestedConversationId === undefined ? 'latest' : requestedConversationId ?? 'new']
+  const history = useQuery({ queryKey: historyKey, enabled: mode === 'chat' && requestedConversationId !== null, refetchOnWindowFocus: false,
+    queryFn: async () => (await teacherbotsApi.chatHistory(teacherbotId, requestedConversationId)).data,
   })
   useEffect(() => {
+    if (mode === 'chat' && requestedConversationId === null) { setConversationId(null); setMessages([]); return }
     if (mode !== 'chat' || !history.data) return
     setConversationId(history.data.conversation_id)
     setMessages(history.data.messages.map((message: Message) => ({ ...message, timestamp: new Date(message.timestamp) })))
-  }, [mode, history.data])
+  }, [mode, history.data, requestedConversationId])
 
   // Auto-scroll to bottom
   useEffect(() => {
@@ -81,11 +89,11 @@ export default function TeacherbotTestChat({ teacherbotId, onBack, mode = 'test'
   }, [teacherbot])
 
   const testMutation = useMutation({
-    mutationFn: async (content: string) => {
-      const history = messages.map(m => ({ role: m.role, content: m.content }))
+    mutationFn: async ({ content, base }: { content: string; base: Message[] }) => {
+      const history = base.slice(0, -1).map(m => ({ role: m.role, content: m.content }))
       return mode === 'chat' ? teacherbotsApi.chatMessage(teacherbotId, content, conversationId) : teacherbotsApi.test(teacherbotId, content, history)
     },
-    onSuccess: (response) => {
+    onSuccess: (response, { content, base }) => {
       if (response.data.conversation_id) setConversationId(response.data.conversation_id)
       const assistantMsg: Message = {
         id: `assistant-${Date.now()}`,
@@ -96,9 +104,13 @@ export default function TeacherbotTestChat({ teacherbotId, onBack, mode = 'test'
         model: response.data.model,
         token_usage_json: response.data.token_usage_json,
       }
-      const nextMessages = [...messages, assistantMsg]
+      const nextMessages = [...base, assistantMsg]
       setMessages(nextMessages)
-      if (mode === 'chat') queryClient.setQueryData(['teacherbot-chat-history', teacherbotId], { conversation_id: response.data.conversation_id, messages: nextMessages })
+      if (mode === 'chat') {
+        const newId: string | null = response.data.conversation_id || null
+        queryClient.setQueryData(['teacherbot-chat-history', teacherbotId, newId ?? 'new'], { conversation_id: newId, messages: nextMessages })
+        if (newId && newId !== conversationId) onConversationChange?.(newId, content)
+      }
       queryClient.invalidateQueries({ queryKey: ['llm-environmental-footprint'] })
     },
     onError: () => {
@@ -116,13 +128,14 @@ export default function TeacherbotTestChat({ teacherbotId, onBack, mode = 'test'
       timestamp: new Date(),
     }
 
-    setMessages(prev => [...prev, userMsg])
+    const base = [...messages, userMsg]
+    setMessages(base)
     rememberPrompt(inputText)
     setInputText('')
     setIsLoading(true)
 
     try {
-      await testMutation.mutateAsync(userMsg.content)
+      await testMutation.mutateAsync({ content: userMsg.content, base })
     } finally {
       setIsLoading(false)
     }
@@ -130,7 +143,7 @@ export default function TeacherbotTestChat({ teacherbotId, onBack, mode = 'test'
 
   const handleReset = () => {
     setConversationId(null)
-    if (mode === 'chat') queryClient.setQueryData(['teacherbot-chat-history', teacherbotId], { conversation_id: null, messages: [] })
+    if (mode === 'chat') onConversationChange?.(null)
     setMessages([])
     if (teacherbot?.is_proactive && teacherbot?.proactive_message) {
       setMessages([{
@@ -142,74 +155,63 @@ export default function TeacherbotTestChat({ teacherbotId, onBack, mode = 'test'
     }
   }
 
-  const getColorClass = (color: string) => {
-    const colorMap: Record<string, string> = {
-      indigo: 'bg-[#181b1e]',
-      blue: 'bg-blue-500',
-      green: 'bg-green-500',
-      red: 'bg-red-500',
-      purple: 'bg-purple-500',
-      pink: 'bg-pink-500',
-      orange: 'bg-orange-500',
-      teal: 'bg-teal-500',
-      cyan: 'bg-cyan-500',
-    }
-    return colorMap[color] || 'bg-[#181b1e]'
-  }
+  const hue = teacherbotHue(teacherbot?.color)
+  const avatar = (size: 'sm' | 'md') => (
+    <div
+      className={`${size === 'md' ? 'h-10 w-10 rounded-xl' : 'h-8 w-8 rounded-lg'} flex flex-shrink-0 items-center justify-center`}
+      style={{ backgroundColor: `color-mix(in srgb, ${hue} 16%, transparent)`, color: hue }}
+    >
+      <TeacherbotGlyph icon={teacherbot?.icon} className={size === 'md' ? 'h-5 w-5' : 'h-4 w-4'} />
+    </div>
+  )
 
   if (isLoadingBot || (mode === 'chat' && history.isLoading)) {
     return (
       <div className="flex items-center justify-center py-12">
-        <Loader2 className="h-8 w-8 animate-spin text-neutral-900" />
+        <Loader2 className="h-8 w-8 animate-spin text-[var(--text-secondary)]" />
       </div>
     )
   }
 
   return (
-    <div className="h-full flex flex-col">
+    <div className={`flex h-full flex-col ${mode === 'chat' ? 'gap-3 p-3 md:p-4' : ''}`}>
       {/* Header */}
-      <div className="flex items-center gap-4 mb-4">
-        <Button variant="ghost" onClick={onBack} className="text-slate-600">
+      <div className={`flex items-center gap-3 ${mode === 'test' ? 'mb-4' : ''}`}>
+        <Button variant="ghost" onClick={onBack} className="text-[var(--text-secondary)]">
           <ArrowLeft className="h-4 w-4 mr-2" />
-          {tl("Indietro")}
+          {backLabel || tl("Indietro")}
         </Button>
-        <div className="flex-1 flex items-center gap-3">
-          <div className={`w-10 h-10 rounded-lg ${getColorClass(teacherbot?.color)} flex items-center justify-center`}>
-            <Bot className="h-5 w-5 text-white" />
-          </div>
-          <div>
-            <h2 className="font-semibold text-slate-800">{mode === 'test' ? 'Test: ' : ''}{teacherbot?.name}</h2>
-            <p className="text-xs text-slate-500">{mode === 'test' ? tl("Prova il tuo teacherbot prima di pubblicarlo") : tl("Conversazione privata salvata nel tuo account")}</p>
+        <div className="flex min-w-0 flex-1 items-center gap-3">
+          {avatar('md')}
+          <div className="min-w-0">
+            <h2 className="truncate font-semibold text-[var(--text-primary)]">{mode === 'test' ? 'Test: ' : ''}{teacherbot?.name}</h2>
+            <p className="truncate text-xs text-[var(--text-secondary)]">{mode === 'test' ? tl("Prova il tuo teacherbot prima di pubblicarlo") : teacherbot?.synopsis || tl("Conversazione privata salvata nel tuo account")}</p>
           </div>
         </div>
-        <Button variant="outline" onClick={handleReset} className="text-slate-600">
+        <Button variant="outline" onClick={handleReset} title={mode === 'chat' ? tl("Nuova chat con questo teacherbot") : undefined}>
           <RefreshCw className="h-4 w-4 mr-2" />
-          {tl("Ricomincia")}
+          {mode === 'chat' ? tl("Nuova chat") : tl("Ricomincia")}
         </Button>
       </div>
 
       {/* Chat Area */}
-      <div className="flex-1 bg-white rounded-xl border border-slate-200 flex flex-col overflow-hidden">
+      <div className="flex flex-1 flex-col overflow-hidden rounded-[var(--card-radius)] bg-[var(--ds-surface-raised)] shadow-[var(--ds-shadow-1)]">
         {/* Messages */}
-        <div className="flex-1 overflow-y-auto p-4 space-y-4">
+        <div className="flex-1 space-y-4 overflow-y-auto p-4">
           {messages.length === 0 ? (
-            <div className="h-full flex flex-col items-center justify-center opacity-50">
-              <Bot className="h-12 w-12 text-slate-300 mb-4" />
-              <p className="text-slate-400 font-medium">{tl("Inizia a conversare con il tuo bot")}</p>
-              <p className="text-sm text-slate-400">{mode === 'test' ? tl("Testa come risponde prima di pubblicarlo") : tl("Il tuo assistente è pronto.")}</p>
+            <div className="flex h-full flex-col items-center justify-center gap-2 text-center">
+              <div className="mb-2">{avatar('md')}</div>
+              <p className="font-medium text-[var(--text-primary)]">{mode === 'chat' ? teacherbot?.name : tl("Inizia a conversare con il tuo bot")}</p>
+              <p className="max-w-md text-sm text-[var(--text-secondary)]">{mode === 'test' ? tl("Testa come risponde prima di pubblicarlo") : teacherbot?.description || teacherbot?.synopsis || tl("Il tuo assistente è pronto.")}</p>
             </div>
           ) : (
             messages.map((msg) => (
               <div key={msg.id} className={`flex gap-3 ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}>
-                {msg.role === 'assistant' && (
-                  <div className={`w-8 h-8 rounded-lg ${getColorClass(teacherbot?.color)} flex items-center justify-center flex-shrink-0`}>
-                    <Bot className="h-4 w-4 text-white" />
-                  </div>
-                )}
-                <div className={`max-w-[70%] px-4 py-3 rounded-2xl ${
+                {msg.role === 'assistant' && avatar('sm')}
+                <div className={`max-w-[75%] px-4 py-3 rounded-2xl ${
                   msg.role === 'user'
                     ? 'bg-[#181b1e] text-white rounded-tr-sm'
-                    : 'bg-slate-100 text-slate-800 rounded-tl-sm'
+                    : 'bg-[var(--ds-well)] text-[var(--text-primary)] rounded-tl-sm'
                 }`}>
                   {msg.role === 'assistant' ? (
                     <ReactMarkdown
@@ -220,7 +222,7 @@ export default function TeacherbotTestChat({ teacherbotId, onBack, mode = 'test'
                       {normalizeMathMarkdown(msg.content)}
                     </ReactMarkdown>
                   ) : (
-                    <p className="text-sm">{msg.content}</p>
+                    <p className="whitespace-pre-wrap text-sm">{msg.content}</p>
                   )}
                   {msg.role === 'assistant' && (
                     <EnvironmentalImpactPill
@@ -236,11 +238,9 @@ export default function TeacherbotTestChat({ teacherbotId, onBack, mode = 'test'
           )}
           {isLoading && (
             <div className="flex gap-3 justify-start">
-              <div className={`w-8 h-8 rounded-lg ${getColorClass(teacherbot?.color)} flex items-center justify-center`}>
-                <Bot className="h-4 w-4 text-white" />
-              </div>
-              <div className="bg-slate-100 px-4 py-3 rounded-2xl rounded-tl-sm">
-                <Loader2 className="h-4 w-4 animate-spin text-slate-500" />
+              {avatar('sm')}
+              <div className="rounded-2xl rounded-tl-sm bg-[var(--ds-well)] px-4 py-3">
+                <Loader2 className="h-4 w-4 animate-spin text-[var(--text-secondary)]" />
               </div>
             </div>
           )}
@@ -248,8 +248,8 @@ export default function TeacherbotTestChat({ teacherbotId, onBack, mode = 'test'
         </div>
 
         {/* Input */}
-        <div className="p-4 border-t border-slate-100">
-          <div className="flex gap-2">
+        <div className="p-3">
+          <div className="flex items-end gap-2">
             <textarea
               ref={composerRef}
               rows={1}
@@ -262,14 +262,15 @@ export default function TeacherbotTestChat({ teacherbotId, onBack, mode = 'test'
                   handleSend()
                 }
               }}
-              placeholder={mode === 'test' ? tl("Scrivi un messaggio di test...") : tl("Scrivi un messaggio…")}
-              className="flex-1 resize-none px-4 py-2 border border-slate-200 rounded-2xl focus:ring-2 focus:ring-[#181b1e] focus:border-transparent text-sm leading-6"
+              placeholder={mode === 'test' ? tl("Scrivi un messaggio di test...") : tl("Scrivi a {0}…", teacherbot?.name || 'teacherbot')}
+              className="ds-field flex-1 resize-none rounded-2xl px-4 py-2 text-sm leading-6"
               disabled={isLoading}
             />
             <Button
               onClick={handleSend}
               disabled={!inputText.trim() || isLoading}
               className="rounded-full bg-[#181b1e] hover:bg-[#0f1113]"
+              aria-label={tl("Invia")}
             >
               <Send className="h-4 w-4" />
             </Button>

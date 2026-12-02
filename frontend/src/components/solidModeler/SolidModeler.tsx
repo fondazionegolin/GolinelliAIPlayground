@@ -3,6 +3,7 @@ import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } fro
 import { useSearchParams } from 'react-router-dom'
 import { Button } from '@/design/primitives/Button'
 import { IconButton } from '@/design/primitives/IconButton'
+import { SegmentedControl, ToolbarButton } from '@/design'
 import {
   Camera, ChevronDown, ChevronLeft, ChevronRight, Folder, AlignCenterHorizontal, AlignCenterVertical, AlignEndHorizontal, AlignEndVertical, AlignStartHorizontal, AlignStartVertical,
   ArrowDownToLine, Box, Circle, Cloud, CloudOff, Download, Grid3x3, Loader2, Share2, Smartphone, Cone, Copy, Cylinder, Donut, Eye, EyeOff, FileDown, FileUp, FlipHorizontal2, FlipVertical2,
@@ -272,7 +273,8 @@ function ToolButton({ icon: Icon, label, onClick, disabled, shortcut }: {
   )
 }
 
-const Divider = () => <span className="mx-1 h-5 w-px shrink-0 bg-slate-200" />
+// A group of controls on the darker well (owner standard 2026-12-01); the active tool is the lighter `ds-selected` item.
+const WELL = 'ds-toolbar-well flex shrink-0 items-center gap-0.5 rounded-full p-1'
 
 // ── Main ───────────────────────────────────────────────────────────────────
 
@@ -790,11 +792,11 @@ export default function SolidModeler({ leading, student = false }: { leading?: R
       />
     )}
     <div className={`flex min-h-0 flex-col bg-slate-50 ${fullWindow && !inLibrary ? 'fixed inset-0 z-[55] h-screen' : 'h-full'} ${inLibrary ? 'hidden' : ''}`}>
-      {/* Toolbar */}
-      <div className="flex flex-nowrap items-center gap-1 border-b border-slate-200 bg-white/90 px-3 py-1.5">
-        {leading && <><div className="flex shrink-0 items-center gap-1">{leading}</div><Divider /></>}
-        <div className="relative flex min-w-0 items-center gap-1">
-          <ToolButton icon={FolderOpen} label={tl("Progetti")} onClick={() => void goLibrary()} />
+      {/* Toolbar: every group of controls is a darker well (platform control standard) */}
+      <div className="relative z-10 flex flex-nowrap items-center gap-2 overflow-x-auto bg-[var(--ds-surface-raised)] px-3 py-2 shadow-[var(--ds-shadow-1)]">
+        {leading && <div className="flex shrink-0 items-center gap-1">{leading}</div>}
+        <div className="relative flex min-w-0 items-center gap-2">
+          <ToolbarButton icon={<FolderOpen />} label={tl("Progetti")} onClick={() => void goLibrary()} />
           <SectionIllustration section="/teacher/3d-lab" compact />
           <input
             value={project.name}
@@ -804,47 +806,50 @@ export default function SolidModeler({ leading, student = false }: { leading?: R
           />
           <SaveBadge status={project.status} />
         </div>
-        <Divider />
-        <ToolButton icon={Undo2} label={tl("Annulla")} shortcut="Ctrl+Z" onClick={undo} disabled={!hist.past.length} />
-        <ToolButton icon={Redo2} label={tl("Ripeti")} shortcut="Ctrl+Y" onClick={redo} disabled={!hist.future.length} />
-        <Divider />
+        <div className={WELL}>
+          <ToolButton icon={Undo2} label={tl("Annulla")} shortcut="Ctrl+Z" onClick={undo} disabled={!hist.past.length} />
+          <ToolButton icon={Redo2} label={tl("Ripeti")} shortcut="Ctrl+Y" onClick={redo} disabled={!hist.future.length} />
+        </div>
         {!sketch && (
-          <>
-            <div className="flex shrink-0 items-center gap-0.5" role="group" aria-label={tl("Modalità di modifica")}>
-              {MODE_BUTTONS.map(([id, Icon, label, key]) => (
+          <div className={WELL} role="group" aria-label={tl("Modalità di modifica")}>
+            {MODE_BUTTONS.map(([id, Icon, label, key]) => (
                 <IconButton key={id} type="button" title={`${label} (${key})`} aria-label={label} aria-pressed={transformMode === id} onClick={() => setTransformMode(m => (m === id && id !== 'select' ? 'select' : id))} tone="neutral" surface="ghost" size="sm" className={`shrink-0 rounded-full ${transformMode === id ? 'ds-selected' : ''}`}>
                   <Icon />
                 </IconButton>
-              ))}
-            </div>
-            <Divider />
-          </>
+            ))}
+          </div>
         )}
-        <ToolButton icon={Group} label={tl("Raggruppa")} shortcut="Ctrl+G" onClick={doGroup} disabled={selection.length < 2} />
-        <ToolButton icon={Ungroup} label={tl("Separa")} shortcut="Ctrl+Shift+G" onClick={doUngroup} disabled={single?.kind !== 'group'} />
-        <ToolButton icon={Copy} label={tl("Duplica")} shortcut="Ctrl+D" onClick={doDuplicate} disabled={!selection.length} />
-        <ToolButton icon={ArrowDownToLine} label={tl("Appoggia")} shortcut="D" onClick={doDrop} disabled={!selection.length} />
-        <ToolButton icon={FlipHorizontal2} label={tl("Specchia X")} onClick={() => doMirror(0)} disabled={!selection.length} />
-        <ToolButton icon={FlipVertical2} label={tl("Specchia Y")} onClick={() => doMirror(1)} disabled={!selection.length} />
-        <ToolButton icon={Trash2} label={tl("Elimina")} shortcut="Canc" onClick={doDelete} disabled={!selection.length} />
-        <Divider />
-        {!sketch && <ToolButton icon={Camera} label={tl("Render: immagine con materiali, luci e ombre morbide")} onClick={() => setRenderOpen(true)} disabled={!objects.some(o => o.kind !== 'sketch' && !o.hole && !o.hidden)} />}
+        <div className={WELL}>
+          <ToolButton icon={Group} label={tl("Raggruppa")} shortcut="Ctrl+G" onClick={doGroup} disabled={selection.length < 2} />
+          <ToolButton icon={Ungroup} label={tl("Separa")} shortcut="Ctrl+Shift+G" onClick={doUngroup} disabled={single?.kind !== 'group'} />
+          <ToolButton icon={Copy} label={tl("Duplica")} shortcut="Ctrl+D" onClick={doDuplicate} disabled={!selection.length} />
+          <ToolButton icon={ArrowDownToLine} label={tl("Appoggia")} shortcut="D" onClick={doDrop} disabled={!selection.length} />
+          <ToolButton icon={FlipHorizontal2} label={tl("Specchia X")} onClick={() => doMirror(0)} disabled={!selection.length} />
+          <ToolButton icon={FlipVertical2} label={tl("Specchia Y")} onClick={() => doMirror(1)} disabled={!selection.length} />
+          <ToolButton icon={Trash2} label={tl("Elimina")} shortcut="Canc" onClick={doDelete} disabled={!selection.length} />
+        </div>
+        {!sketch && (
+          <div className={WELL}>
+            <ToolButton icon={Camera} label={tl("Render: immagine con materiali, luci e ombre morbide")} onClick={() => setRenderOpen(true)} disabled={!objects.some(o => o.kind !== 'sketch' && !o.hole && !o.hidden)} />
+          </div>
+        )}
         {selection.length > 1 && (
-          <>
-            <Divider />
+          <div className={WELL}>
             <ToolButton icon={AlignStartVertical} label={tl("Allinea sx")} onClick={() => doAlign(0, 'min')} />
             <ToolButton icon={AlignCenterVertical} label={tl("Centra X")} onClick={() => doAlign(0, 'center')} />
             <ToolButton icon={AlignEndVertical} label={tl("Allinea dx")} onClick={() => doAlign(0, 'max')} />
             <ToolButton icon={AlignStartHorizontal} label={tl("Allinea fronte")} onClick={() => doAlign(1, 'min')} />
             <ToolButton icon={AlignCenterHorizontal} label={tl("Centra Y")} onClick={() => doAlign(1, 'center')} />
             <ToolButton icon={AlignEndHorizontal} label={tl("Allinea retro")} onClick={() => doAlign(1, 'max')} />
-          </>
+          </div>
         )}
-        <div className="ml-auto flex shrink-0 items-center gap-1">
+        <div className="ml-auto flex shrink-0 items-center gap-1.5">
           <input ref={fileInput} type="file" accept="application/json,.json" className="hidden" onChange={e => { const f = e.target.files?.[0]; if (f) importJson(f); e.target.value = '' }} />
+          <div className={WELL}>
           <ToolButton icon={fullWindow ? Minimize : Maximize} label={fullWindow ? tl("Esci dalla finestra intera (Esc)") : tl("Editor a tutta finestra")} onClick={() => setFullWindow(f => !f)} />
           <ToolButton icon={FileUp} label={tl("Importa JSON")} onClick={() => fileInput.current?.click()} />
           <ToolButton icon={FileDown} label={tl("Esporta JSON")} onClick={exportJson} disabled={!objects.length} />
+          </div>
           <Button
             type="button"
             onClick={() => void openAr()}
@@ -1063,14 +1068,14 @@ export default function SolidModeler({ leading, student = false }: { leading?: R
         </main>
 
         {/* Right panel */}
-        <aside className="flex w-80 shrink-0 flex-col border-l border-slate-200 bg-white/85">
+        <aside className="flex w-80 shrink-0 flex-col bg-[var(--ds-surface-raised)] shadow-[var(--ds-shadow-1)]">
           {sketch && <div ref={setSketchPanelHost} className="flex min-h-0 flex-1 flex-col" />}
-          <div className={`flex gap-1 border-b border-slate-200 p-1.5 ${sketch ? 'hidden' : ''}`}>
-            {([['shape', tl("Forma"), Box], ['ai', tl("Assistente AI"), Sparkles]] as const).map(([id, label, Icon]) => (
-              <button key={id} type="button" onClick={() => setPanel(id)} className={`flex flex-1 items-center justify-center gap-1.5 rounded-lg py-1.5 text-xs font-semibold ${panel === id ? (id === 'ai' ? 'bg-violet-600 text-white' : 'bg-slate-900 text-white') : 'text-slate-600 hover:bg-slate-100'}`}>
-                <Icon className="h-3.5 w-3.5" /> {label}
-              </button>
-            ))}
+          <div className={`px-3 pt-3 ${sketch ? 'hidden' : ''}`}>
+            <SegmentedControl label={tl("Pannello")} value={panel} onChange={setPanel} className="flex w-full [&>button]:flex-1"
+              options={[
+                { value: 'shape', label: tl("Forma"), icon: <Box /> },
+                { value: 'ai', label: tl("Assistente AI"), icon: <Sparkles /> },
+              ]} />
           </div>
 
           <div className={`min-h-0 flex-1 ${panel === 'ai' && !sketch ? 'flex flex-col' : 'hidden'}`}>

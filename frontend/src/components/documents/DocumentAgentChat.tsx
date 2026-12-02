@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { usePromptHistory } from '@/hooks/usePromptHistory'
 import { useAutoGrow } from '@/hooks/useAutoGrow'
-import { Bot, Check, ImageIcon, Loader2, MousePointer2, Send, Sparkles, Undo2, X } from '@/components/icons'
+import { Bot, Check, ImageIcon, Loader2, MousePointer2, Sparkles, Undo2 } from '@/components/icons'
 import { VoiceRecorder } from '@/components/VoiceRecorder'
 import { generateDeckImages, pendingImageSlots, presentationStudioApi, type DeckTheme, type SlideStyleSpec, type StudioSlide } from '@/lib/presentationStudio'
 import { llmApi } from '@/lib/api'
@@ -12,7 +12,7 @@ import { sanitizeDocumentHtml } from '@/lib/sanitizeDocumentHtml'
 import { SlideProposalPreview } from '@/components/documents/SlideProposalPreview'
 import { slideProposalPairs, type SlidePair } from '@/lib/slideProposalPreview'
 import { tl } from '@/i18n/tl'
-import { IconButton } from '@/design'
+import { AssistantBubble, AssistantComposer, AssistantHeader, AssistantIntro, AssistantLog, AssistantPanel, AssistantSuggestions, SegmentedControl } from '@/design'
 
 export type DocumentAssistContext = {
   id: string
@@ -513,53 +513,50 @@ export default function DocumentAgentChat({ context, selectionContext, presentat
   }
 
   return (
-    <aside
-      className="fixed inset-y-0 right-0 z-50 flex w-[min(92vw,420px)] shrink-0 flex-col border-l border-slate-200 bg-white shadow-2xl xl:static xl:z-auto xl:w-[360px] xl:shadow-sm"
-      aria-label={tl("Assistente documento")}
+    <AssistantPanel
+      className="fixed inset-y-0 right-0 z-50 w-[min(92vw,420px)] shrink-0 shadow-2xl xl:static xl:z-auto xl:w-[360px] xl:shadow-[var(--ds-shadow-1)]"
+      label={tl("Assistente documento")}
     >
-      <header className="flex min-h-16 items-center gap-3 border-b border-slate-200 px-4 py-3">
-        <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-violet-100 text-violet-700"><Bot className="h-5 w-5" /></span>
-        <div className="min-w-0 flex-1">
-          <h3 className="text-sm font-semibold text-slate-950">Document Builder</h3>
-          <p className="truncate text-[11px] font-medium text-slate-500">{isDocument ? tl("Scrive, espande, riformula e impagina nel contesto del documento") : tl("Modifiche contestuali con conferma")}</p>
-        </div>
-        <button type="button" onClick={onClose} className="flex h-8 w-8 items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-700" aria-label={tl("Chiudi assistente")}><X className="h-4 w-4" /></button>
-      </header>
+      <AssistantHeader icon={<Bot />} title="Document Builder"
+        subtitle={isDocument ? tl("Scrive, espande, riformula e impagina nel contesto del documento") : tl("Modifiche contestuali con conferma")}
+        onClose={onClose} closeLabel={tl("Chiudi assistente")} />
 
-      <div className="border-b border-slate-100 bg-slate-50/80 p-3">
+      <div className="space-y-2 px-4 pb-2">
         {isDocument && (
-          <div className="mb-2 grid grid-cols-2 rounded-xl bg-slate-200/70 p-1 text-[11px] font-semibold">
-            <button type="button" onClick={() => setScope('current')} className={`rounded-lg px-2 py-1.5 transition ${scope === 'current' ? 'bg-white text-violet-700 shadow-sm' : 'text-slate-500'}`}>{tl("Tutto il documento")}</button>
-            <button type="button" disabled={!selectionContext} onClick={() => setScope('selection')} className={`rounded-lg px-2 py-1.5 transition disabled:cursor-not-allowed disabled:opacity-40 ${scope === 'selection' ? 'bg-white text-violet-700 shadow-sm' : 'text-slate-500'}`} title={selectionContext ? undefined : tl("Seleziona del testo nel documento")}>{tl("Selezione")}</button>
-          </div>
+          <SegmentedControl label={tl("Ambito")} value={scope} onChange={setScope} className="flex w-full [&>button]:flex-1"
+            options={[
+              { value: 'current', label: tl("Tutto il documento") },
+              { value: 'selection', label: tl("Selezione"), disabled: !selectionContext, title: selectionContext ? undefined : tl("Seleziona del testo nel documento") },
+            ]} />
         )}
         {!isDocument && (selectionContext || presentationContext) && (
-          <div className={`mb-2 grid ${selectionContext && presentationContext ? 'grid-cols-3' : 'grid-cols-2'} rounded-xl bg-slate-200/70 p-1 text-[11px] font-semibold`}>
-            <button type="button" onClick={() => setScope('current')} className={`rounded-lg px-2 py-1.5 transition ${scope === 'current' ? 'bg-white text-violet-700 shadow-sm' : 'text-slate-500'}`}>{tl("Slide / oggetto")}</button>
-            {selectionContext && <button type="button" onClick={() => setScope('selection')} className={`rounded-lg px-2 py-1.5 transition ${scope === 'selection' ? 'bg-white text-violet-700 shadow-sm' : 'text-slate-500'}`}>{tl("Selezionate")}</button>}
-            {presentationContext && <button type="button" onClick={() => setScope('presentation')} className={`rounded-lg px-2 py-1.5 transition ${scope === 'presentation' ? 'bg-white text-violet-700 shadow-sm' : 'text-slate-500'}`}>{tl("Intera presentazione")}</button>}
-          </div>
+          <SegmentedControl label={tl("Ambito")} value={scope} onChange={setScope} className="flex w-full [&>button]:flex-1"
+            options={[
+              { value: 'current', label: tl("Slide / oggetto") },
+              ...(selectionContext ? [{ value: 'selection' as const, label: tl("Selezionate") }] : []),
+              ...(presentationContext ? [{ value: 'presentation' as const, label: tl("Intera presentazione") }] : []),
+            ]} />
         )}
         {activeContext ? (
-          <div className="flex items-start gap-2 rounded-xl border border-violet-200 bg-white px-3 py-2.5">
-            <MousePointer2 className="mt-0.5 h-4 w-4 shrink-0 text-violet-600" />
+          <div className="ds-well flex items-start gap-2 rounded-2xl px-3 py-2.5">
+            <MousePointer2 className="mt-0.5 h-4 w-4 shrink-0 text-[var(--ds-hl-ink)]" />
             <div className="min-w-0">
-              <p className="text-[10px] font-semibold text-violet-700">{activeContext.label}</p>
-              <p className="mt-0.5 line-clamp-2 text-xs leading-5 text-slate-600">{activeContext.detail}</p>
+              <p className="text-[11px] font-semibold text-[var(--ds-hl-ink)]">{activeContext.label}</p>
+              <p className="mt-0.5 line-clamp-2 text-xs leading-5 text-[var(--text-secondary)]">{activeContext.detail}</p>
             </div>
           </div>
         ) : (
-          <p className="rounded-xl border border-dashed border-slate-300 bg-white px-3 py-3 text-xs leading-5 text-slate-500">{tl("Seleziona testo, una slide o un oggetto per darmi un contesto preciso.")}</p>
+          <p className="ds-well rounded-2xl px-3 py-2.5 text-xs leading-5 text-[var(--text-secondary)]">{tl("Seleziona testo, una slide o un oggetto per darmi un contesto preciso.")}</p>
         )}
       </div>
 
-      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3">
+      <AssistantLog className="px-3">
         {messages.length === 0 && (
-          <div className="rounded-2xl border border-violet-100 bg-violet-50/70 p-4 text-xs leading-5 text-violet-950">
+          <AssistantIntro title={isDocument ? tl("Il tuo co-autore") : tl("Modifiche con conferma")}><p className="text-xs leading-5">
             {isDocument
               ? tl("Sono il tuo co-autore. Posso continuare un testo da dove si ferma, svilupparlo a partire da titolo e incipit (anche documenti lunghi, sezione per sezione), espandere o riassumere una selezione, riformulare, sistemare la formattazione e analizzare il documento (struttura, formattazione, contenuto, lingua). Metti il cursore dove vuoi che scriva, oppure seleziona il testo da elaborare. Vedi la proposta prima che venga inserita.")
               : tl("Seleziona ciò che vuoi cambiare: lo analizzerò e mostrerò la proposta prima di applicarla.")}
-          </div>
+          </p></AssistantIntro>
         )}
         {messages.map((message) => {
           if (message.kind === 'agent_step') return (
@@ -570,8 +567,7 @@ export default function DocumentAgentChat({ context, selectionContext, presentat
           )
           const isUser = message.role === 'user'
           return (
-            <div key={message.id} className={`flex ${isUser ? 'justify-end' : 'justify-start'}`}>
-              <div className={`max-w-[92%] rounded-2xl px-3.5 py-3 text-xs leading-5 shadow-sm ${isUser ? 'rounded-br-md bg-slate-950 text-white' : 'rounded-bl-md border border-slate-200 bg-white text-slate-700'}`}>
+            <AssistantBubble key={message.id} role={isUser ? 'user' : 'assistant'} className="text-xs leading-5">
                 {(message.plan || message.understood) && !isUser && <p className="mb-1 text-[10px] font-semibold text-violet-700">{tl("Ho capito così")}</p>}
                 <p className="whitespace-pre-wrap">{message.content}</p>
                 {message.plan && (
@@ -685,48 +681,31 @@ export default function DocumentAgentChat({ context, selectionContext, presentat
                     )}
                   </div>
                 )}
-              </div>
-            </div>
+            </AssistantBubble>
           )
         })}
         {loading && <div className="flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs font-medium text-amber-900"><Loader2 className="h-4 w-4 animate-spin" />{retryNotice || (isDocument ? tl("Sto lavorando sul documento… i testi lunghi richiedono un po’ di tempo") : activeContext && isImageBlockTarget(activeContext) ? tl("Sto preparando l’immagine… può richiedere fino a un minuto") : tl("Gli agenti stanno preparando la proposta…"))}</div>}
         <div ref={bottomRef} />
-      </div>
+      </AssistantLog>
 
-      <footer className="sticky bottom-0 z-10 border-t border-slate-200 bg-white p-3 shadow-[0_-8px_18px_rgba(23,23,23,0.05)]">
+      <AssistantComposer
+        textareaRef={composerRef}
+        value={input}
+        onChange={setInput}
+        onSubmit={() => void send()}
+        onKeyDown={(event) => { if (onHistoryKey(event)) event.preventDefault() }}
+        busy={loading}
+        rows={3}
+        sendLabel={isDocument ? tl("Invia") : tl("Invia modifica")}
+        placeholder={activeContext ? (isDocument ? (selectionContext ? tl("Es. «Espandi con un esempio concreto»") : tl("Es. «Continua» o «Scrivi una conclusione»")) : tl("Chiedi una modifica…")) : tl("Seleziona prima un contenuto…")}
+        // Own mic beside Send: the global dictation mic skips composers that ship one, so they never overlap.
+        trailing={<VoiceRecorder compact onInsertText={(text) => { setInput((current) => current.trim() ? `${current.trimEnd()} ${text}` : text); composerRef.current?.focus() }} />}
+      >
         {isDocument && !loading && (
-          <div className="mb-2 flex flex-wrap gap-1">
-            {(selectionContext ? SELECTION_SUGGESTIONS : CURSOR_SUGGESTIONS).map(([label, prompt]) => (
-              <button key={label} type="button" onClick={() => void send(prompt)} className="inline-flex items-center gap-1 rounded-full border border-violet-200 bg-violet-50/60 px-2.5 py-1 text-[11px] font-semibold text-violet-700 transition hover:bg-violet-100">
-                <Sparkles className="h-3 w-3" />{label}
-              </button>
-            ))}
-          </div>
+          <AssistantSuggestions items={(selectionContext ? SELECTION_SUGGESTIONS : CURSOR_SUGGESTIONS).map(([label, prompt]) => ({ label, icon: <Sparkles />, onClick: () => void send(prompt) }))} />
         )}
-        <div className="relative rounded-[22px] border border-slate-200 bg-white shadow-sm focus-within:border-violet-300">
-          <textarea
-            ref={composerRef}
-            value={input}
-            onChange={(event) => setInput(event.target.value)}
-            onKeyDown={(event) => {
-              if (onHistoryKey(event)) return
-              if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send() }
-            }}
-            rows={3}
-            placeholder={activeContext ? (isDocument ? (selectionContext ? tl("Es. «Espandi con un esempio concreto»") : tl("Es. «Continua» o «Scrivi una conclusione»")) : tl("Chiedi una modifica…")) : tl("Seleziona prima un contenuto…")}
-            className="block max-h-60 w-full resize-none border-0 bg-transparent pb-12 pl-4 pr-4 pt-3 text-sm leading-snug text-slate-700 outline-none placeholder:text-slate-400"
-          />
-          {/* Own mic beside Send: the global dictation mic skips composers that ship one, so they never overlap. */}
-          <div className="absolute bottom-2 right-2 flex items-center gap-1">
-            <VoiceRecorder compact onInsertText={(text) => { setInput((current) => current.trim() ? `${current.trimEnd()} ${text}` : text); composerRef.current?.focus() }} />
-            <IconButton tone="accent" surface="solid" size="sm" onClick={() => void send()} disabled={loading || !input.trim()}
-              title={isDocument ? tl("Invia") : tl("Invia modifica")} aria-label={isDocument ? tl("Invia") : tl("Invia modifica")}>
-              {loading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
-            </IconButton>
-          </div>
-        </div>
-      </footer>
-    </aside>
+      </AssistantComposer>
+    </AssistantPanel>
   )
 }
 

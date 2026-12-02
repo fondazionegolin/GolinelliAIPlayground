@@ -1134,7 +1134,7 @@ export default function NotebookPage({ notebookIdOverride, onBack }: Props = {})
       {/* ── Main notebook card ───────────────────────────────────────────── */}
       <div className={`flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl text-slate-900 shadow-[0_18px_60px_rgba(23,23,23,0.10)] ${PASTEL_SURFACES[projectTone]}`}>
         {/* Unified toolbar — riga singola, scorre in orizzontale su finestre strette */}
-        <div className="flex flex-nowrap items-center gap-3 overflow-x-auto border-b border-slate-200/70 bg-white/70 px-3 py-1.5 backdrop-blur-sm [scrollbar-width:none] [&_.app-icon]:!h-4 [&_.app-icon]:!w-4 [&_svg]:!h-4 [&_svg]:!w-4 [&_button]:!text-xs">
+        <div className="flex flex-nowrap items-center gap-3 overflow-x-auto bg-[var(--ds-surface-raised)] px-3 py-1.5 shadow-[var(--ds-shadow-1)] [scrollbar-width:none] [&_.app-icon]:!h-4 [&_.app-icon]:!w-4 [&_svg]:!h-4 [&_svg]:!w-4 [&_button]:!text-xs">
           <IconButton
             type="button"
             size="sm"
@@ -1179,7 +1179,7 @@ export default function NotebookPage({ notebookIdOverride, onBack }: Props = {})
 
           <div className="flex shrink-0 items-center gap-1.5">
             {isDeviceNotebook(projectType) && projectType === 'circuitplayground' ? (
-              <span className="rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-semibold text-slate-700">CircuitPython</span>
+              <span className="ds-toolbar-chip rounded-full px-2.5 py-1 text-[11px] font-semibold text-[var(--text-primary)]">CircuitPython</span>
             ) : isDeviceNotebook(projectType) && (
               <Select
                 value={deviceLanguage}
@@ -1202,7 +1202,7 @@ export default function NotebookPage({ notebookIdOverride, onBack }: Props = {})
 
             {(projectType === 'p5js' || projectType === 'game2d') && (
               <label
-                className="flex h-8 cursor-pointer items-center gap-2 rounded-full bg-slate-100/80 px-3 text-[11px] font-semibold text-slate-700"
+                className={`ds-toolbar-chip flex h-8 cursor-pointer items-center gap-2 rounded-full px-3 text-[11px] font-semibold text-[var(--text-primary)] ${editorSettings.live_preview ? 'ds-selected' : ''}`}
                 title={isEnglish ? 'Live preview: the sketch updates while you type' : 'Anteprima live: lo sketch si aggiorna mentre scrivi'}
               >
                 <span className={`h-2 w-2 rounded-full ${editorSettings.live_preview ? 'bg-emerald-500' : 'bg-slate-300'}`} />

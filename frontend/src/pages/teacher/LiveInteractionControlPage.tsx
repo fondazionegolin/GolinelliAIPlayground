@@ -1,3 +1,4 @@
+import { ToolbarButton } from '@/design'
 import { SectionHeading } from '@/design/primitives/SectionHeading'
 import { useState, useEffect, useRef } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
@@ -568,12 +569,7 @@ export default function LiveInteractionControlPage() {
 
       {/* ── Header ── */}
       <div className="flex items-center gap-3">
-        <button
-          onClick={() => navigate('/teacher/live-interaction')}
-          className="flex items-center gap-1.5 text-sm text-slate-500 hover:text-slate-700 transition-colors flex-shrink-0"
-        >
-          <ArrowLeft className="h-4 w-4" /> {tl("Lista")}
-        </button>
+        <ToolbarButton icon={<ArrowLeft />} label={tl("Lista")} onClick={() => navigate('/teacher/live-interaction')} />
         <SectionHeading section="/teacher/live-interaction" compact className="flex-1 text-xl font-semibold text-slate-800 truncate">{interaction.title}</SectionHeading>
         {isActive && (
           <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-100 text-emerald-700 text-sm font-semibold flex-shrink-0">

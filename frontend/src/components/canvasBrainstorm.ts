@@ -12,5 +12,6 @@ export const BRAINSTORM_ACTIONS: BrainstormAction[] = [
   { key: 'infographic', label: tl('Crea un’infografica'), prompt: `Crea un’infografica che restituisca al gruppo i temi emersi, con titolo, schede per tema e i numeri chiave. ${SCOPE}` },
   { key: 'animation', label: tl('Spiega con un’animazione'), prompt: `Crea un’animazione concettuale che spieghi i concetti emersi: le idee compaiono, si raggruppano per tema, si collegano e arrivano a una sintesi. ${SCOPE}` },
   { key: 'verify', label: tl('Verifica la comprensione'), prompt: `Crea una sezione «Mettiti alla prova» con 2-4 card interattive (quiz a scelta multipla, flashcard, domanda aperta con verifica) sui concetti chiave. ${SCOPE}` },
+  { key: 'game', label: tl('Crea un mini gioco'), prompt: `Crea un mini gioco interattivo che faccia capire FACENDO il problema o il concetto: oggetti da cliccare e trascinare, regole e vincoli, feedback, ragionamento passo passo e, se c’è incertezza, le probabilità che si aggiornano. ${SCOPE}` },
   { key: 'illustrate', label: tl('Illustra i concetti'), prompt: `Scegli i 2-3 concetti chiave emersi, scrivi per ciascuno un brief visivo e illustralo con un’immagine generata e una didascalia sotto. ${SCOPE}` },
 ]

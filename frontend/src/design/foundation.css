@@ -888,3 +888,51 @@ nav.shell-nav > div { padding-right: 3rem; }
   background-color: var(--ds-hl-bg);
   color: var(--ds-hl-ink);
 }
+
+/* Control chips and switches (owner request 2026-12-01, platform standard): every control button and switch of an area sits on a
+   recognisably DARKER well than the surface under it (--ds-well: near-black in dark, cool grey in light), so controls never melt
+   into the bar. `ds-chip` = neutral soft/outline Buttons (added by the Button variants) and `ds-toolbar-chip` (ToolbarButton);
+   `ds-toolbar-well` = SegmentedControl, whose selected item is lighter (`ds-selected`). Unlayered + !important to beat the button
+   materials. On a surface that is already a well (.ds-well, .ds-well-surface) the chip takes the lighter tile colour instead. */
+.ds-chip,
+.ds-toolbar-chip,
+.ds-toolbar-well {
+  background-color: var(--ds-well) !important;
+  background-image: none !important;
+  box-shadow: none !important;
+}
+.ds-well .ds-chip, .ds-well-surface .ds-chip, .ds-well .ds-toolbar-chip, .ds-well-surface .ds-toolbar-chip,
+.ds-well .ds-toolbar-well, .ds-well-surface .ds-toolbar-well {
+  background-color: var(--ds-well-tile) !important;
+}
+.ds-chip:hover:not(:disabled),
+.ds-toolbar-chip:hover:not(:disabled) { background-color: var(--ds-well-tile) !important; }
+.ds-well .ds-chip:hover:not(:disabled), .ds-well-surface .ds-chip:hover:not(:disabled),
+.ds-well .ds-toolbar-chip:hover:not(:disabled), .ds-well-surface .ds-toolbar-chip:hover:not(:disabled) { background-color: var(--ds-well-tile-hover) !important; }
+.ds-chip { color: var(--text-primary); }
+.ds-chip:disabled { opacity: 0.55; }
+.ds-toolbar-chip.ds-selected,
+.ds-toolbar-well .ds-selected { background-color: var(--ds-well-tile) !important; }
+.ds-toolbar-well > button:not(.ds-selected) { background-color: transparent !important; }
+.ds-well-surface { background-color: var(--ds-well); }
+/* One height for every bar control (owner request 2026-12-02): a switch / tool group is exactly as tall as a plain bar button
+   (--button-height-default). The well keeps its 0.25rem padding and the buttons inside shrink by it; square icon buttons
+   shrink in width too, whatever density or IconButton size they were given. */
+.ds-toolbar-well {
+  --ds-well-item: calc(var(--button-height-default) - 0.5rem);
+  box-sizing: border-box;
+  min-height: var(--button-height-default);
+  padding: 0.25rem !important;
+}
+.ds-toolbar-well > button,
+.ds-toolbar-well > * > button {
+  height: var(--ds-well-item) !important;
+  min-height: 0 !important;
+}
+.ds-toolbar-well > button[class*="w-[var(--button-height-icon)]"],
+.ds-toolbar-well > * > button[class*="w-[var(--button-height-icon)]"],
+.ds-toolbar-well > button:is(.w-8, .w-9, .w-10),
+.ds-toolbar-well > * > button:is(.w-8, .w-9, .w-10) {
+  width: var(--ds-well-item) !important;
+  min-width: var(--ds-well-item) !important;
+}

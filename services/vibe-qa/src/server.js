@@ -6,6 +6,7 @@ const { runTypecheck } = require('./typecheck')
 const { bundleProject } = require('./bundle')
 const { inspectViewport, crawl, smokeViewport, VIEWPORTS } = require('./runtime')
 const { runAcceptance } = require('./steps')
+const { qaGame } = require('./game')
 
 const PORT = Number(process.env.PORT || 8100)
 const MAX_CONCURRENT = Number(process.env.QA_CONCURRENCY || 2)
@@ -150,7 +151,7 @@ async function typecheckOnly(input) {
 const server = http.createServer(async (req, res) => {
   const send = (status, body) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(body)) }
   if (req.method === 'GET' && req.url === '/health') return send(200, { ok: true, active, queued: queue.length })
-  if (req.method !== 'POST' || !['/qa', '/bundle', '/typecheck', '/smoke'].includes(req.url)) return send(404, { error: 'not found' })
+  if (req.method !== 'POST' || !['/qa', '/bundle', '/typecheck', '/smoke', '/game'].includes(req.url)) return send(404, { error: 'not found' })
   let size = 0
   const chunks = []
   req.on('data', (chunk) => { size += chunk.length; if (size > MAX_BODY) req.destroy(); else chunks.push(chunk) })
@@ -164,6 +165,7 @@ const server = http.createServer(async (req, res) => {
       const result = await withSlot(async () => {
         if (req.url === '/qa') return qa(input)
         if (req.url === '/smoke') return smoke(input)
+        if (req.url === '/game') return qaGame(await getBrowser(), input)
         const files = Array.isArray(input.files) ? input.files : []
         const ws = createWorkspace(files)
         try { return await bundleProject(ws, files, { production: true, entry: typeof input.entry === 'string' ? input.entry : 'App' }) } finally { ws.cleanup() }

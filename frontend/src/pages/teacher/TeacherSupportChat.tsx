@@ -1,9 +1,10 @@
 import { SectionHeading, SectionIllustration } from '@/design/primitives/SectionHeading'
-import { teacherbotsApi } from '@/lib/api'
-import TeacherbotTestChat from '@/components/teacher/TeacherbotTestChat'
+import { Card, IconButton } from '@/design'
+import { SearchableSelect } from '@/components/ui/searchable-select'
+import TeacherbotLibraryDialog, { type TeacherbotChoice } from '@/components/teacher/TeacherbotLibraryDialog'
+import { TeacherbotGlyph, teacherbotHue } from '@/lib/teacherbotIcons'
 import { clipboardFiles } from '@/lib/clipboardFiles'
 import { normalizeMathMarkdown } from '@/lib/mathMarkdown'
-import { SearchableSelect } from '@/components/ui/searchable-select'
 import { PodcastPanel } from '@/components/chat/PodcastPanel'
 import { SupportStarterHints } from '@/components/chat/SupportStarterHints'
 import { TeachingProtocolPanel } from '@/components/chat/TeachingProtocolPanel'
@@ -39,7 +40,7 @@ import {
   Send, Paperclip, X, Trash2, Plus, File, Image as ImageIcon, Loader2,
   Headphones, Database, Download, ChevronDown, ChevronRight, Edit3, Check, MessageCircle,
   FileText, CheckSquare, MessageSquare, Settings, RotateCcw, BarChart2, Layout,
-  Video, ScanText, Youtube, PanelRightClose, Square, History, Brain, Globe
+  Video, ScanText, Youtube, PanelRightClose, Square, History, Brain, Globe, Bot
 } from '@/components/icons'
 import TeacherMemoryModal from '@/components/teacher/TeacherMemoryModal'
 import DocumentCanvas, { type GeneratedDoc } from '@/components/teacher/DocumentCanvas'
@@ -183,12 +184,22 @@ interface ChatSubmission {
   restoreDraft: () => void
 }
 
+interface ConversationBot {
+  id: string
+  name: string
+  color?: string | null
+  icon?: string | null
+  available?: boolean
+}
+
 interface Conversation {
   id: string
   title: string
   agentMode?: AgentMode
   messages: Message[]
-  createdAt: Date
+  lastActivityAt: Date
+  /** Set when the chat runs with an activated teacherbot instead of the support assistant. */
+  teacherbot?: ConversationBot | null
 }
 
 interface AttachedFile {
@@ -466,8 +477,58 @@ function isCalendarRequest(text: string) {
     || /\b(?:calendarizza\w*|ripianifica\w*)\b/i.test(text)
 }
 
+function ConversationHistoryCard({ conversation, selected, hasDocument, locale, onOpen, onDelete }: {
+  conversation: Conversation
+  selected: boolean
+  hasDocument: boolean
+  locale: string
+  onOpen: () => void
+  onDelete?: () => void
+}) {
+  const { teacherbot: bot, lastActivityAt, title } = conversation
+  const hue = bot ? teacherbotHue(bot.color) : null
+  const hasActivityDate = Number.isFinite(lastActivityAt.getTime())
+
+  return (
+    <Card className="ds-well-tile group relative rounded-xl transition-colors" style={selected ? { backgroundColor: 'var(--ds-selected)' } : undefined}>
+      <button type="button" onClick={onOpen} aria-current={selected || undefined}
+        className="block w-full rounded-[inherit] px-2.5 py-2.5 text-left focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2">
+        <span className={`flex items-start gap-1 text-[13px] font-semibold leading-snug text-[var(--text-primary)] ${onDelete ? 'pr-6' : ''}`}>
+          <span className="line-clamp-2 min-w-0 break-words" title={title}>{title}</span>
+          {hasDocument && <Layout className="mt-0.5 h-3 w-3 shrink-0 text-[var(--logo-pink)]" />}
+        </span>
+        <span className="mt-2 flex min-w-0 items-center justify-between gap-1.5 text-[11px] leading-4 text-[var(--text-secondary)]">
+          {bot && hue ? (
+            <span className="inline-flex min-w-0 items-center gap-1 rounded-full px-1.5 font-semibold"
+              style={{ backgroundColor: `color-mix(in srgb, ${hue} 15%, transparent)`, color: hue }} title={bot.name}>
+              <TeacherbotGlyph icon={bot.icon} className="h-2.5 w-2.5 shrink-0" />
+              <span className="truncate">{bot.name}</span>
+            </span>
+          ) : (
+            <span className="shrink-0 rounded-full bg-[var(--ds-well)] px-1.5 font-semibold">{tl("Assistente")}</span>
+          )}
+          {hasActivityDate && (
+            <time className="shrink-0 whitespace-nowrap tabular-nums" dateTime={lastActivityAt.toISOString()}>
+              {lastActivityAt.toLocaleDateString(locale, { day: 'numeric', month: 'short' })}
+              {' · '}
+              {lastActivityAt.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' })}
+            </time>
+          )}
+        </span>
+      </button>
+      {onDelete && (
+        <IconButton type="button" size="sm" surface="ghost" tone="danger" onClick={onDelete} aria-label={tl("Elimina {0}", title)}
+          className="absolute right-0.5 top-0.5 opacity-0 transition-opacity focus-visible:opacity-100 group-hover:opacity-100">
+          <Trash2 />
+        </IconButton>
+      )}
+    </Card>
+  )
+}
+
 function TeacherSupportChatBase({ onMinimize, onClose, sidebarMode = false, dockArmed = false }: { onMinimize?: () => void; onClose?: () => void; sidebarMode?: boolean; dockArmed?: boolean }) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const historyLocale = i18n.resolvedLanguage || i18n.language || 'it'
   const queryClient = useQueryClient()
   const { toast } = useToast()
   const navigate = useNavigate()
@@ -511,6 +572,9 @@ function TeacherSupportChatBase({ onMinimize, onClose, sidebarMode = false, dock
   const chatScrollRef = useRef<HTMLDivElement>(null)
   const currentConversationId_ref = useRef<string | null>(null)
   const [currentConversationId, setCurrentConversationId] = useState<string | null>(null)
+  // Teacherbot activated from the library whose first message has not been sent yet.
+  const [pendingBot, setPendingBot] = useState<ConversationBot | null>(null)
+  const [botLibraryOpen, setBotLibraryOpen] = useState(false)
   const [, setConversationCache] = useState<Record<string, Message[]>>({})
   const conversationCacheRef = useRef<Record<string, Message[]>>({})
   const justCreatedConvRef = useRef<Set<string>>(new Set())
@@ -843,7 +907,8 @@ function TeacherSupportChatBase({ onMinimize, onClose, sidebarMode = false, dock
           title: c.title || tl("Nuova conversazione"),
           agentMode: isAgentMode(c.agent_mode) ? c.agent_mode : 'default',
           messages: [], // Messages loaded on demand when selecting a conversation
-          createdAt: new Date(c.created_at),
+          lastActivityAt: new Date(c.updated_at || c.created_at),
+          teacherbot: c.teacherbot || null,
         })))
 
         const cached = localStorage.getItem('teacher_support_messages_cache')
@@ -879,10 +944,10 @@ function TeacherSupportChatBase({ onMinimize, onClose, sidebarMode = false, dock
         if (saved) {
           try {
             const parsed = JSON.parse(saved)
-            setConversations(parsed.map((c: Conversation) => ({
+            setConversations(parsed.map((c: Conversation & { createdAt?: string }) => ({
               ...c,
               agentMode: isAgentMode(c.agentMode) ? c.agentMode : 'default',
-              createdAt: new Date(c.createdAt),
+              lastActivityAt: new Date(c.lastActivityAt || c.createdAt || ''),
               messages: c.messages.map(m => ({ ...m, timestamp: new Date(m.timestamp) }))
             })))
           } catch (parseErr) { console.error(parseErr) }
@@ -1232,6 +1297,7 @@ function TeacherSupportChatBase({ onMinimize, onClose, sidebarMode = false, dock
   }
 
   const openConversation = (conversation: Conversation) => {
+    setPendingBot(null)
     setCurrentConversationId(conversation.id)
     if (conversation.agentMode && isAgentMode(conversation.agentMode)) {
       setAgentMode(conversation.agentMode)
@@ -1278,7 +1344,8 @@ function TeacherSupportChatBase({ onMinimize, onClose, sidebarMode = false, dock
     try {
       const response = await teacherApi.createConversation({
         title: titleSeed.substring(0, 50) + (titleSeed.length > 50 ? '...' : ''),
-        agent_mode: agentMode
+        agent_mode: agentMode,
+        teacherbot_id: activeBotRef.current?.id ?? null,
       }, signal)
       signal?.throwIfAborted()
       const convId = response.data.id
@@ -1289,7 +1356,8 @@ function TeacherSupportChatBase({ onMinimize, onClose, sidebarMode = false, dock
         title: response.data.title || tl("Nuova conversazione"),
         agentMode: isAgentMode(response.data.agent_mode) ? response.data.agent_mode : agentMode,
         messages: [],
-        createdAt: new Date()
+        lastActivityAt: new Date(response.data.updated_at || response.data.created_at || Date.now()),
+        teacherbot: response.data.teacherbot || activeBotRef.current,
       }, ...prev])
       return convId
     } catch (e) {
@@ -1318,12 +1386,19 @@ function TeacherSupportChatBase({ onMinimize, onClose, sidebarMode = false, dock
         attachments_json: userMsg.attachments ? { files: userMsg.attachments } : undefined,
         model: model
       })
-      await teacherApi.addMessage(convId, {
+      const { data: saved } = await teacherApi.addMessage(convId, {
         role: assistantMsg.role,
         content: assistantMsg.content,
         model: assistantMsg.model || model,
         provider: assistantMsg.provider,
         token_usage_json: assistantMsg.token_usage_json ? { ...assistantMsg.token_usage_json } as Record<string, unknown> : undefined,
+      })
+      setConversations((previous) => {
+        const conversation = previous.find((item) => item.id === convId)
+        if (!conversation) return previous
+        const lastActivityAt = new Date(saved?.created_at || Date.now())
+        if (lastActivityAt <= conversation.lastActivityAt) return previous
+        return [{ ...conversation, lastActivityAt }, ...previous.filter((item) => item.id !== convId)]
       })
     } catch (e) {
       console.error('Failed to save messages:', e)
@@ -1372,6 +1447,7 @@ function TeacherSupportChatBase({ onMinimize, onClose, sidebarMode = false, dock
           conversation_id: opts?.conversationId ?? null,
           user_message: opts?.userMessage,
           kb_project_ids: attachedNotebooks.map((n) => n.id),
+          teacherbot_id: activeBotRef.current?.id ?? null,
         })
       })
       notifyJobsChanged()
@@ -3035,7 +3111,8 @@ REGOLE IMPORTANTI:
             currentFiles.map(f => f.file),
             imageProvider,
             imageSize,
-            signal
+            signal,
+            activeBotRef.current?.id,
           )
           const assistantMessage: Message = {
             id: `resp-${Date.now()}`,
@@ -3151,7 +3228,29 @@ REGOLE IMPORTANTI:
     }
   }
 
+  const activeBot: ConversationBot | null = currentConversationId
+    ? conversations.find((item) => item.id === currentConversationId)?.teacherbot || null
+    : pendingBot
+  // Read by the send paths (they may run after a re-render).
+  const activeBotRef = useRef<ConversationBot | null>(null)
+  activeBotRef.current = activeBot
+  const botUnavailableMessage = activeBot?.available === false ? tl("non più disponibile: risponde l'assistente") : undefined
+  const deactivateBotLabel = tl("Disattiva teacherbot")
+  const deactivateBotButton = activeBot && !currentConversationId && (
+    <IconButton type="button" size="sm" surface="ghost" onClick={() => setPendingBot(null)}
+      className="shrink-0" aria-label={deactivateBotLabel} title={deactivateBotLabel}>
+      <X />
+    </IconButton>
+  )
+
+  const activateTeacherbot = (bot: TeacherbotChoice) => {
+    handleNewChat()
+    setPendingBot({ id: bot.id, name: bot.name, color: bot.color, icon: bot.icon, available: true })
+    setMobileHistoryOpen(false)
+  }
+
   const handleNewChat = () => {
+    setPendingBot(null)
     stopActiveGeneration()
     setAgentMode('default')
     setMessages([])
@@ -3160,6 +3259,27 @@ REGOLE IMPORTANTI:
     setOcrOverlays({})
     setActiveDoc(null)
     setShowCanvas(false)
+  }
+
+  const handleDeleteConversation = async (id: string) => {
+    if (!confirm(tl("Eliminare questa conversazione?"))) return
+    try {
+      await teacherApi.deleteConversation(id)
+    } catch (error) {
+      console.error('Failed to delete conv:', error)
+    }
+    setConversations(prev => prev.filter(c => c.id !== id))
+    setConversationCache(prev => {
+      const next = { ...prev }
+      delete next[id]
+      conversationCacheRef.current = next
+      localStorage.setItem('teacher_support_messages_cache', JSON.stringify(next))
+      return next
+    })
+    delete docCacheRef.current[id]
+    localStorage.setItem('teacher_canvas_docs', JSON.stringify(docCacheRef.current))
+    setConvsWithDocs(prev => { const next = new Set(prev); next.delete(id); return next })
+    if (currentConversationId_ref.current === id) handleNewChat()
   }
 
   const handleOpenPromptEditor = async () => {
@@ -3368,6 +3488,7 @@ REGOLE IMPORTANTI:
   return (
     <>
       {showMemory && <TeacherMemoryModal onClose={() => setShowMemory(false)} />}
+      <TeacherbotLibraryDialog open={botLibraryOpen} onOpenChange={setBotLibraryOpen} onPick={activateTeacherbot} />
       <div className="teacher-support-shell relative h-full flex flex-col bg-transparent font-sans" style={accentVars} onDragOver={(e) => e.preventDefault()} onDrop={handleDrop} {...dropHighlightProps}>
       <DropOverlay active={dropActive} label={tl("Rilascia per allegare")} hint={tl("Il file verrà aggiunto al messaggio")} />
         
@@ -3376,32 +3497,34 @@ REGOLE IMPORTANTI:
         {/* Mobile history slide-over */}
         {!sidebarMode && isMobile && mobileHistoryOpen && (
           <div className="fixed inset-0 z-50 flex" onClick={() => setMobileHistoryOpen(false)}>
-            <div className="w-72 h-full shadow-[var(--shadow-xl)] flex flex-col border-r border-slate-200 bg-white/92 backdrop-blur-sm" onClick={e => e.stopPropagation()}>
-              <div className="p-4 border-b border-slate-200/70 flex items-center justify-between bg-slate-50/80 backdrop-blur-sm">
-                <h2 className="text-sm font-semibold text-slate-800">{tl("Cronologia")}</h2>
+            <div className="flex h-full w-72 flex-col bg-[var(--ds-surface-raised)] shadow-[var(--shadow-xl)]" onClick={e => e.stopPropagation()}>
+              <div className="flex items-center justify-between p-4">
+                <h2 className="text-sm font-semibold text-[var(--text-primary)]">{tl("Cronologia")}</h2>
                 <div className="flex gap-1">
                   <Button variant="ghost" size="sm" onClick={handleNewChat} className="h-8 w-8 rounded-lg border p-0" style={accentButtonStyle}>
                     <Plus className="h-4 w-4" />
+                  </Button>
+                  <Button variant="ghost" size="sm" onClick={() => setBotLibraryOpen(true)} className="h-8 w-8 rounded-lg p-0" title={tl("Teacherbot")} aria-label={tl("Teacherbot")}>
+                    <Bot className="h-4 w-4" />
                   </Button>
                   <Button variant="ghost" size="sm" onClick={() => setMobileHistoryOpen(false)} className="h-8 w-8 p-0 hover:bg-white/70">
                     <X className="h-4 w-4 text-slate-400" />
                   </Button>
                 </div>
               </div>
-              <div className="flex-1 overflow-y-auto p-2 space-y-1">
+              <div className="ds-well mx-2 mb-2 flex-1 space-y-2 overflow-y-auto !rounded-2xl !p-2">
                 {conversations.map(conv => (
-                  <button
+                  <ConversationHistoryCard
                     key={conv.id}
-                    onClick={() => { openConversation(conv); setMobileHistoryOpen(false) }}
-                    className={`w-full text-left p-3 rounded-xl text-xs transition ${currentConversationId === conv.id ? 'font-medium border shadow-sm' : 'bg-white text-slate-600 border border-slate-200/70 hover:border-slate-300 hover:bg-slate-50'}`}
-                    style={currentConversationId === conv.id ? selectedSoftStyle : undefined}
-                  >
-                    <div className="truncate">{conv.title}</div>
-                    <span className="text-xs text-slate-400">{conv.createdAt.toLocaleDateString()}</span>
-                  </button>
+                    conversation={conv}
+                    selected={currentConversationId === conv.id}
+                    hasDocument={convsWithDocs.has(conv.id)}
+                    locale={historyLocale}
+                    onOpen={() => { openConversation(conv); setMobileHistoryOpen(false) }}
+                  />
                 ))}
                 {conversations.length === 0 && (
-                  <p className="text-xs text-slate-400 text-center py-8">{tl("Nessuna conversazione")}</p>
+                  <p className="py-8 text-center text-xs text-[var(--text-secondary)]">{tl("Nessuna conversazione")}</p>
                 )}
               </div>
             </div>
@@ -3426,7 +3549,9 @@ REGOLE IMPORTANTI:
                       items={conversations.map(conv => ({
                         id: conv.id,
                         title: conv.title,
-                        icon: <MessageCircle className="h-4 w-4" />,
+                        icon: conv.teacherbot
+                          ? <span style={{ color: teacherbotHue(conv.teacherbot.color) }}><TeacherbotGlyph icon={conv.teacherbot.icon} /></span>
+                          : <MessageCircle className="h-4 w-4" />,
                         selected: currentConversationId === conv.id,
                         onClick: () => openConversation(conv),
                       }))}
@@ -3448,6 +3573,9 @@ REGOLE IMPORTANTI:
                         <button type="button" onClick={handleNewChat} className="flex min-h-[var(--selection-height)] w-full items-center justify-center gap-2 rounded-[var(--selection-radius)] border-0 bg-[image:var(--selection-active-bg)] px-3 text-xs font-semibold text-[var(--selection-active-text)] shadow-[var(--selection-shadow)] transition-colors hover:bg-[var(--ds-control-hover)]">
                           <Plus className="h-3.5 w-3.5" /> {tl("Nuova chat")}
                         </button>
+                        <button type="button" onClick={() => setBotLibraryOpen(true)} className="ds-control mt-1.5 flex min-h-[var(--selection-height)] w-full items-center justify-center gap-2 rounded-[var(--selection-radius)] px-3 text-xs font-semibold text-[var(--text-primary)] transition-colors hover:bg-[var(--ds-control-hover)]">
+                          <Bot className="h-3.5 w-3.5" /> {tl("Teacherbot")}
+                        </button>
                       </div>
 
                       <div className="flex shrink-0 items-center justify-between px-4 pb-1 pt-3">
@@ -3468,51 +3596,17 @@ REGOLE IMPORTANTI:
                         </span>
                       </div>
 
-                      <div className="flex-1 space-y-1 overflow-y-auto px-2 pb-3">
+                      <div className="ds-well mx-2 mb-2 flex-1 space-y-2 overflow-y-auto !rounded-2xl !p-2">
                         {conversations.map(conv => (
-                          <div
+                          <ConversationHistoryCard
                             key={conv.id}
-                            className={`group flex items-center gap-1 rounded-xl transition-colors ${currentConversationId === conv.id
-                              ? 'bg-[var(--logo-violet-10)] ring-1 ring-[var(--logo-violet-22)]'
-                              : 'hover:bg-[var(--surface-elevated)]'
-                            }`}
-                          >
-                            <button type="button" onClick={() => openConversation(conv)} className="min-w-0 flex-1 px-2.5 py-2 text-left">
-                              <span className="flex min-w-0 items-center gap-1 text-[13px] font-semibold leading-tight text-[var(--text-primary)]">
-                                <span className="truncate">{conv.title}</span>
-                                {convsWithDocs.has(conv.id) && <Layout className="h-3 w-3 shrink-0 text-fuchsia-400" />}
-                              </span>
-                              <span className="mt-0.5 block truncate text-[10px] text-[var(--text-muted)]">{conv.createdAt.toLocaleDateString()}</span>
-                            </button>
-                            <button
-                              type="button"
-                              className="mr-1 rounded-md p-1 text-[var(--text-muted)] opacity-0 transition hover:bg-red-50 hover:text-red-500 focus:opacity-100 group-hover:opacity-100"
-                              onClick={async () => {
-                                if (confirm(tl("Eliminare questa conversazione?"))) {
-                                  try {
-                                    await teacherApi.deleteConversation(conv.id)
-                                  } catch (err) {
-                                    console.error('Failed to delete conv:', err)
-                                  }
-                                  setConversations(prev => prev.filter(c => c.id !== conv.id))
-                                  setConversationCache(prev => {
-                                    const next = { ...prev }
-                                    delete next[conv.id]
-                                    conversationCacheRef.current = next
-                                    localStorage.setItem('teacher_support_messages_cache', JSON.stringify(next))
-                                    return next
-                                  })
-                                  delete docCacheRef.current[conv.id]
-                                  localStorage.setItem('teacher_canvas_docs', JSON.stringify(docCacheRef.current))
-                                  setConvsWithDocs(prev => { const s = new Set(prev); s.delete(conv.id); return s })
-                                  if (currentConversationId === conv.id) handleNewChat()
-                                }
-                              }}
-                              aria-label={tl("Elimina {0}", conv.title)}
-                            >
-                              <Trash2 className="h-3 w-3" />
-                            </button>
-                          </div>
+                            conversation={conv}
+                            selected={currentConversationId === conv.id}
+                            hasDocument={convsWithDocs.has(conv.id)}
+                            locale={historyLocale}
+                            onOpen={() => openConversation(conv)}
+                            onDelete={() => void handleDeleteConversation(conv.id)}
+                          />
                         ))}
                         {conversations.length === 0 && (
                           <p className="px-3 py-3 text-center text-xs leading-5 text-[var(--text-muted)]">{tl("Nessuna conversazione.")}</p>
@@ -3626,18 +3720,32 @@ REGOLE IMPORTANTI:
                       <>
                         <button
                           onClick={() => !sidebarMode && setMobileHistoryOpen(true)}
-                          className={`flex h-10 w-10 items-center justify-center rounded-xl transition-colors ${sidebarMode ? 'invisible' : 'hover:bg-slate-100'}`}
+                          className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl transition-colors ${sidebarMode ? 'invisible' : 'hover:bg-slate-100'}`}
                           aria-label={tl("Cronologia chat")}
                         >
                           <History className="h-5 w-5 text-slate-500" />
                         </button>
 
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex min-w-0 items-center gap-1.5">
                           <SectionIllustration section="/teacher" compact />
-                          <span className="text-sm font-semibold text-slate-800">{tl("Assistente")}</span>
+                          <div className="min-w-0">
+                            <span className="line-clamp-2 break-words text-sm font-semibold leading-tight text-[var(--text-primary)]" title={activeBot?.name}>
+                              {activeBot?.name ?? tl("Assistente")}
+                            </span>
+                            {botUnavailableMessage && <span className="block text-xs text-[var(--text-secondary)]">{botUnavailableMessage}</span>}
+                          </div>
                         </div>
 
-                        <div className="flex items-center gap-1">
+                        <div className="flex shrink-0 items-center gap-1">
+                          {deactivateBotButton}
+                          <button
+                            onClick={() => setBotLibraryOpen(true)}
+                            className="flex h-10 w-10 items-center justify-center rounded-xl transition-colors hover:bg-slate-100"
+                            aria-label={tl("Teacherbot")}
+                            title={tl("Teacherbot")}
+                          >
+                            <Bot className="h-5 w-5 text-slate-500" />
+                          </button>
                           <button
                             onClick={handleNewChat}
                             className="flex h-10 w-10 items-center justify-center rounded-xl transition-colors hover:bg-slate-100"
@@ -3662,7 +3770,7 @@ REGOLE IMPORTANTI:
                       <>
                     <div className="flex min-w-0 items-center gap-3">
                       <div className="min-w-0">
-                        <SectionHeading section="/teacher" compact className="truncate text-sm font-semibold text-slate-800" subtitle={<>
+                        <SectionHeading section="/teacher" compact title={activeBot?.name} className="truncate text-sm font-semibold text-slate-800" subtitle={botUnavailableMessage ?? <>
                           {(agentMode === 'brochure' || agentMode === 'dispensa' || agentMode === 'html_page')
                             ? 'Claude Sonnet 4.6'
                             : agentMode === 'ocr'
@@ -3670,8 +3778,9 @@ REGOLE IMPORTANTI:
                             : (agentMode === 'quiz' || agentMode === 'dataset' || agentMode === 'web_search' || agentMode === 'report' || agentMode === 'analysis')
                             ? 'Claude Haiku'
                             : availableModels.find(m => m.id === selectedModel)?.name}
-                        </>} subtitleClassName="truncate text-xs text-slate-500">{tl("Supporto Docente AI")}</SectionHeading>
+                        </>} subtitleClassName="truncate text-xs text-slate-500">{activeBot?.name ?? tl("Supporto Docente AI")}</SectionHeading>
                       </div>
+                      {deactivateBotButton}
                       {/* Reopen canvas button — shown when a doc exists for this conversation but canvas is closed */}
                       {!sidebarMode && currentConversationId && convsWithDocs.has(currentConversationId) && !showCanvas && (
                         <button
@@ -3689,6 +3798,11 @@ REGOLE IMPORTANTI:
 
                       <div className="flex items-center gap-4">
                         <div className="flex items-center gap-3 animate-in fade-in slide-in-from-right-4 duration-300">
+                        {sidebarMode && (
+                          <Button tone="neutral" surface="soft" size="sm" onClick={() => setBotLibraryOpen(true)} title={tl("Teacherbot")} aria-label={tl("Teacherbot")}>
+                            <Bot className="h-4 w-4" />
+                          </Button>
+                        )}
                         {(onMinimize || onClose) && (
                           <Button
                             variant="ghost"
@@ -3861,6 +3975,14 @@ REGOLE IMPORTANTI:
                           </div>
                         </div>
                       ) : (
+                        activeBot ? (
+                          <div className="flex h-full flex-col items-center justify-center gap-2 text-center">
+                            <span className="flex h-14 w-14 items-center justify-center rounded-2xl" style={{ backgroundColor: `color-mix(in srgb, ${teacherbotHue(activeBot.color)} 16%, transparent)`, color: teacherbotHue(activeBot.color) }}>
+                              <TeacherbotGlyph icon={activeBot.icon} className="h-7 w-7" />
+                            </span>
+                            <p className="max-w-md text-xs text-[var(--text-secondary)]">{tl("Teacherbot attivo: risponde con il suo ruolo e i suoi materiali. Allegati, modalità e strumenti dell'assistente restano disponibili.")}</p>
+                          </div>
+                        ) :
                         <div className="h-full flex flex-col items-center justify-center gap-3">
                           <span className="teacher-support-hero flex h-14 w-14 items-center justify-center rounded-2xl bg-white">
                             <AcademicAiIcon className="h-7 w-7" style={{ color: accentTheme.accent }} />
@@ -3878,7 +4000,9 @@ REGOLE IMPORTANTI:
                         <div key={msg.id} className={`flex ${isMobile ? 'gap-2' : 'gap-4'} ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}>
                           {msg.role === 'assistant' && !isMobile && (
                             <div className="w-8 h-8 rounded-full bg-white border border-slate-200 flex items-center justify-center flex-shrink-0">
-                              <AcademicAiIcon className="h-4 w-4 text-red-500" />
+                              {activeBot
+                                ? <span style={{ color: teacherbotHue(activeBot.color) }}><TeacherbotGlyph icon={activeBot.icon} /></span>
+                                : <AcademicAiIcon className="h-4 w-4 text-red-500" />}
                             </div>
                           )}
                           <div className={`${isMobile ? 'max-w-[90%]' : 'max-w-[75%]'} space-y-1 ${msg.role === 'user' ? 'items-end flex flex-col' : 'items-start'}`}>
@@ -4072,7 +4196,7 @@ REGOLE IMPORTANTI:
                   </div>
 
                   <div className={`teacher-support-composer ${isMobile ? 'p-2' : 'p-4'}`} style={isMobile ? { paddingBottom: 'calc(0.5rem + env(safe-area-inset-bottom))' } : undefined}>
-                    <div className={isMobile ? '' : 'max-w-3xl mx-auto'}>
+                    <div className={`mx-auto ${activeBot ? 'max-w-5xl' : 'max-w-3xl'}`}>
 
                       {agentMode === 'deep_research' && pendingResearch && pendingResearch.convId === currentConversationId && (
                         <ResearchPlanCard
@@ -4579,7 +4703,7 @@ REGOLE IMPORTANTI:
                               : agentMode === 'podcast' ? tl("Descrivi il podcast o allega i documenti da trasformare in audio…")
                               : isMobile ? tl("Scrivi...") : tl("Scrivi o trascina file qui...")
                           }
-                          className="flex-1 bg-transparent border-none focus:ring-0 focus:outline-none outline-none resize-none py-2 px-2 text-sm text-slate-800 placeholder:text-slate-400 min-h-[36px] leading-relaxed"
+                          className="min-w-0 flex-1 bg-transparent border-none focus:ring-0 focus:outline-none outline-none resize-none py-2 px-2 text-sm text-slate-800 placeholder:text-slate-400 min-h-[36px] leading-relaxed"
                           rows={1}
                         />
 
@@ -5752,19 +5876,5 @@ function InteractiveQuiz({ quiz, onSubmitAnswers }: { quiz: QuizData; onSubmitAn
 
 type TeacherSupportProps = { onMinimize?: () => void; onClose?: () => void; sidebarMode?: boolean; dockArmed?: boolean }
 export default function TeacherSupportChat(props: TeacherSupportProps) {
-  const [chosen, setChosen] = useState('')
-  const { data: starters = [] } = useQuery<{ id: string; name: string; synopsis?: string }[]>({
-    queryKey: ['teacher-default-teacherbots'], queryFn: async () => (await teacherbotsApi.defaults()).data,
-    staleTime: 30_000, refetchInterval: 30_000,
-  })
-  const active = starters.some((bot) => bot.id === chosen) ? chosen : ''
-  if (!starters.length) return <TeacherSupportChatBase {...props} />
-  return <div className="flex h-full min-h-0 flex-col">
-    <div className="shrink-0 border-b border-[var(--border-color)] bg-[var(--surface-elevated)] p-2">
-      <SearchableSelect value={active} label={tl("Assistente")}
-        onChange={setChosen} options={[{ value: '', label: tl("Assistente docente") }, ...starters.map((bot) => ({ value: bot.id, label: bot.name, description: bot.synopsis }))]} />
-      {active && (props.onClose || props.onMinimize) && <button type="button" className="mt-1 text-xs text-[var(--text-primary)]" onClick={props.onMinimize || props.onClose}>{tl("Riduci a icona")}</button>}
-    </div>
-    <div className="min-h-0 flex-1">{active ? <TeacherbotTestChat mode="chat" key={active} teacherbotId={active} onBack={() => setChosen('')} /> : <TeacherSupportChatBase {...props} />}</div>
-  </div>
+  return <TeacherSupportChatBase {...props} />
 }

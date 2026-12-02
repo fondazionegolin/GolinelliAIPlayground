@@ -4660,6 +4660,18 @@ IMPORTANTE: Usa questi dati reali per rispondere alle domande del docente. Quand
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
 
 
+async def _teacher_persona(db: AsyncSession, teacher: User, teacherbot_id, query: str) -> Optional[str]:
+    """Prompt block of the teacherbot the teacher activated in the support chat, or None."""
+    if not teacherbot_id:
+        return None
+    try:
+        from app.api.v1.endpoints.teacherbots import teacherbot_persona_prompt
+        found = await teacherbot_persona_prompt(db, teacher, UUID(str(teacherbot_id)), query)
+    except (ValueError, TypeError):
+        return None
+    return found[1] if found else None
+
+
 @router.post("/teacher/chat-stream")
 async def teacher_chat_stream(
     request: dict,
@@ -4692,6 +4704,10 @@ async def teacher_chat_stream(
         })
     messages.append({"role": "user", "content": content})
 
+    # Resolved here, not inside the stream: the request's DB session is being closed while the stream starts.
+    teacherbot_id = request.get("teacherbot_id")
+    persona = await _teacher_persona(db, teacher, teacherbot_id, content)
+
     async def generate_stream():
         """Generator for SSE events"""
         from app.services.teacher_agent import (
@@ -4712,6 +4728,17 @@ async def teacher_chat_stream(
         if web_search_service.extract_urls(recent_user_text):
             yield f"data: {json.dumps({'type': 'status', 'message': '🔗 Lettura dei link in corso...'})}\n\n"
         llm_messages = await _augment_teacher_messages_with_url_context(messages)
+
+        # Activated teacherbot: in plain chat it replaces the support prompt; the other modes
+        # (quiz, documents, pages, …) keep their own prompts and get the bot's role + materials as context.
+        if persona and agent_mode != "default":
+            llm_messages = [dict(m) for m in llm_messages]
+            llm_messages[-1] = {
+                **llm_messages[-1],
+                "content": str(llm_messages[-1].get("content") or "")
+                + "\n\n--- TEACHERBOT ATTIVO (rispetta ruolo e materiali nel contenuto che produci) ---\n"
+                + persona + "\n--- FINE TEACHERBOT ---",
+            }
 
         # Attached notebooks (RAG knowledge bases): retrieve the most relevant fragments and
         # hand them to the model as grounded material, whatever the mode (chat, quiz, ...).
@@ -4833,7 +4860,7 @@ async def teacher_chat_stream(
                 full_content = ''
                 async for chunk in generate_with_analytics_stream(
                     llm_messages, context + cal_addendum, provider, model,
-                    custom_system_prompt=teacher.support_chat_system_prompt or None,
+                    custom_system_prompt=persona or teacher.support_chat_system_prompt or None,
                     ui_language=ui_language,
                     max_tokens=max_tokens,
                 ):
@@ -5009,7 +5036,7 @@ async def teacher_chat_stream(
 
     job_id = await background_jobs.start_stream_job(
         background_jobs.JobOwner(tenant_id=teacher.tenant_id, user_id=teacher.id),
-        kind="teacher_chat",
+        kind="teacherbot_chat" if teacherbot_id else "teacher_chat",
         title="Assistente docente",
         description=persist_user_content[:4000],
         route="/teacher/assistant",
@@ -5032,6 +5059,7 @@ async def teacher_chat_with_files(
     model: Optional[str] = Form(None),
     files: list[UploadFile] = File([]),
     image_size: Optional[str] = Form(None),
+    teacherbot_id: Optional[str] = Form(None),
     http_request: Request = None,
     db: AsyncSession = Depends(get_db),
     teacher: User = Depends(get_current_teacher),
@@ -5156,8 +5184,9 @@ async def teacher_chat_with_files(
     if profile_key == "teacher_support":
         from app.services.teacher_agent import SUPPORT_ARTIFACT_SPEC, QUIZ_FORMAT_SPEC
         support_instructions = "\n\n" + SUPPORT_ARTIFACT_SPEC + "\n\n" + QUIZ_FORMAT_SPEC
+    persona = await _teacher_persona(db, teacher, teacherbot_id, content)
     base_system_prompt = apply_output_language_instruction(
-        profile["system_prompt"] + support_instructions,
+        (persona or profile["system_prompt"]) + support_instructions,
         get_ui_language(http_request),
     )
 

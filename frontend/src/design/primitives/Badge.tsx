@@ -159,4 +159,12 @@ function Badge({
   )
 }
 
-export { Badge, badgeVariants }
+function NewBadge({ className }: { className?: string }) {
+  return (
+    <span className={cn('brand-beta-pill shrink-0 rounded-full px-1.5 py-0.5 text-[8px] font-semibold leading-none tracking-[0.06em] shadow-[var(--ds-shadow-1)]', className)}>
+      NEW
+    </span>
+  )
+}
+
+export { Badge, NewBadge, badgeVariants }

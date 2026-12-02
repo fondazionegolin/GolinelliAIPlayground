@@ -2,6 +2,7 @@ import hashlib
 import re
 import httpx
 from app.services.js_imports import module_imports
+from app.services import vibe_source
 from app.services import model_roles, model_selection, vibe_attachments, vibe_brief, vibe_qa, vibe_styles, vibe_contract, vibe_gate, vibe_verify, vibe_runs, vibe_output, vibe_pipeline, vibe_quality, vibe_api_catalog
 import io
 import asyncio
@@ -9,6 +10,7 @@ from contextlib import suppress
 import time
 from datetime import datetime, timezone
 import json
+import secrets
 import logging
 import posixpath
 import zipfile
@@ -17,7 +19,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field, ValidationError
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile, status
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -26,7 +28,7 @@ from app.api.v1.endpoints.chat import get_or_create_public_room
 from app.core.config import settings
 from app.core.database import get_db
 from app.models.chat import ChatMessage
-from app.models.coding import CodingBrief, CodingCollaborator, CodingPullRequest, CodingDesignSystem, CodingMessage, CodingProject, CodingProjectData, CodingPublication, CodingVersion
+from app.models.coding import CodingSourceShare, CodingBrief, CodingCollaborator, CodingPullRequest, CodingDesignSystem, CodingMessage, CodingProject, CodingProjectData, CodingPublication, CodingVersion
 from app.models.enums import SenderType
 from app.models.session import Class, Session, SessionStudent
 from app.models.user import User
@@ -7913,6 +7915,168 @@ async def publish_project(
         "api_path": f"/api/v1/coding/public/{publication_slug}",
         "version_id": str(version.id),
     }
+
+
+# --- Source links: publish a project's code and import it as a new project on another instance ---------------------
+
+class SourceShareUpdate(BaseModel):
+    enabled: bool | None = None
+    refresh: bool = False      # point the link at the current version
+    regenerate: bool = False   # new token: the old link stops working
+
+
+class SourceImportRequest(BaseModel):
+    link: str | None = Field(default=None, max_length=600)
+    bundle: dict | None = None
+    session_id: Optional[UUID] = None
+    title: str | None = Field(default=None, max_length=200)
+
+
+async def _source_share_view(db: AsyncSession, project: CodingProject, share: CodingSourceShare | None) -> dict:
+    if share is None:
+        return {"enabled": False, "url": None, "version_number": None, "outdated": False}
+    version = await db.get(CodingVersion, share.version_id) if share.version_id else None
+    return {"enabled": share.enabled, "url": vibe_source.public_url(share.token) if share.enabled else None,
+            "version_number": version.version_number if version else None,
+            "outdated": bool(project.current_version_id and share.version_id != project.current_version_id)}
+
+
+@router.get("/projects/{project_id}/source-share")
+async def get_source_share(project_id: UUID, db: Annotated[AsyncSession, Depends(get_db)],
+                           actor: Annotated[StudentOrTeacher, Depends(get_student_or_teacher)]):
+    project = await _get_accessible_project(db, actor, project_id)
+    share = (await db.execute(select(CodingSourceShare).where(CodingSourceShare.project_id == project.id))).scalar_one_or_none()
+    return await _source_share_view(db, project, share)
+
+
+@router.put("/projects/{project_id}/source-share")
+async def update_source_share(project_id: UUID, body: SourceShareUpdate, db: Annotated[AsyncSession, Depends(get_db)],
+                              actor: Annotated[StudentOrTeacher, Depends(get_student_or_teacher)]):
+    """Publish (or stop publishing) the project's source at its current version."""
+    project = await _get_accessible_project(db, actor, project_id)
+    share = (await db.execute(select(CodingSourceShare).where(CodingSourceShare.project_id == project.id))).scalar_one_or_none()
+    if share is None:
+        if body.enabled is False:
+            return await _source_share_view(db, project, None)
+        share = CodingSourceShare(project_id=project.id, token=secrets.token_urlsafe(24), version_id=project.current_version_id, enabled=True)
+        db.add(share)
+    if body.enabled is not None:
+        share.enabled = body.enabled
+    if body.refresh or (body.enabled and share.version_id is None):
+        share.version_id = project.current_version_id
+    if body.regenerate:
+        share.token = secrets.token_urlsafe(24)
+    await db.commit()
+    await db.refresh(share)
+    return await _source_share_view(db, project, share)
+
+
+async def _bundle_for(db: AsyncSession, project: CodingProject, version: CodingVersion) -> dict:
+    return vibe_source.build_bundle(title=project.title, template_key=project.template_key, project_id=str(project.id),
+                                    version_number=version.version_number, files=(version.source_manifest_json or {}).get("files") or [])
+
+
+@router.get("/source/{token}")
+async def public_source_bundle(token: str, db: Annotated[AsyncSession, Depends(get_db)]):
+    """Public: the code of a project whose owner published its source. Code and knowledge base only."""
+    share = (await db.execute(select(CodingSourceShare).where(CodingSourceShare.token == token, CodingSourceShare.enabled.is_(True)))).scalar_one_or_none()
+    project = await db.get(CodingProject, share.project_id) if share else None
+    version = await db.get(CodingVersion, share.version_id) if share and share.version_id else None
+    if share is None or project is None or version is None:
+        raise HTTPException(status_code=404, detail="Codice sorgente non disponibile")
+    return JSONResponse(await _bundle_for(db, project, version), headers={"Cache-Control": "no-store"})
+
+
+@router.get("/projects/{project_id}/source.json")
+async def download_source_bundle(project_id: UUID, db: Annotated[AsyncSession, Depends(get_db)],
+                                 actor: Annotated[StudentOrTeacher, Depends(get_student_or_teacher)]):
+    """The same bundle as a file, for instances that cannot reach each other."""
+    project = await _get_accessible_project(db, actor, project_id)
+    version = await _get_current_version(db, project)
+    filename = f"{_slugify(project.title)}-v{version.version_number}.vibe.json"
+    return Response(content=json.dumps(await _bundle_for(db, project, version), ensure_ascii=False), media_type="application/json",
+                    headers={"Content-Disposition": f'attachment; filename="{filename}"', "Cache-Control": "no-store"})
+
+
+async def _load_source(db: AsyncSession, body: SourceImportRequest) -> dict:
+    try:
+        if body.bundle is not None:
+            return vibe_source.validate_bundle(body.bundle)
+        if not body.link:
+            raise ValueError("Incolla il link del codice sorgente")
+        host, token = vibe_source.parse_link(body.link)
+        if host == vibe_source.own_host():  # same instance: read it directly, no network round trip
+            share = (await db.execute(select(CodingSourceShare).where(CodingSourceShare.token == token, CodingSourceShare.enabled.is_(True)))).scalar_one_or_none()
+            project = await db.get(CodingProject, share.project_id) if share else None
+            version = await db.get(CodingVersion, share.version_id) if share and share.version_id else None
+            if not (share and project and version):
+                raise ValueError("Link non trovato o disattivato da chi l'ha pubblicato")
+            return vibe_source.validate_bundle(await _bundle_for(db, project, version))
+        return vibe_source.validate_bundle(await vibe_source.fetch_remote(body.link))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+
+
+@router.post("/source/preview")
+async def preview_source(body: SourceImportRequest, db: Annotated[AsyncSession, Depends(get_db)],
+                         actor: Annotated[StudentOrTeacher, Depends(get_student_or_teacher)]):
+    bundle = await _load_source(db, body)
+    files = bundle["files"]
+    return {"title": bundle["title"], "is_platform": bundle["is_platform"], "files": len(files),
+            "code_files": sum(1 for f in files if not f["path"].lower().endswith(".md")),
+            "knowledge": [f["path"] for f in files if f["path"].lower().endswith(".md")][:12],
+            "source": bundle["source"]}
+
+
+@router.post("/projects/import-source", response_model=CodingProjectResponse, status_code=status.HTTP_201_CREATED)
+async def import_source(body: SourceImportRequest, db: Annotated[AsyncSession, Depends(get_db)],
+                        actor: Annotated[StudentOrTeacher, Depends(get_student_or_teacher)]):
+    """New project owned by the importer, with the bundle as version 1; checked by the build gate (never repaired)."""
+    bundle = await _load_source(db, body)
+    session = await _resolve_session(db, actor, body.session_id)
+    actor_type, actor_id, tenant_id = _actor_identity(actor)
+    title = (body.title or bundle["title"]).strip()[:200] or "Progetto importato"
+    files = list(bundle["files"])
+    if bundle["is_platform"]:  # a clone is faithful: platform hooks are added only when missing, never overwritten
+        by_path = {f["path"]: f for f in files}  # (projects may have extended them, e.g. resolveAssetUrl in useAsset.ts)
+        for path, content in ((vibe_platform_contract.USE_COLLECTION_PATH, vibe_platform_contract.USE_COLLECTION),
+                              (vibe_platform_contract.USE_ASSET_PATH, vibe_platform_contract.USE_ASSET)):
+            by_path.setdefault(path, {"path": path, "content": content, "language": "typescript"})
+        files = list(by_path.values())
+    try:
+        issues, gate_ran = await vibe_gate.check_project(files, set(ALLOWED_NPM_PACKAGES))
+        blocking = vibe_gate.blocking(issues)
+    except Exception:
+        gate_ran, blocking = False, []
+    template_key = bundle["template_key"] if bundle["template_key"] in SUPPORTED_TEMPLATES else "vite-react"
+    project = CodingProject(
+        tenant_id=session.tenant_id or tenant_id, session_id=session.id,
+        owner_student_id=actor_id if actor_type == "student" else None,
+        owner_user_id=actor_id if actor_type == "teacher" else None,
+        title=title, slug=await _next_slug(db, session.id, title), template_key=template_key, status="draft",
+    )
+    db.add(project)
+    await db.flush()
+    origin = bundle["source"].get("instance") or "un'altra istanza"
+    note = CodingMessage(project_id=project.id, actor_type="agent", role="assistant",
+                         content=f"Progetto importato da {origin}" + (f" (versione {bundle['source']['version_number']})" if bundle["source"].get("version_number") else "")
+                                 + f": {len(files)} file." + (f" Il controllo di build ha trovato {len(blocking)} problemi: chiedi di correggerli." if blocking else ""))
+    db.add(note)
+    await db.flush()
+    version = CodingVersion(
+        project_id=project.id, version_number=1, prompt_message_id=None,
+        source_manifest_json={"files": files, "summary": f"Importato da {origin}", "imported_from": bundle["source"]},
+        artifact_manifest_json={"validation": {"build": "passed" if gate_ran and not blocking else "failed" if blocking else "not_run",
+                                               "issues": [i.to_dict() for i in blocking[:10]]}},
+        build_status="build_passed" if gate_ran and not blocking else "needs_review" if blocking else "pending",
+        review_status="pending", created_by_actor_type=actor_type,
+    )
+    db.add(version)
+    await db.flush()
+    project.current_version_id = version.id
+    await db.commit()
+    await db.refresh(project)
+    return await _project_response_payload(db, actor, project)
 
 
 @router.get("/projects/{project_id}/download.zip")

@@ -10,6 +10,7 @@ export default function PublicArPage() {
   const src = params.get('m')
   const title = (params.get('t') || '').slice(0, 120) || tl("Modello 3D")
   const poster = params.get('p'), usdz = params.get('u')
+  const annotated = params.get('labels') === '1'
   const valid = isBoardModelPath(src)
   return (
     <div className="flex h-[100dvh] flex-col bg-slate-100">
@@ -23,7 +24,7 @@ export default function PublicArPage() {
       <main className="relative min-h-0 flex-1">
         {valid ? (
           <>
-            <ModelViewer src={src} poster={isBoardModelPath(poster, 'png') ? poster : undefined} iosSrc={isBoardModelPath(usdz, 'usdz') ? usdz : undefined} interactive ar />
+            <ModelViewer src={src} poster={isBoardModelPath(poster, 'png') ? poster : undefined} iosSrc={!annotated && isBoardModelPath(usdz, 'usdz') ? usdz : undefined} interactive ar autoRotate={!annotated} front={annotated} />
             <p className="pointer-events-none absolute inset-x-0 top-3 text-center text-xs text-slate-500">{tl("Trascina per ruotare, pizzica per ingrandire")}</p>
             <p className="pointer-events-none absolute inset-x-0 bottom-4 flex items-center justify-center gap-1.5 px-6 text-center text-xs text-slate-500"><Smartphone className="h-3.5 w-3.5 shrink-0" />{tl("Tocca «Vedi nello spazio» per metterlo sul tavolo con la fotocamera")}</p>
           </>

@@ -114,3 +114,20 @@ export function resolveTeacherbotIcon(iconValue: string | null | undefined): Tea
   }
   return { kind: 'auto' }
 }
+
+/** Hue for a teacherbot's colour choice (TeacherbotForm palette), used for its label and avatar tint. */
+const TEACHERBOT_HUES: Record<string, string> = {
+  indigo: '#6d5fd3', blue: '#2f8fd8', green: '#119a6b', red: '#e3004a', purple: '#8b5cd6',
+  pink: '#d6337a', orange: '#d9730d', teal: '#0d9488', cyan: '#0891b2',
+}
+export function teacherbotHue(color: string | null | undefined): string {
+  return TEACHERBOT_HUES[color || ''] || 'var(--logo-violet)'
+}
+
+/** The bot's chosen icon (lucide or emoji), or the generic bot icon. */
+export function TeacherbotGlyph({ icon, className = 'h-4 w-4' }: { icon?: string | null; className?: string }) {
+  const resolved = resolveTeacherbotIcon(icon)
+  if (resolved.kind === 'lucide') return <resolved.Icon className={className} />
+  if (resolved.kind === 'emoji') return <span className="leading-none" aria-hidden="true">{resolved.emoji}</span>
+  return <Bot className={className} />
+}

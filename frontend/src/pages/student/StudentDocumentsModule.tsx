@@ -5,11 +5,12 @@ import { useAuthStore } from '@/stores/auth'
 import DuplicateDocumentButton from '@/components/documents/DuplicateDocumentButton'
 import { InteractiveHtmlFrame } from '@/components/documents/InteractiveHtmlFrame'
 import { SearchPill } from '@/design/primitives/SearchPill'
+import { NewBadge } from '@/design/primitives/Badge'
 import { Calendar } from '@/components/icons'
 import { useState, useRef, useEffect, useCallback } from 'react'
 import { useMobile } from '@/hooks/useMobile'
 import { Button } from '@/components/ui/button'
-import { Copy, Layers, Plus, Save, Sparkles, Trash2, Monitor, FileText, ChevronLeft, ChevronRight, Send, CheckCircle, FileSpreadsheet, BookOpen, PenTool, Share2, User, Clock, MonitorPlay, X, Loader2, FileUp, PanelTop } from '@/components/icons'
+import { Copy, Layers, Plus, Save, Sparkles, Trash2, Monitor, FileText, ChevronLeft, ChevronRight, Send, CheckCircle, FileSpreadsheet, BookOpen, PenTool, Share2, User, Clock, MonitorPlay, X, Loader2, FileUp, PanelTop, ShieldCheck } from '@/components/icons'
 import { studentApi, filesApi } from '@/lib/api'
 import { DOCUMENT_IMPORT_ACCEPT, downloadExportedDocument, isSupportedDocumentFile } from '@/lib/documentFiles'
 import { printSlidesAsPdf } from '@/lib/slidesPdf'
@@ -24,6 +25,8 @@ import { CollaborativeCanvas } from '@/components/CollaborativeCanvas'
 import { Editor } from '@tiptap/react'
 import { useTranslation } from 'react-i18next'
 import DocumentAgentChat, { type DocumentAssistContext } from '@/components/documents/DocumentAgentChat'
+import AuthenticatedWritingBar from '@/components/documents/AuthenticatedWritingBar'
+import { authenticatedWritingApi } from '@/lib/authenticatedWriting'
 import DocumentPageWidget from '@/components/documents/DocumentPageWidget'
 import DocumentOutline from '@/components/documents/DocumentOutline'
 import { DocumentRuler } from '@/components/documents/DocumentRuler'
@@ -43,7 +46,7 @@ import { useResourcePresence } from '@/hooks/useResourcePresence'
 import PresenceAvatars from '@/components/PresenceAvatars'
 import SlideStyleDialog from '@/components/presentation/SlideStyleDialog'
 import { withImage, withSlideBlocks, type DeckTheme, type RenderedDeck, type StudioSlide } from '@/lib/presentationStudio'
-import { DEFAULT_PAGE_SETUP, documentRow, documentRulingBackground, documentUsableHeight, pageDimensions, readDocumentAgentPreference, readPageSetup, saveDocumentAgentPreference, withPageBreaks, type PageSetup } from '@/lib/documentPage'
+import { DEFAULT_DOCUMENT_MARGINS, DEFAULT_PAGE_SETUP, documentRow, documentRulingBackground, documentUsableHeight, pageDimensions, readDocumentAgentPreference, readDocumentMargins, readPageSetup, saveDocumentAgentPreference, withPageBreaks, type PageSetup } from '@/lib/documentPage'
 import { isNativeUndoTarget, useUndoHistory } from '@/hooks/useUndoHistory'
 import { tl } from '@/i18n/tl'
 import { DOCUMENT_TARGETS, takeHandoff } from '@/lib/platformHandoff'
@@ -96,6 +99,9 @@ interface DraftDocument {
   type: 'presentation' | 'document' | 'sheet' | 'canvas'
   updatedAt: string
   contentJson: string
+  /** «Scrittura autenticata»: keyboard-only, no AI, writing log on the server. */
+  authenticated?: boolean
+  sealedAt?: string | null
 }
 
 interface LessonDocument {
@@ -252,7 +258,10 @@ export default function StudentDocumentsModule({ sessionId, openLessonTaskId, re
   const [activeSubmittedDocument, setActiveSubmittedDocument] = useState<SubmittedDocument | null>(null)
   const [isCorrectionPreview, setIsCorrectionPreview] = useState(false)
   const [isAcceptingCorrection, setIsAcceptingCorrection] = useState(false)
-  const isEditorReadOnly = isReadOnlyLesson || Boolean(activeSubmittedDocument)
+  const activeDraft = draftId ? draftDocuments.find(item => item.id === draftId) : undefined
+  const authenticatedMode = Boolean(activeDraft?.authenticated)
+  const authenticatedSealed = Boolean(activeDraft?.sealedAt)
+  const isEditorReadOnly = isReadOnlyLesson || Boolean(activeSubmittedDocument) || authenticatedSealed
 
   const uniqueDocumentTitle = (base: string) => {
     const used = new Set([...draftDocuments, ...lessonDocuments, ...submittedDocuments].map(item => item.title.trim().toLocaleLowerCase()))
@@ -291,7 +300,7 @@ export default function StudentDocumentsModule({ sessionId, openLessonTaskId, re
   const [scale, setScale] = useState(1)
   const [mobileSlideScale, setMobileSlideScale] = useState(1)
   const [docScale, setDocScale] = useState(1)
-  const [docMargins, setDocMargins] = useState({ vertical: 56, horizontal: 56 })
+  const [docMargins, setDocMargins] = useState(DEFAULT_DOCUMENT_MARGINS)
   const [pageSetup, setPageSetup] = useState<PageSetup>(DEFAULT_PAGE_SETUP)
   const docPage = pageDimensions(pageSetup)
   // Baseline grid: one row = the document line spacing; each sheet holds a whole number of rows.
@@ -629,6 +638,8 @@ export default function StudentDocumentsModule({ sessionId, openLessonTaskId, re
       canvasContent: DEFAULT_CANVAS_CONTENT,
       webUrl: '',
     })
+    setDocMargins(DEFAULT_DOCUMENT_MARGINS)
+    setPageSetup(DEFAULT_PAGE_SETUP)
     setMode('document')
     setSubmitted(false)
     setCurrentSlideIndex(0)
@@ -730,7 +741,7 @@ export default function StudentDocumentsModule({ sessionId, openLessonTaskId, re
       let lastDraft: DraftDocument | null = null
       for (const file of supported) {
         const response = await filesApi.importDocument(file, sessionId)
-        const imported: DraftDocument = { id: response.data.id, title: response.data.title, type: response.data.doc_type, updatedAt: response.data.updated_at, contentJson: response.data.content_json }
+        const imported: DraftDocument = { id: response.data.id, title: response.data.title, type: response.data.doc_type, updatedAt: response.data.updated_at, contentJson: response.data.content_json, authenticated: Boolean(response.data.authenticated), sealedAt: response.data.sealed_at ?? null }
         setDraftDocuments(previous => [imported, ...previous.filter(item => item.id !== imported.id)])
         lastDraft = imported
       }
@@ -781,6 +792,8 @@ export default function StudentDocumentsModule({ sessionId, openLessonTaskId, re
           type: res.data.doc_type,
           updatedAt: res.data.updated_at,
           contentJson: res.data.content_json,
+          authenticated: Boolean(res.data.authenticated),
+          sealedAt: res.data.sealed_at ?? null,
         }
         setDraftDocuments(prev => [updated, ...prev.filter(d => d.id !== updated.id)])
         return updated.id
@@ -797,6 +810,8 @@ export default function StudentDocumentsModule({ sessionId, openLessonTaskId, re
           type: res.data.doc_type,
           updatedAt: res.data.updated_at,
           contentJson: res.data.content_json,
+          authenticated: Boolean(res.data.authenticated),
+          sealedAt: res.data.sealed_at ?? null,
         }
         setDraftDocuments(prev => [created, ...prev.filter(d => d.id !== created.id)])
         return created.id
@@ -850,7 +865,9 @@ export default function StudentDocumentsModule({ sessionId, openLessonTaskId, re
           title: d.title,
           type: d.doc_type,
           updatedAt: d.updated_at,
-          contentJson: d.content_json
+          contentJson: d.content_json,
+          authenticated: Boolean(d.authenticated),
+          sealedAt: d.sealed_at ?? null,
         }))
         setDraftDocuments(drafts)
 
@@ -1085,12 +1102,7 @@ export default function StudentDocumentsModule({ sessionId, openLessonTaskId, re
         setMode('document')
         setDraftId(externalReadOnly ? null : doc.id)
         setPageSetup(readPageSetup(content.page))
-        if (content.margins) {
-          setDocMargins({
-            vertical: content.margins.vertical ?? content.margins.top ?? 56,
-            horizontal: content.margins.horizontal ?? content.margins.left ?? 56
-          })
-        }
+        setDocMargins(readDocumentMargins(content.margins))
         setDocument({
           id: doc.id,
           title: doc.title,
@@ -1109,6 +1121,18 @@ export default function StudentDocumentsModule({ sessionId, openLessonTaskId, re
       setViewMode('editor')
     } catch (e) {
       console.error(e)
+    }
+  }
+
+  const createAuthenticatedDocument = async () => {
+    try {
+      const { data } = await authenticatedWritingApi.create('student', { title: uniqueDocumentTitle(tl("Scrittura autenticata")) })
+      const created: DraftDocument = { id: data.id, title: data.title, type: data.doc_type, updatedAt: data.updated_at, contentJson: data.content_json, authenticated: true, sealedAt: null }
+      setDraftDocuments(previous => [created, ...previous])
+      setPresentationChatOpen(false)
+      loadDraft(created)
+    } catch (error: any) {
+      toast({ title: tl("Impossibile creare il documento"), description: error?.response?.data?.detail || error?.message, variant: 'destructive' })
     }
   }
 
@@ -1636,7 +1660,7 @@ export default function StudentDocumentsModule({ sessionId, openLessonTaskId, re
                 {!readOnlyCatalog && (
                 <div className={headerCollapsed ? 'hidden' : 'grid grid-rows-[1fr]'}>
                   <div className="overflow-hidden">
-                  <div className="mx-auto mt-5 grid w-full max-w-4xl grid-cols-2 gap-2.5 sm:grid-cols-4">
+                  <div className="mx-auto mt-5 grid w-full max-w-5xl grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5">
                     <button
                       type="button"
                       onClick={createNewDocument}
@@ -1658,6 +1682,11 @@ export default function StudentDocumentsModule({ sessionId, openLessonTaskId, re
                         <span className="block text-[13px] font-semibold leading-5 text-slate-950">{isEnglishUi ? 'New presentation' : 'Nuova presentazione'}</span>
                         <span className="mt-0.5 hidden text-[11px] leading-4 text-slate-500 md:block">{isEnglishUi ? 'Create slides.' : 'Crea slide.'}</span>
                       </span>
+                    </button>
+                    <button type="button" onClick={createAuthenticatedDocument} className="group relative flex min-h-[7.5rem] flex-col justify-between gap-3 rounded-2xl border border-blue-200/80 bg-blue-50/70 p-3 text-left shadow-sm transition hover:-translate-y-0.5 hover:border-blue-300 hover:bg-blue-100/70 hover:shadow-md md:min-h-[76px] md:flex-row md:justify-start md:rounded-xl">
+                      <NewBadge className="absolute right-2 top-2 text-[10px]" />
+                      <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white text-blue-700 shadow-sm"><ShieldCheck className="h-5 w-5" /></span>
+                      <span className="min-w-0 pt-0.5 md:pt-3"><span className="block text-[13px] font-semibold leading-5 text-slate-950">{tl("Scrittura autenticata")}</span><span className="mt-0.5 hidden text-[11px] leading-4 text-slate-500 md:block">{tl("Solo tastiera, senza AI.")}</span></span>
                     </button>
                     <button type="button" onClick={createNewSheet} className="group flex min-h-[7.5rem] flex-col justify-between gap-3 rounded-2xl border border-cyan-200/80 bg-cyan-50/70 p-3 text-left shadow-sm transition hover:-translate-y-0.5 hover:border-cyan-300 hover:bg-cyan-100/70 hover:shadow-md md:min-h-[76px] md:flex-row md:justify-start md:rounded-xl">
                       <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white text-cyan-700 shadow-sm"><FileSpreadsheet className="h-5 w-5" /></span>
@@ -2081,12 +2110,21 @@ export default function StudentDocumentsModule({ sessionId, openLessonTaskId, re
               {(mode === 'slides' || mode === 'document') && !isEditorReadOnly && (
                 <>
                   <HeaderToolDivider />
-                  <HeaderAssistantButton open={presentationChatOpen} onClick={() => setPresentationChatOpen(v => !v)} label={isEnglishUi ? 'Assistant' : 'Assistente'} />
+                  {!authenticatedMode && <HeaderAssistantButton open={presentationChatOpen} onClick={() => setPresentationChatOpen(v => !v)} label={isEnglishUi ? 'Assistant' : 'Assistente'} />}
                 </>
               )}
             </>
           )}
-          primary={isReadOnlyLesson || activeSubmittedDocument ? undefined : submitted ? (
+          primary={mode === 'document' && authenticatedMode && draftId ? (
+            <AuthenticatedWritingBar
+              role="student"
+              draftId={draftId}
+              editor={editor}
+              sealedAt={activeDraft?.sealedAt ?? null}
+              onBeforeSeal={() => upsertDraft()}
+              onSealed={(sealedAt) => setDraftDocuments(previous => previous.map(item => item.id === draftId ? { ...item, sealedAt } : item))}
+            />
+          ) : isReadOnlyLesson || activeSubmittedDocument ? undefined : submitted ? (
             <Button tone="neutral" surface="solid" density="compact" className="rounded-full" onClick={resetDocument}>
               <Plus className="h-4 w-4 mr-1.5" />
               {t('documents.new_document')}
@@ -2172,8 +2210,9 @@ export default function StudentDocumentsModule({ sessionId, openLessonTaskId, re
             layersPanelOpen={layersPanelOpen}
             onToggleLayersPanel={() => setLayersPanelOpen(v => !v)}
             onOpenSlideStyle={mode === 'slides' ? () => setSlideStyleOpen(true) : undefined}
+            allowAI={!authenticatedMode}
             onOpenAIAssist={() => {
-              setPresentationChatOpen(true)
+              if (!authenticatedMode) setPresentationChatOpen(true)
             }}
             onAIAssistAnchorChange={() => {
               if (!toolbarHostRef.current) return
@@ -2622,6 +2661,7 @@ export default function StudentDocumentsModule({ sessionId, openLessonTaskId, re
                       onChange={(html) => setDocument(d => ({ ...d, textContent: html }))}
                       onEditorReady={setEditor}
                       readOnly={isEditorReadOnly}
+                      authenticated={authenticatedMode}
                       enableSelectionAssist={false}
                       contentClassName="h-full min-h-full max-w-none focus:outline-none p-0 cursor-text [&_.ProseMirror]:min-h-full [&_.ProseMirror]:h-full [&_.ProseMirror]:text-[16px]"
                       aiPanelAnchor={aiPanelAnchor}
@@ -2765,7 +2805,7 @@ export default function StudentDocumentsModule({ sessionId, openLessonTaskId, re
             />
           </>)}
           </div>
-          {presentationChatOpen && !isEditorReadOnly && (mode === 'slides' || mode === 'document') && (
+          {presentationChatOpen && !isEditorReadOnly && !authenticatedMode && (mode === 'slides' || mode === 'document') && (
             <DocumentAgentChat
               context={documentAssistContext}
               selectionContext={selectionAssistContext}

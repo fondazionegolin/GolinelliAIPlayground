@@ -38,7 +38,6 @@ import {
   RotateCcw,
   GitBranch,
   MoreHorizontal,
-  Send,
   Share2,
   Users,
   Sparkles,
@@ -52,6 +51,8 @@ import api, { codingApi, getApiAuthHeaders, llmApi, studentApi } from '@/lib/api
 import { cancelJob, findActiveJob, followJobStream, notifyJobsChanged } from '@/lib/backgroundJobs'
 import { editorKeymap, getEditorExtensions } from '@/components/notebook/editorConfig'
 import { Button } from '@/components/ui/button'
+import SourceShareDialog from '@/components/coding/SourceShareDialog'
+import ImportSourceDialog from '@/components/coding/ImportSourceDialog'
 import RefineDialog from '@/components/coding/RefineDialog'
 import DesignSystemStudio from '@/components/coding/DesignSystemStudio'
 import CodingSandpackPreview, { type SandpackRuntimeError } from '@/components/coding/CodingSandpackPreview'
@@ -67,7 +68,7 @@ import MlModelPicker, { ML_MODELS_PATH, buildMlModelsMarkdown } from '@/componen
 import { buildMlStub, mlModelIdsFrom, type MlRuntimeModel } from '@/lib/mlRuntimeStub'
 import { mlLabApi, voiceCallsApi, type MLLabProjectSummary, type ShareTarget } from '@/lib/api'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/design/primitives/Dialog'
-import { SegmentedControl } from '@/design/primitives/SegmentedControl'
+import { AssistantComposer, SegmentedControl, Toolbar, ToolbarButton } from '@/design'
 import PlatformStudentPreview from '@/components/coding/PlatformStudentPreview'
 import { compactImage } from '@/components/coding/VibePlatformFrame'
 import { useMobile } from '@/hooks/useMobile'
@@ -302,6 +303,8 @@ export default function StudentCodingLabModule({ sessionId, sharedProject, isTea
   const [downloadingZip, setDownloadingZip] = useState(false)
   const [shareUrl, setShareUrl] = useState<string | null>(null)
   const [collaboratorsOpen, setCollaboratorsOpen] = useState(false)
+  const [sourceShareOpen, setSourceShareOpen] = useState(false)
+  const [importSourceOpen, setImportSourceOpen] = useState(false)
   const [proposeOpen, setProposeOpen] = useState(false)
   const [proposalsOpen, setProposalsOpen] = useState(false)
   const [team, setTeam] = useState<TeamMember[]>([])
@@ -2376,9 +2379,22 @@ export default function StudentCodingLabModule({ sessionId, sharedProject, isTea
           onSearch={setProjectListSearch}
           onOpen={(project) => void openProjectFromList(project as CodingProject)}
           onNew={() => startNewProject()}
+          onImport={() => setImportSourceOpen(true)}
           onTutorial={() => setShowTutorial(true)}
           creating={creating}
         />
+      )}
+      {sourceShareOpen && selectedProject && (
+        <SourceShareDialog projectId={selectedProject.id} title={selectedProject.title} onClose={() => setSourceShareOpen(false)} />
+      )}
+      {importSourceOpen && (
+        <ImportSourceDialog sessionId={sessionId} onClose={() => setImportSourceOpen(false)}
+          onImported={(project) => {
+            setImportSourceOpen(false)
+            setProjects((prev) => [project as CodingProject, ...prev.filter((item) => item.id !== project.id)])
+            void openProjectFromList(project as CodingProject)
+            setShareUrl(tl("Progetto importato: verifica l'anteprima e, se è una piattaforma, pubblicala in questa sessione."))
+          }} />
       )}
       {selectedProject && selectedProject.is_owned_by_current_user && (
         <CodingCollaboratorsDialog
@@ -2563,6 +2579,171 @@ export default function StudentCodingLabModule({ sessionId, sharedProject, isTea
               {error}
             </div>
           </div>
+        )}
+
+        {!createPanelOpen && (!isMobile || mobilePane === 'workbench') && (
+          <Toolbar
+            start={!isMobile ? (
+              <>
+                <ToolbarButton
+                  icon={<ArrowLeft />}
+                  label={tl("Progetti")}
+                  onClick={() => void goToLibrary()}
+                  disabled={creating || generating || draftSaving}
+                  title={generating ? tl("Attendi la fine della generazione") : tl("Torna ai progetti")}
+                />
+                {selectedProject && (
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-semibold leading-tight text-[var(--text-primary)]" title={selectedProject.title}>{selectedProject.title}</p>
+                    {activeWorkbench === 'code' && selectedProjectId && (
+                      <p className="truncate text-[11px] leading-tight text-[var(--text-secondary)]">
+                        {draftSaving
+                          ? tl("Salvataggio...")
+                          : draftDirty
+                            ? tl("Modifiche non salvate")
+                            : draftSavedAt
+                              ? tl("Salvato {0}", draftSavedAt.toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' }))
+                              : tl("Salvato sul server")}
+                      </p>
+                    )}
+                  </div>
+                )}
+              </>
+            ) : undefined}
+            center={(
+              <>
+              <SegmentedControl<'code' | 'preview'>
+                activeLabelOnly
+                                label={tl("Vista")}
+                value={activeWorkbench === 'code' ? 'code' : 'preview'}
+                onChange={setActiveWorkbench}
+                options={[
+                  { value: 'code', label: tl("Codice"), icon: <FileCode2 className="h-4 w-4" /> },
+                  { value: 'preview', label: tl("Anteprima"), icon: <Eye className="h-4 w-4" /> },
+                ]}
+              />
+              {activeWorkbench === 'preview' && hasPreview && (
+                <>
+                  <SegmentedControl<'desktop' | 'mobile'>
+                    activeLabelOnly
+                                        label={tl("Dispositivo")}
+                    value={isMobile ? 'mobile' : previewDevice}
+                    onChange={setPreviewDevice}
+                    options={[
+                      ...(!isMobile ? [{ value: 'desktop' as const, label: 'Desktop', icon: <MonitorPlay className="h-4 w-4" />, title: tl("Anteprima desktop") }] : []),
+                      { value: 'mobile' as const, label: 'Mobile', icon: <Smartphone className="h-4 w-4" />, title: tl("Anteprima mobile") },
+                    ]}
+                  />
+                  <ToolbarButton icon={<Maximize2 />} label={tl("Schermo intero")} iconOnly onClick={openPreviewFullscreen} title={tl("Pagina intera")} />
+                </>
+              )}
+              </>
+            )}
+          >
+              {platformPublished && platformOutdated && (
+                <Button tone="accent" surface="soft" size="sm" className="shrink-0 gap-1.5" disabled={publishing || generating}
+                  onClick={() => void handlePlatformPublish()}
+                  title={tl("Le ultime modifiche non sono ancora visibili agli studenti né in Gestisci: pubblicale")}>
+                  {publishing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Globe className="h-4 w-4" />}{tl("Pubblica modifiche")}
+                </Button>
+              )}
+              {isPlatformProject && !platformPublished && isTeacher && selectedProject?.is_owned_by_current_user && (
+                <Button tone="accent" surface="solid" size="sm" className="shrink-0 gap-1.5" disabled={publishing || generating || !files.length}
+                  onClick={() => void handlePlatformPublish()}
+                  title={tl("Pubblica la piattaforma: gli studenti della sessione potranno aprirla e tu potrai gestirne i contenuti")}>
+                  {publishing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Globe className="h-4 w-4" />}{tl("Pubblica")}
+                </Button>
+              )}
+              {platformPublished && (
+                <Button tone="accent" surface="solid" size="sm" className="shrink-0 gap-1.5" disabled={publishing}
+                  onClick={() => void handleManagedPlatform(false)}
+                  title={tl("Area docente privata: aggiungi e modifica i contenuti che gli studenti vedono dopo la pubblicazione")}>
+                  <LayoutDashboard className="h-4 w-4" />{tl("Gestisci contenuti")}
+                </Button>
+              )}
+              {isFork && selectedProject?.my_role !== 'collaborator' && activeWorkbench === 'preview' && (
+                <ToolbarButton
+                  icon={publishing ? <Loader2 className="animate-spin" /> : <Share2 />}
+                  label="Commit"
+                  onClick={handleCommitToCreator}
+                  disabled={!selectedProjectId || publishing}
+                  tone="success"
+                  title="Commit to creator"
+                />
+              )}
+              {selectedProject?.my_role === 'collaborator' && selectedProject.main_project_id && (
+                <>
+                  <ToolbarButton icon={<GitBranch />} label={tl("Proponi")} onClick={() => setProposeOpen(true)}
+                    disabled={!selectedProjectId || draftDirty || draftSaving} tone="success" title={tl("Proponi le modifiche a chi ha creato il progetto")} />
+                  <ToolbarButton icon={<RotateCcw />} label={tl("Proposte")} onClick={() => setProposalsOpen(true)} collapse title={tl("Le mie proposte")} />
+                </>
+              )}
+              <CodingToolbarMenu
+                label={tl("Condividi")}
+                items={[
+                  { key: 'class', icon: <Users className="h-4 w-4" />, label: tl("Condividi in classe"), hint: tl("I compagni possono aprirlo e copiarlo"), disabled: !selectedProjectId || publishing, onSelect: () => void handleShareProject() },
+                  ...(!files.some((file) => file.path === 'platform.json') ? [
+                    { key: 'publish', icon: <Globe className="h-4 w-4" />, label: tl("Pubblica con un link"), hint: tl("Link pubblico e codice da incorporare"), disabled: !selectedProjectId || publishing, onSelect: () => void handlePublishProject() },
+                  ] : []),
+                  ...(isTeacher && selectedProject?.is_owned_by_current_user ? [
+                    ...(files.some((file) => file.path === 'platform.json') ? [
+                      { key: 'platform-publish', icon: <Globe className="h-4 w-4" />, label: tl('Pubblica'), hint: tl("App studenti e pannello docente, sulla sessione scelta"), disabled: publishing || generating, onSelect: () => void handlePlatformPublish() },
+                      { key: 'platform-admin', icon: <Code2 className="h-4 w-4" />, label: tl('Gestisci'), hint: tl("Pannello docente, dati e progressi"), disabled: publishing, onSelect: () => void handleManagedPlatform(false) },
+                    ] : [
+                      { key: 'platform-prepare', icon: <Wand2 className="h-4 w-4" />, label: tl('Prepara come piattaforma'), disabled: publishing || generating || !files.length, onSelect: () => void generateCode(selectedProjectId!, '[VIBE_PLATFORM] Trasforma il progetto in una piattaforma Golinelli.ai: App.tsx per gli studenti, Admin.tsx per il docente, platform.json per i dati. Niente login, niente dati demo; conserva le funzioni esistenti.') },
+                    ]),
+                  ] : []),
+                  { key: 'zip', icon: <Download className="h-4 w-4" />, label: tl("Scarica ZIP"), hint: tl("Sorgenti e Docker compose"), disabled: !selectedProjectId || downloadingZip || publishing, onSelect: () => void handleDownloadZip() },
+                  ...(selectedProject?.is_owned_by_current_user ? [{ key: 'source', icon: <Code2 className="h-4 w-4" />, label: tl("Pubblica codice sorgente"), hint: tl("Link per importarlo come nuovo progetto, anche in un'altra istanza"), disabled: !selectedProjectId, onSelect: () => setSourceShareOpen(true) }] : []),
+                ]}
+                trigger={({ open, toggle }) => (
+                  <ToolbarButton
+                    icon={publishing || downloadingZip ? <Loader2 className="animate-spin" /> : <Share2 />}
+                    label={tl("Condividi")}
+                    active={open}
+                    onClick={toggle}
+                    disabled={!selectedProjectId}
+                    title={tl("Condividi, pubblica o scarica")}
+                  />
+                )}
+              />
+              {selectedProject && (
+                <>
+                  <span className="mx-1 hidden h-6 w-px bg-[var(--ds-divider,rgba(120,128,140,0.25))] md:block" aria-hidden="true" />
+                  <CodingTeamAvatars
+                    members={team}
+                    onClick={selectedProject.is_owned_by_current_user ? () => setCollaboratorsOpen(true) : undefined}
+                  />
+                  {selectedProject.is_owned_by_current_user && (
+                    <ToolbarButton icon={<Users />} label={tl("Collabora")} onClick={() => setCollaboratorsOpen(true)}
+                      disabled={!selectedProjectId} collapse title={tl("Invita compagni a lavorare con te")} />
+                  )}
+                  {selectedProject.is_owned_by_current_user && (selectedProject.collaborator_count ?? 0) > 0 && (
+                    <ToolbarButton icon={<GitBranch />} label={(selectedProject.open_pr_count ?? 0) > 0 ? tl("Proposte · {0}", selectedProject.open_pr_count) : tl("Proposte")}
+                      onClick={() => setProposalsOpen(true)} collapse title={tl("Rivedi le modifiche proposte dai collaboratori")} />
+                  )}
+                  <ToolbarButton
+                    icon={<History />}
+                    label={`${tl("Versioni")}${sortedVersions.length ? ` · ${sortedVersions.length}` : ''}${pendingCommits.length ? ` · ${pendingCommits.length} commit` : ''}`}
+                    onClick={() => setVersionsOpen(true)}
+                    collapse
+                    title={tl("Versioni, commit e aggiornamenti")}
+                  />
+                  {files.length > 0 && isReactProject(files) && (
+                    <CodingToolbarMenu
+                      label={tl("Altro")}
+                      items={[
+                        { key: 'refine', icon: <Wand2 className="h-4 w-4" />, label: tl("Rifinisci"), hint: tl("Completa le funzioni mancanti e corregge i difetti"), disabled: generating || creating || draftSaving, onSelect: () => setRefineOpen(true) },
+                        ...(isReactPreview ? [{ key: 'review', icon: <Eye className="h-4 w-4" />, label: tl("Revisione visiva"), hint: tl("Controlla l'aspetto con gli screenshot"), disabled: !selectedProjectId || generating || visualReview?.status === 'reviewing', onSelect: () => { void runVisualReview() } }] : []),
+                      ]}
+                      trigger={({ open, toggle }) => (
+                        <ToolbarButton icon={<MoreHorizontal />} label={tl("Altro")} iconOnly active={open} onClick={toggle} title={tl("Altre azioni")} />
+                      )}
+                    />
+                  )}
+                </>
+              )}
+          </Toolbar>
         )}
 
         <div className={createPanelOpen
@@ -2903,17 +3084,45 @@ export default function StudentCodingLabModule({ sessionId, sharedProject, isTea
                 </div>
               )}
             </div>
-            {!createPanelOpen && <div className="border-t border-slate-100 bg-white/90 p-3">
+            {!createPanelOpen && <AssistantComposer
+              className="pt-3"
+              value={message}
+              onChange={setMessage}
+              onSubmit={handleSendMessage}
+              onPaste={handleComposerPaste}
+              onDrop={handleComposerDrop}
+              onDragOver={(event) => { if (event.dataTransfer?.types?.includes('Files')) event.preventDefault() }}
+              disabled={!selectedProjectId}
+              busy={sending || attaching}
+              canSubmit={!!selectedProjectId && (!!message.trim() || attachedImages.length > 0 || attachedDocs.length > 0)}
+              placeholder={tl("Chiedi una modifica al progetto…")}
+              sendLabel={tl("Invia")}
+              leading={<>
+                <input
+                  ref={attachInputRef}
+                  type="file"
+                  multiple
+                  accept={`image/*,${VIBE_DOC_ACCEPT}`}
+                  className="hidden"
+                  onChange={(event) => { void addAttachments(Array.from(event.target.files || [])); event.target.value = '' }}
+                />
+                <button
+                  type="button"
+                  onClick={() => attachInputRef.current?.click()}
+                  disabled={!selectedProjectId || attaching}
+                  title={tl("Allega screenshot o documenti (PDF, Word…) — puoi anche incollare o trascinare")}
+                  aria-label={tl("Allega file")}
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[var(--text-secondary)] transition-colors hover:bg-[var(--ds-well)] disabled:opacity-40"
+                >
+                  <Paperclip className="h-4 w-4" />
+                </button>
+              </>}
+            >
               {showDeepSeekDisclaimer && deepSeekConsent && (
-                <DeepSeekDisclaimer consent={deepSeekConsent} onAccept={acceptDeepSeekConsent} className="mb-2" />
+                <DeepSeekDisclaimer consent={deepSeekConsent} onAccept={acceptDeepSeekConsent} />
               )}
-              <div
-                className="ui-search rounded-[24px] px-3 py-2"
-                onDrop={handleComposerDrop}
-                onDragOver={(event) => { if (event.dataTransfer?.types?.includes('Files')) event.preventDefault() }}
-              >
                 {(attachedImages.length > 0 || attachedDocs.length > 0 || attaching) && (
-                  <div className="mb-2 flex flex-wrap items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     {attachedImages.map((src, index) => (
                       <span key={`img-${index}`} className="relative inline-block">
                         <img src={src} alt={tl("Allegato {0}", index + 1)} className="h-12 w-12 rounded-lg object-cover" />
@@ -2940,51 +3149,7 @@ export default function StudentCodingLabModule({ sessionId, sharedProject, isTea
                     {attaching && <Loader2 className="h-4 w-4 animate-spin text-slate-400" />}
                   </div>
                 )}
-                <div className="flex items-center gap-2">
-                <input
-                  ref={attachInputRef}
-                  type="file"
-                  multiple
-                  accept={`image/*,${VIBE_DOC_ACCEPT}`}
-                  className="hidden"
-                  onChange={(event) => { void addAttachments(Array.from(event.target.files || [])); event.target.value = '' }}
-                />
-                <button
-                  type="button"
-                  onClick={() => attachInputRef.current?.click()}
-                  disabled={!selectedProjectId || attaching}
-                  title={tl("Allega screenshot o documenti (PDF, Word…) — puoi anche incollare o trascinare")}
-                  aria-label={tl("Allega file")}
-                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl text-slate-500 transition-colors hover:bg-[var(--logo-violet-10)] disabled:opacity-40"
-                >
-                  <Paperclip className="h-4 w-4" />
-                </button>
-                <textarea
-                  value={message}
-                  onChange={(event) => setMessage(event.target.value)}
-                  onPaste={handleComposerPaste}
-                  onKeyDown={(event) => {
-                    if (event.key === 'Enter' && !event.shiftKey) {
-                      event.preventDefault()
-                      handleSendMessage()
-                    }
-                  }}
-                  disabled={!selectedProjectId}
-                  rows={2}
-                  placeholder={tl("Chiedi una modifica al progetto…")}
-                  className="min-w-0 flex-1 resize-none border-0 bg-transparent px-1 py-2 text-sm leading-snug text-slate-700 outline-none placeholder:text-slate-400 disabled:cursor-not-allowed disabled:text-slate-400"
-                />
-                <button
-                  type="button"
-                  onClick={handleSendMessage}
-                  disabled={sending || attaching || !selectedProjectId || (!message.trim() && attachedImages.length === 0 && attachedDocs.length === 0)}
-                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border border-[var(--logo-violet-22)] bg-[var(--logo-violet-10)] text-[var(--logo-violet-strong)] transition-colors hover:bg-[var(--logo-violet-22)] disabled:opacity-40"
-                >
-                  {sending || generating ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
-                </button>
-                </div>
-              </div>
-            </div>}
+            </AssistantComposer>}
             </>
             ) : (
               <div className="hidden flex-1 items-center justify-center lg:flex">
@@ -3001,219 +3166,6 @@ export default function StudentCodingLabModule({ sessionId, sharedProject, isTea
           </section>
 
           {!createPanelOpen && <section className={`${isMobile && mobilePane !== 'workbench' ? 'hidden' : 'flex'} min-h-0 flex-col lg:flex ${activeWorkbench === 'code' ? 'bg-slate-950 text-slate-100' : 'bg-white text-slate-900'}`}>
-            <div className={`flex min-h-12 items-center gap-2 overflow-x-auto border-b px-2 md:gap-3 md:px-4 ${activeWorkbench === 'code' ? 'border-white/10 bg-slate-900' : 'border-slate-100 bg-white'}`}>
-              {!isMobile && (
-                <>
-                  <CodingToolbarIconButton
-                    icon={<ArrowLeft className="h-4 w-4" />}
-                    label={tl("Progetti")}
-                    onClick={() => void goToLibrary()}
-                    disabled={creating || generating || draftSaving}
-                    title={generating ? tl("Attendi la fine della generazione") : tl("Torna ai progetti")}
-                    dark={activeWorkbench === 'code'}
-                  />
-                  {selectedProject && (
-                    <span className={`max-w-[14rem] shrink truncate text-sm font-semibold ${activeWorkbench === 'code' ? 'text-slate-100' : 'text-[var(--text-primary)]'}`} title={selectedProject.title}>
-                      {selectedProject.title}
-                    </span>
-                  )}
-                </>
-              )}
-              <div className="ml-auto flex min-w-0 items-center gap-2">
-                <div className={`inline-flex shrink-0 rounded-[var(--selection-radius)] border p-1 ${activeWorkbench === 'code' ? 'border-white/10 bg-white/5' : 'border-slate-200 bg-slate-100'}`}>
-                  <CodingToolbarIconButton
-                    icon={<FileCode2 className="h-4 w-4" />}
-                    label={tl("Codice")}
-                    active={activeWorkbench === 'code'}
-                    onClick={() => setActiveWorkbench('code')}
-                    dark={activeWorkbench === 'code'}
-                  />
-                  <CodingToolbarIconButton
-                    icon={<Eye className="h-4 w-4" />}
-                    label={tl("Anteprima")}
-                    active={activeWorkbench === 'preview'}
-                    onClick={() => setActiveWorkbench('preview')}
-                    dark={activeWorkbench === 'code'}
-                  />
-                </div>
-              {activeWorkbench === 'code' && selectedProjectId && (
-                <div className="text-[11px] font-semibold text-slate-400">
-                  {draftSaving
-                    ? tl("Salvataggio...")
-                    : draftDirty
-                      ? tl("Modifiche non salvate")
-                      : draftSavedAt
-                        ? tl("Salvato {0}", draftSavedAt.toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' }))
-                        : tl("Salvato sul server")}
-                </div>
-              )}
-              {activeWorkbench === 'preview' && hasPreview && (
-                <div className="flex min-w-0 items-center gap-2 overflow-x-auto py-1">
-                  <div className="inline-flex shrink-0 rounded-[var(--selection-radius)] border border-slate-200 bg-slate-100 p-1">
-                    {!isMobile && <CodingToolbarIconButton
-                      icon={<MonitorPlay className="h-4 w-4" />}
-                      label="Desktop"
-                      active={previewDevice === 'desktop'}
-                      onClick={() => setPreviewDevice('desktop')}
-                      title={tl("Anteprima desktop")}
-                    />}
-                    <CodingToolbarIconButton
-                      icon={<Smartphone className="h-4 w-4" />}
-                      label="Mobile"
-                      active={previewDevice === 'mobile'}
-                      onClick={() => setPreviewDevice('mobile')}
-                      title={tl("Anteprima mobile")}
-                    />
-                  </div>
-                  {isFork && selectedProject?.my_role !== 'collaborator' && (
-                    <CodingToolbarIconButton
-                      icon={publishing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Share2 className="h-4 w-4" />}
-                      label="Commit"
-                      onClick={handleCommitToCreator}
-                      disabled={!selectedProjectId || publishing}
-                      tone="success"
-                      title="Commit to creator"
-                    />
-                  )}
-                  {isReactPreview && (
-                    <CodingToolbarIconButton
-                      icon={visualReview?.status === 'reviewing' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Eye className="h-4 w-4" />}
-                      label={tl("Revisione")}
-                      onClick={() => { void runVisualReview() }}
-                      disabled={!selectedProjectId || generating || visualReview?.status === 'reviewing'}
-                      title={tl("Revisione visiva con screenshot")}
-                    />
-                  )}
-                  <CodingToolbarMenu
-                    label={tl("Condividi")}
-                    items={[
-                      { key: 'class', icon: <Users className="h-4 w-4" />, label: tl("Condividi in classe"), hint: tl("I compagni possono aprirlo e copiarlo"), disabled: !selectedProjectId || publishing, onSelect: () => void handleShareProject() },
-                      ...(!files.some((file) => file.path === 'platform.json') ? [
-                        { key: 'publish', icon: <Globe className="h-4 w-4" />, label: tl("Pubblica con un link"), hint: tl("Link pubblico e codice da incorporare"), disabled: !selectedProjectId || publishing, onSelect: () => void handlePublishProject() },
-                      ] : []),
-                      ...(isTeacher && selectedProject?.is_owned_by_current_user ? [
-                        ...(files.some((file) => file.path === 'platform.json') ? [
-                          { key: 'platform-publish', icon: <Globe className="h-4 w-4" />, label: tl('Pubblica'), hint: tl("App studenti e pannello docente, sulla sessione scelta"), disabled: publishing || generating, onSelect: () => void handlePlatformPublish() },
-                          { key: 'platform-admin', icon: <Code2 className="h-4 w-4" />, label: tl('Gestisci'), hint: tl("Pannello docente, dati e progressi"), disabled: publishing, onSelect: () => void handleManagedPlatform(false) },
-                        ] : [
-                          { key: 'platform-prepare', icon: <Wand2 className="h-4 w-4" />, label: tl('Prepara come piattaforma'), disabled: publishing || generating || !files.length, onSelect: () => void generateCode(selectedProjectId!, '[VIBE_PLATFORM] Trasforma il progetto in una piattaforma Golinelli.ai: App.tsx per gli studenti, Admin.tsx per il docente, platform.json per i dati. Niente login, niente dati demo; conserva le funzioni esistenti.') },
-                        ]),
-                      ] : []),
-                      { key: 'zip', icon: <Download className="h-4 w-4" />, label: tl("Scarica ZIP"), hint: tl("Sorgenti e Docker compose"), disabled: !selectedProjectId || downloadingZip || publishing, onSelect: () => void handleDownloadZip() },
-                    ]}
-                    trigger={({ open, toggle }) => (
-                      <CodingToolbarIconButton
-                        icon={publishing || downloadingZip ? <Loader2 className="h-4 w-4 animate-spin" /> : <Share2 className="h-4 w-4" />}
-                        label={tl("Condividi")}
-                        active={open}
-                        onClick={toggle}
-                        disabled={!selectedProjectId}
-                        title={tl("Condividi, pubblica o scarica")}
-                      />
-                    )}
-                  />
-                  <CodingToolbarIconButton
-                    icon={<Maximize2 className="h-4 w-4" />}
-                    label={tl("Schermo")}
-                    onClick={openPreviewFullscreen}
-                    title={tl("Pagina intera")}
-                  />
-                </div>
-              )}
-              {platformPublished && platformOutdated && (
-                <Button tone="accent" surface="soft" size="sm" className="shrink-0 gap-1.5" disabled={publishing || generating}
-                  onClick={() => void handlePlatformPublish()}
-                  title={tl("Le ultime modifiche non sono ancora visibili agli studenti né in Gestisci: pubblicale")}>
-                  {publishing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Globe className="h-4 w-4" />}{tl("Pubblica modifiche")}
-                </Button>
-              )}
-              {isPlatformProject && !platformPublished && isTeacher && selectedProject?.is_owned_by_current_user && (
-                <Button tone="accent" surface="solid" size="sm" className="shrink-0 gap-1.5" disabled={publishing || generating || !files.length}
-                  onClick={() => void handlePlatformPublish()}
-                  title={tl("Pubblica la piattaforma: gli studenti della sessione potranno aprirla e tu potrai gestirne i contenuti")}>
-                  {publishing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Globe className="h-4 w-4" />}{tl("Pubblica")}
-                </Button>
-              )}
-              {platformPublished && (
-                <Button tone="accent" surface="solid" size="sm" className="shrink-0 gap-1.5" disabled={publishing}
-                  onClick={() => void handleManagedPlatform(false)}
-                  title={tl("Area docente privata: aggiungi e modifica i contenuti che gli studenti vedono dopo la pubblicazione")}>
-                  <LayoutDashboard className="h-4 w-4" />{tl("Gestisci contenuti")}
-                </Button>
-              )}
-              {selectedProject && (
-                <div className="flex shrink-0 items-center gap-1.5">
-                  <CodingTeamAvatars
-                    members={team}
-                    dark={activeWorkbench === 'code'}
-                    onClick={selectedProject.is_owned_by_current_user ? () => setCollaboratorsOpen(true) : undefined}
-                  />
-                  {selectedProject.is_owned_by_current_user && (
-                    <CodingToolbarIconButton
-                      icon={<Users className="h-4 w-4" />}
-                      label={tl("Collabora")}
-                      onClick={() => setCollaboratorsOpen(true)}
-                      disabled={!selectedProjectId}
-                      title={tl("Invita compagni a lavorare con te")}
-                      dark={activeWorkbench === 'code'}
-                    />
-                  )}
-                  {selectedProject.is_owned_by_current_user && (selectedProject.collaborator_count ?? 0) > 0 && (
-                    <CodingToolbarIconButton
-                      icon={<GitBranch className="h-4 w-4" />}
-                      label={(selectedProject.open_pr_count ?? 0) > 0 ? tl("Proposte · {0}", selectedProject.open_pr_count) : tl("Proposte")}
-                      onClick={() => setProposalsOpen(true)}
-                      title={tl("Rivedi le modifiche proposte dai collaboratori")}
-                      dark={activeWorkbench === 'code'}
-                    />
-                  )}
-                  {selectedProject.my_role === 'collaborator' && selectedProject.main_project_id && (
-                    <>
-                      <CodingToolbarIconButton
-                        icon={<GitBranch className="h-4 w-4" />}
-                        label={tl("Proponi")}
-                        onClick={() => setProposeOpen(true)}
-                        disabled={!selectedProjectId || draftDirty || draftSaving}
-                        tone="success"
-                        title={tl("Proponi le modifiche a chi ha creato il progetto")}
-                      />
-                      <CodingToolbarIconButton
-                        icon={<RotateCcw className="h-4 w-4" />}
-                        label={tl("Proposte")}
-                        onClick={() => setProposalsOpen(true)}
-                        title={tl("Le mie proposte")}
-                        dark={activeWorkbench === 'code'}
-                      />
-                    </>
-                  )}
-                  <CodingToolbarIconButton
-                    icon={<History className="h-4 w-4" />}
-                    label={`${tl("Versioni")}${sortedVersions.length ? ` · ${sortedVersions.length}` : ''}${pendingCommits.length ? ` · ${pendingCommits.length} commit` : ''}`}
-                    onClick={() => setVersionsOpen(true)}
-                    title={tl("Versioni, commit e aggiornamenti")}
-                    dark={activeWorkbench === 'code'}
-                  />
-                  {files.length > 0 && isReactProject(files) && (
-                    <CodingToolbarMenu
-                      label={tl("Altro")}
-                      items={[
-                        { key: 'refine', icon: <Wand2 className="h-4 w-4" />, label: tl("Rifinisci"), hint: tl("Completa le funzioni mancanti e corregge i difetti"), disabled: generating || creating || draftSaving, onSelect: () => setRefineOpen(true) },
-                      ]}
-                      trigger={({ open, toggle }) => (
-                        <CodingToolbarIconButton
-                          icon={<MoreHorizontal className="h-4 w-4" />}
-                          label={tl("Altro")}
-                          active={open}
-                          onClick={toggle}
-                          dark={activeWorkbench === 'code'}
-                        />
-                      )}
-                    />
-                  )}
-                </div>
-              )}
-              </div>
-            </div>
             {activeWorkbench === 'preview' && publication && (
               <PublicationBanner url={publication.url} onClose={() => setPublication(null)} />
             )}
@@ -5274,59 +5226,6 @@ function DiffViewer({
         </footer>
       </div>
     </div>
-  )
-}
-
-function CodingToolbarIconButton({
-  icon,
-  label,
-  active = false,
-  disabled = false,
-  onClick,
-  title,
-  tone = 'neutral',
-  dark = false,
-}: {
-  icon: ReactNode
-  label: string
-  active?: boolean
-  disabled?: boolean
-  onClick: () => void
-  title?: string
-  tone?: 'neutral' | 'success'
-  dark?: boolean
-}) {
-  const toneClasses = tone === 'success'
-    ? 'text-emerald-700 hover:bg-emerald-50 hover:text-emerald-800 focus-visible:bg-emerald-50'
-    : dark
-      ? 'text-slate-300 hover:bg-white/10 hover:text-white focus-visible:bg-white/10'
-      : 'text-slate-500 hover:bg-white hover:text-slate-950 focus-visible:bg-white'
-  const activeClasses = dark ? 'bg-white text-slate-950 shadow-sm' : 'bg-white text-slate-950 shadow-sm'
-
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      disabled={disabled}
-      title={title || label}
-      aria-label={title || label}
-      className={`group inline-flex h-8 min-w-8 shrink-0 items-center justify-center overflow-hidden rounded-[var(--selection-radius)] text-xs font-semibold transition-[max-width,padding,background-color,color,box-shadow] duration-300 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[rgba(62,169,244,0.45)] ${
-        active
-          ? `max-w-[11rem] px-3 ${activeClasses}`
-          : `max-w-8 px-0 hover:max-w-[11rem] hover:px-3 focus-visible:max-w-[11rem] focus-visible:px-3 ${toneClasses}`
-      } disabled:pointer-events-none disabled:max-w-8 disabled:px-0 disabled:opacity-45`}
-    >
-      <span className="flex h-4 w-4 shrink-0 items-center justify-center">{icon}</span>
-      <span
-        className={`overflow-hidden whitespace-nowrap transition-[max-width,margin,opacity] duration-300 ease-out ${
-          active
-            ? 'ml-2 max-w-[9rem] opacity-100'
-            : 'ml-0 max-w-0 opacity-0 group-hover:ml-2 group-hover:max-w-[9rem] group-hover:opacity-100 group-focus-visible:ml-2 group-focus-visible:max-w-[9rem] group-focus-visible:opacity-100'
-        }`}
-      >
-        {label}
-      </span>
-    </button>
   )
 }
 

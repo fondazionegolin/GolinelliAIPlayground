@@ -84,6 +84,23 @@ class RunwareService:
             raise RunwareError("Nessuna immagine restituita")
         return {"uuid": data.get("imageUUID"), "url": data["imageURL"], "cost": float(data.get("cost") or 0)}
 
+    async def remove_background(self, image: str, model: Optional[str] = None) -> dict:
+        """AI background removal (segmentation model, not colour keying). `image` = data URI, base64 or public URL.
+        Returns {url, cost} of a transparent PNG."""
+        payload = await self._post([{
+            "taskType": "imageBackgroundRemoval",
+            "taskUUID": str(uuid.uuid4()),
+            "inputImage": image,
+            "model": model or settings.RUNWARE_CUTOUT_MODEL,
+            "outputType": "URL",
+            "outputFormat": "PNG",
+            "includeCost": True,
+        }], timeout=90.0)
+        data = (payload.get("data") or [None])[0]
+        if not data or not data.get("imageURL"):
+            raise RunwareError("Nessuna immagine restituita")
+        return {"url": data["imageURL"], "cost": float(data.get("cost") or 0)}
+
     async def generate_video(
         self,
         prompt: str,

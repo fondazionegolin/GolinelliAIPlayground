@@ -188,6 +188,16 @@ interface RichTextEditorProps {
   enableSelectionAssist?: boolean
   /** Word-processor pages on a baseline grid (see lib/documentPagination). Changes re-measure, never remount. */
   pagination?: PaginationOptions & { layoutKey?: string }
+  /** «Scrittura autenticata»: no browser spell-check/autocorrect/writing suggestions, no grammar extensions, no AI panel. */
+  authenticated?: boolean
+}
+
+const EDITOR_ATTRIBUTES = { lang: 'it', spellcheck: 'true' }
+// Every switch browsers and writing extensions honour to stay out of a field.
+const AUTHENTICATED_ATTRIBUTES = {
+  lang: 'it', spellcheck: 'false', autocorrect: 'off', autocapitalize: 'off', autocomplete: 'off', writingsuggestions: 'false',
+  'data-gramm': 'false', 'data-gramm_editor': 'false', 'data-enable-grammarly': 'false', 'data-lt-active': 'false',
+  'data-ms-editor': 'false', translate: 'no',
 }
 
 interface SelectionState {
@@ -248,7 +258,9 @@ export function RichTextEditor({
   onMissingSelectionForAI,
   enableSelectionAssist = true,
   pagination,
+  authenticated = false,
 }: RichTextEditorProps) {
+  if (authenticated) enableSelectionAssist = false
   const [selection, setSelection] = useState<SelectionState | null>(null)
   const paginationRef = useRef(pagination)
   paginationRef.current = pagination
@@ -296,7 +308,7 @@ export function RichTextEditor({
     content: content,
     editable: !readOnly,
     // Italian spell-check/hyphenation in the browser, like Docs follows the document language.
-    editorProps: { attributes: { lang: 'it', spellcheck: 'true' } },
+    editorProps: { attributes: authenticated ? AUTHENTICATED_ATTRIBUTES : EDITOR_ATTRIBUTES },
     onCreate: ({ editor }) => {
       onEditorReady?.(editor)
     },
@@ -304,6 +316,11 @@ export function RichTextEditor({
       onChange(editor.getHTML())
     },
   }, [hasPagination])
+
+  useEffect(() => {
+    if (!editor) return
+    editor.setOptions({ editorProps: { attributes: authenticated ? AUTHENTICATED_ATTRIBUTES : EDITOR_ATTRIBUTES } })
+  }, [editor, authenticated])
 
   // Page size, margins, line spacing or ruling changed: measure the pages again on the same editor.
   const paginationLayoutKey = pagination

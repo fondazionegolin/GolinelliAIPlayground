@@ -5,7 +5,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Mic, Headphones, Music, Download, Loader2, Plus, RefreshCw, Share2, Library, Trash2, Edit3, ImagePlus, Sparkles } from '@/components/icons'
-import { Button, IconButton, Input, Select, Textarea } from '@/design'
+import { Button, IconButton, Input, Select, Textarea, SegmentedControl } from '@/design'
 import { SearchableSelect } from '@/components/ui/searchable-select'
 import { useToast } from '@/components/ui/use-toast'
 import { voiceLabApi, type LabItem } from '@/lib/voiceLab'
@@ -24,7 +24,6 @@ import { VoiceCreator } from '@/components/voice-lab/VoiceCreator'
 import { useVoiceLabQuote } from '@/components/voice-lab/useVoiceLabQuote'
 import '@/components/voice-lab/voice-lab.css'
 import { tl } from '@/i18n/tl'
-import { buildAccentNavClusterStyle } from '@/lib/navbarGlass'
 
 type Workspace = 'voice' | 'music' | 'library'
 const WORKSPACES = [{ id: 'voice', label: 'Voce', icon: Mic }, { id: 'music', label: 'Musica', icon: Music }] as const
@@ -181,10 +180,12 @@ export default function VoiceLabPage() {
   return <div className="voice-lab-workspace mx-auto max-w-[1160px] space-y-3 p-3 sm:p-4">
     <header className="voice-lab-header flex flex-wrap items-center justify-between gap-3">
       <SectionHeading compact section="/teacher/audio-lab" className="text-xl font-semibold text-[var(--text-primary)]">Audio Lab</SectionHeading>
-      <nav aria-label={tl('Strumenti Audio Lab')} className="voice-lab-tabs flex gap-1 p-1" style={buildAccentNavClusterStyle()}>
-        {WORKSPACES.map(tab => <Button key={tab.id} density="compact" tone="neutral" surface="ghost" disabled={busy} aria-current={workspace === tab.id ? 'page' : undefined}
-          className={workspace === tab.id ? 'ds-selected' : ''} onClick={() => changeWorkspace(tab.id)}><tab.icon className="h-4 w-4" />{tl(tab.label)}</Button>)}
-      </nav>
+      <SegmentedControl<typeof WORKSPACES[number]['id']>
+        label={tl('Strumenti Audio Lab')}
+        value={workspace as typeof WORKSPACES[number]['id']}
+        onChange={changeWorkspace}
+        options={WORKSPACES.map(tab => ({ value: tab.id, label: tl(tab.label), icon: <tab.icon className="h-4 w-4" />, disabled: busy }))}
+      />
       <Button density="compact" tone="neutral" surface="outline" aria-pressed={workspace === 'library'} disabled={busy} onClick={() => changeWorkspace(workspace === 'library' ? 'voice' : 'library')}><Library className="h-4 w-4" />{tl('La mia libreria')}</Button>
     </header>
     {config.data && !configured && <p role="status" className={`${panel} ${hint}`}>{tl('La generazione audio non è ancora attiva. Chiedi all’amministratore di configurare ElevenLabs. La tua libreria e le playlist restano disponibili.')}</p>}
@@ -195,10 +196,15 @@ export default function VoiceLabPage() {
         {workspace === 'voice' ? <>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-lg font-semibold">{tl('Crea il tuo audio')}</h2>
-            <div role="group" aria-label={tl('Tipo di input')} className="inline-flex gap-1 p-1" style={buildAccentNavClusterStyle()}>
-              <Button density="compact" tone="neutral" surface="ghost" disabled={busy} aria-pressed={source === 'text'} onClick={() => setSource('text')} className={source === 'text' ? 'ds-selected' : ''}>{tl('Da testo')}</Button>
-              <Button density="compact" tone="neutral" surface="ghost" disabled={busy} aria-pressed={source === 'recording'} onClick={() => setSource('recording')} className={source === 'recording' ? 'ds-selected' : ''}>{tl('Da registrazione')}</Button>
-            </div>
+            <SegmentedControl<'text' | 'recording'>
+              label={tl('Tipo di input')}
+              value={source}
+              onChange={setSource}
+              options={[
+                { value: 'text', label: tl('Da testo'), disabled: busy },
+                { value: 'recording', label: tl('Da registrazione'), disabled: busy },
+              ]}
+            />
           </div>
           <fieldset disabled={busy} className="min-w-0 space-y-3">
             {source === 'text' ? <Field label={tl('Testo da leggere')}>

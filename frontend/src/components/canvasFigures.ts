@@ -940,8 +940,11 @@ export function sha256Hex(message: string): string {
 }
 
 /** Canonical form of an answer (the server uses the same rules): 0,5 = 1/2 = 2/4; text is lower-cased with single spaces. */
+/** Emoji never count in an answer (labels like «🍎 Mele» = «mele»); same ranges as _EMOJI in canvas_figures.py. */
+const EMOJI = /[\u{1F000}-\u{1FAFF}\u2190-\u21FF\u2300-\u23FF\u2600-\u27BF\u2B00-\u2BFF\uFE0F\u200D]/gu
+
 export function normAnswer(raw: string): string {
-  const s = raw.trim().toLowerCase().replace(/[−–]/g, '-')
+  const s = raw.replace(EMOJI, '').trim().toLowerCase().replace(/[−–]/g, '-')
   const compact = s.replace(/\s+/g, '').replace(',', '.').replace(/^\+/, '')
   const out = (n: number, d: number) => { const g = gcd(n, d); const nn = n / g, dd = d / g; return dd === 1 ? String(nn) : `${nn}/${dd}` }
   const frac = compact.match(/^(-?\d+)\/(\d+)$/)

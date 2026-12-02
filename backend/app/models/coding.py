@@ -1,6 +1,6 @@
 import uuid
 
-from sqlalchemy import Column, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, func
+from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, func
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import relationship
 
@@ -288,3 +288,16 @@ class CodingPullRequest(Base):
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
     merged_at = Column(DateTime(timezone=True), nullable=True)
+
+
+class CodingSourceShare(Base):
+    """Public link to a project's source code at a pinned version: another instance can import it as a new project."""
+    __tablename__ = "coding_source_shares"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    project_id = Column(UUID(as_uuid=True), ForeignKey("coding_projects.id", ondelete="CASCADE"), nullable=False, unique=True)
+    version_id = Column(UUID(as_uuid=True), ForeignKey("coding_versions.id", ondelete="SET NULL"), nullable=True)
+    token = Column(String(64), nullable=False, unique=True)
+    enabled = Column(Boolean, nullable=False, server_default="true", default=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)

@@ -1845,6 +1845,7 @@ async def get_document_draft(
     return {
         "id": str(draft.id), "title": draft.title, "doc_type": draft.doc_type, "content_json": draft.content_json,
         "session_id": str(draft.session_id) if draft.session_id else None,
+        "authenticated": bool(draft.authenticated), "sealed_at": draft.sealed_at.isoformat() if draft.sealed_at else None,
         "created_at": draft.created_at.isoformat(), "updated_at": draft.updated_at.isoformat(),
     }
 
@@ -1871,6 +1872,7 @@ async def list_document_drafts(
             "content_json": _draft_preview_json(d.content_json) if lite else d.content_json,
             "lite": lite,
             "session_id": str(d.session_id) if d.session_id else None,
+            "authenticated": bool(d.authenticated), "sealed_at": d.sealed_at.isoformat() if d.sealed_at else None,
             "created_at": d.created_at.isoformat(),
             "updated_at": d.updated_at.isoformat(),
         }
@@ -2099,6 +2101,7 @@ async def create_document_draft(
         "doc_type": draft.doc_type,
         "content_json": draft.content_json,
         "session_id": str(draft.session_id) if draft.session_id else None,
+        "authenticated": bool(draft.authenticated), "sealed_at": draft.sealed_at.isoformat() if draft.sealed_at else None,
         "created_at": draft.created_at.isoformat(),
         "updated_at": draft.updated_at.isoformat(),
     }
@@ -2121,6 +2124,10 @@ async def update_document_draft(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Draft not found")
     if request.session_id and not await teacher_can_access_session(db, teacher, request.session_id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
+    if draft.sealed_at:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Documento consegnato e sigillato: non si può più modificare.")
+    if draft.authenticated and request.doc_type not in (None, "document"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Una scrittura autenticata resta un documento di testo.")
     has_changes = any([
         request.title is not None and request.title != draft.title,
         request.doc_type is not None and request.doc_type != draft.doc_type,
@@ -2145,6 +2152,7 @@ async def update_document_draft(
         "doc_type": draft.doc_type,
         "content_json": draft.content_json,
         "session_id": str(draft.session_id) if draft.session_id else None,
+        "authenticated": bool(draft.authenticated), "sealed_at": draft.sealed_at.isoformat() if draft.sealed_at else None,
         "created_at": draft.created_at.isoformat(),
         "updated_at": draft.updated_at.isoformat(),
     }
@@ -2216,6 +2224,9 @@ async def restore_document_draft_version(
     draft = draft_result.scalar_one_or_none()
     if not draft:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Draft not found")
+    if draft.authenticated:
+        # A restore writes text no keystroke produced: it would break the authenticated log.
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Nella scrittura autenticata non si ripristinano versioni: il testo si scrive solo da tastiera.")
     version_result = await db.execute(
         select(DocumentDraftVersion)
         .where(DocumentDraftVersion.id == version_id)
@@ -4411,6 +4422,7 @@ async def remove_teacher_from_session(
 class TeacherConversationCreate(BaseModel):
     title: Optional[str] = None
     agent_mode: Optional[str] = "default"
+    teacherbot_id: Optional[UUID] = None
 
 
 class TeacherConversationResponse(BaseModel):
@@ -4420,6 +4432,7 @@ class TeacherConversationResponse(BaseModel):
     created_at: datetime
     updated_at: datetime
     message_count: int = 0
+    teacherbot: Optional[dict] = None  # {id, name, color, icon} for chats with an activated teacherbot
 
     class Config:
         from_attributes = True
@@ -4449,6 +4462,23 @@ class TeacherMessageResponse(BaseModel):
         from_attributes = True
 
 
+async def _conversation_bot_info(db: AsyncSession, conversations: list) -> dict:
+    """{conversation id: {id, name, color, icon, available}} for chats run with an activated teacherbot."""
+    from app.models.teacherbot import Teacherbot
+    ids = {conv.teacherbot_id for conv in conversations if conv.teacherbot_id}
+    bots = {bot.id: bot for bot in (await db.scalars(select(Teacherbot).where(Teacherbot.id.in_(ids)))).all()} if ids else {}
+    out = {}
+    for conv in conversations:
+        if not conv.teacherbot_id:
+            continue
+        bot = bots.get(conv.teacherbot_id)
+        out[conv.id] = (
+            {"id": str(bot.id), "name": bot.name, "color": bot.color, "icon": bot.icon, "available": True}
+            if bot else {"id": str(conv.teacherbot_id), "name": "Teacherbot eliminato", "color": None, "icon": None, "available": False}
+        )
+    return out
+
+
 @router.get("/conversations", response_model=list[TeacherConversationResponse])
 async def list_teacher_conversations(
     db: Annotated[AsyncSession, Depends(get_db)],
@@ -4466,13 +4496,13 @@ async def list_teacher_conversations(
         )
         .outerjoin(TeacherConversationMessage)
         .where(TeacherConversation.teacher_id == teacher.id)
-        .where(or_(TeacherConversation.agent_mode.is_(None), ~TeacherConversation.agent_mode.startswith("teacherbot:")))
         .group_by(TeacherConversation.id)
         .order_by(TeacherConversation.updated_at.desc())
         .limit(limit)
     )
     rows = result.all()
-    
+
+    bot_info = await _conversation_bot_info(db, [conv for conv, _ in rows])
     return [
         TeacherConversationResponse(
             id=conv.id,
@@ -4480,7 +4510,8 @@ async def list_teacher_conversations(
             agent_mode=conv.agent_mode,
             created_at=conv.created_at,
             updated_at=conv.updated_at,
-            message_count=msg_count
+            message_count=msg_count,
+            teacherbot=bot_info.get(conv.id),
         )
         for conv, msg_count in rows
     ]
@@ -4501,17 +4532,23 @@ async def create_teacher_conversation(
         title=request.title,
         agent_mode=request.agent_mode,
     )
+    if request.teacherbot_id:
+        from app.api.v1.endpoints.teacherbots import teacher_accessible_bot
+        if not await teacher_accessible_bot(db, teacher, request.teacherbot_id):
+            raise HTTPException(status_code=404, detail="Teacherbot non disponibile")
+        conversation.teacherbot_id = request.teacherbot_id
     db.add(conversation)
     await db.commit()
     await db.refresh(conversation)
-    
+
     return TeacherConversationResponse(
         id=conversation.id,
         title=conversation.title,
         agent_mode=conversation.agent_mode,
         created_at=conversation.created_at,
         updated_at=conversation.updated_at,
-        message_count=0
+        message_count=0,
+        teacherbot=(await _conversation_bot_info(db, [conversation])).get(conversation.id),
     )
 
 

@@ -43,7 +43,7 @@ export function ShareDialogShell({ kicker, title, description, onClose, loading,
 
 export function SharePanel({ icon, title, action, description, children }: { icon: ReactNode; title: string; action?: ReactNode; description?: string; children?: ReactNode }) {
   return (
-    <section className="rounded-2xl bg-[var(--ds-well)] p-4">
+    <section className="ds-well-surface rounded-2xl p-4">
       <div className="flex min-h-8 items-center justify-between gap-2">
         <p className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]"><span className="text-[var(--app-accent-text)] [&_svg]:h-4 [&_svg]:w-4">{icon}</span> {title}</p>
         {action}

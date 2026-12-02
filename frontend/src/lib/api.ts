@@ -337,6 +337,13 @@ export const codingApi = {
     api.post(`/coding/projects/${projectId}/pull-upstream`),
   publishProject: (projectId: string) =>
     api.post(`/coding/projects/${projectId}/publish`),
+  getSourceShare: (projectId: string) => api.get(`/coding/projects/${projectId}/source-share`),
+  updateSourceShare: (projectId: string, data: { enabled?: boolean; refresh?: boolean; regenerate?: boolean }) =>
+    api.put(`/coding/projects/${projectId}/source-share`, data),
+  downloadSourceBundle: (projectId: string) => api.get(`/coding/projects/${projectId}/source.json`, { responseType: 'blob' }),
+  previewSource: (data: { link?: string; bundle?: unknown }) => api.post('/coding/source/preview', data, { timeout: 60000 }),
+  importSource: (data: { link?: string; bundle?: unknown; session_id?: string; title?: string }) =>
+    api.post('/coding/projects/import-source', data, { timeout: 120000 }),
   downloadProjectZip: (projectId: string) =>
     api.get(`/coding/projects/${projectId}/download.zip`, { responseType: 'blob' }),
   getPublicProject: (slug: string) =>
@@ -1115,7 +1122,7 @@ export const teacherApi = {
     api.delete(`/teacher/sessions/${sessionId}/teachers/${teacherId}`),
   // Teacher AI Conversations (server-side persistence)
   getConversations: () => api.get('/teacher/conversations'),
-  createConversation: (data: { title?: string; agent_mode?: string }, signal?: AbortSignal) =>
+  createConversation: (data: { title?: string; agent_mode?: string; teacherbot_id?: string | null }, signal?: AbortSignal) =>
     api.post('/teacher/conversations', data, { signal }),
   getConversation: (conversationId: string, beforeId?: string) =>
     api.get(`/teacher/conversations/${conversationId}`, { params: beforeId ? { before_id: beforeId, limit: 30 } : { limit: 30 } }),
@@ -1383,8 +1390,9 @@ export const llmApi = {
     api.post('/llm/documents/assist', data, { signal, ...(timeout ? { timeout } : {}) }),
   teacherChat: (content: string, history: { role: string; content: string }[], profileKey?: string, provider?: string, model?: string, imageProvider?: string, imageSize?: string, signal?: AbortSignal) =>
     api.post('/llm/teacher/chat', { content, history, profile_key: profileKey, provider, model, image_provider: imageProvider, image_size: imageSize }, { signal }),
-  teacherChatWithFiles: (content: string, history: { role: string; content: string }[], profileKey: string, provider: string, model: string, files: File[], imageProvider?: string, imageSize?: string, signal?: AbortSignal) => {
+  teacherChatWithFiles: (content: string, history: { role: string; content: string }[], profileKey: string, provider: string, model: string, files: File[], imageProvider?: string, imageSize?: string, signal?: AbortSignal, teacherbotId?: string | null) => {
     const formData = new FormData()
+    if (teacherbotId) formData.append('teacherbot_id', teacherbotId)
     formData.append('content', content)
     formData.append('history', JSON.stringify(history))
     formData.append('profile_key', profileKey)
@@ -1679,7 +1687,7 @@ export interface InquiryTurnResult {
 }
 
 export const teacherbotsApi = {
-  chatHistory: (id: string) => api.get(`/teacher/teacherbots/${id}/chat`),
+  chatHistory: (id: string, conversationId?: string | null) => api.get(`/teacher/teacherbots/${id}/chat`, { params: { conversation_id: conversationId || undefined } }),
   chatMessage: (id: string, content: string, conversationId?: string | null) => api.post(`/teacher/teacherbots/${id}/chat`, { content, conversation_id: conversationId || undefined }, { timeout: 180000 }),
   defaults: () => api.get('/teacher/teacherbots/defaults'),
   chatInfo: (id: string) => api.get(`/teacher/teacherbots/${id}/chat-info`),

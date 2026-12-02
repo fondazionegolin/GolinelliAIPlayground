@@ -78,7 +78,7 @@ const buttonVariants = cva(
         tone: 'neutral',
         surface: 'soft',
         className:
-          '[--btn-tone:var(--text-primary)] border border-transparent bg-[image:var(--button-chrome-bg)] text-slate-700 shadow-[var(--button-chrome-shadow)] hover:border-transparent hover:bg-[image:var(--button-chrome-bg-hover)] focus-visible:ring-slate-200',
+          'ds-chip [--btn-tone:var(--text-primary)] border border-transparent bg-[image:var(--button-chrome-bg)] text-slate-700 shadow-[var(--button-chrome-shadow)] hover:border-transparent hover:bg-[image:var(--button-chrome-bg-hover)] focus-visible:ring-slate-200',
       },
       {
         tone: 'accent',
@@ -108,7 +108,7 @@ const buttonVariants = cva(
         tone: 'neutral',
         surface: 'outline',
         className:
-          '[--btn-tone:var(--text-primary)] border border-transparent bg-[image:var(--button-chrome-bg)] text-[var(--text-primary)] shadow-[var(--button-chrome-shadow)] hover:border-transparent hover:bg-[image:var(--button-chrome-bg-hover)] focus-visible:ring-slate-300',
+          'ds-chip [--btn-tone:var(--text-primary)] border border-transparent bg-[image:var(--button-chrome-bg)] text-[var(--text-primary)] shadow-[var(--button-chrome-shadow)] hover:border-transparent hover:bg-[image:var(--button-chrome-bg-hover)] focus-visible:ring-slate-300',
       },
       {
         tone: 'accent',

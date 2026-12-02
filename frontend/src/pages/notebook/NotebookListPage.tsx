@@ -1,10 +1,9 @@
-import { SearchPill } from '@/design/primitives/SearchPill'
-import { SectionHeading } from '@/design/primitives/SectionHeading'
+import { LibraryCard, LibraryEmpty, LibraryGrid, LibraryHeader, LibraryLoading, LibraryPage, LibraryPill, LibrarySearch, LibrarySection } from '@/design'
 import { useEffect, useRef, useState, useMemo } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { motion, AnimatePresence } from 'framer-motion'
-import { ArrowLeft, CheckCircle, ChevronDown, ChevronUp, Cpu, FileCode2, Gamepad2, Loader2, Music2, Plus, Share2, Sparkles, Trash2, X } from '@/components/icons'
+import { ArrowLeft, CheckCircle, ChevronDown, ChevronUp, Cpu, FileCode2, Gamepad2, Loader2, Music2, Share2, Sparkles, Trash2, X } from '@/components/icons'
 import { notebooksApi, teacherApi, type NotebookAssignment } from '@/lib/api'
 import { formatDistanceToNow } from 'date-fns'
 import { enUS, it } from 'date-fns/locale'
@@ -12,7 +11,7 @@ import { useTranslation } from 'react-i18next'
 import { Button } from '@/design/primitives/Button'
 import type { NotebookProjectType } from '@/components/notebook/types'
 import { useAuthStore } from '@/stores/auth'
-import ProjectPreview, { colorOf } from '@/components/notebook/ProjectPreview'
+import ProjectPreview from '@/components/notebook/ProjectPreview'
 import { tl } from '@/i18n/tl'
 import { NOTEBOOK_TARGETS, takeHandoff } from '@/lib/platformHandoff'
 
@@ -168,52 +167,21 @@ function formatCellCount(count: number, isEnglish: boolean) {
   return count === 1 ? tl("1 cella") : `${count} celle`
 }
 
-function NotebookCard({
-  notebook,
-  onOpen,
-  onDelete,
-  onAssign,
-  isDeleting,
-  isEnglish,
-}: {
+function NotebookCard({ notebook, onOpen, onDelete, onAssign, isEnglish }: {
   notebook: NotebookMeta
   onOpen: () => void
-  onDelete: (e: React.MouseEvent) => void
-  onAssign?: (e: React.MouseEvent) => void
-  isDeleting: boolean
+  onDelete: () => void
+  onAssign?: () => void
   isEnglish: boolean
 }) {
   const updatedLabel = formatDistanceToNow(new Date(notebook.updated_at), { addSuffix: true, locale: isEnglish ? enUS : it })
-
   return (
-    <motion.div
-      whileHover={{ y: -2 }}
-      onClick={onOpen}
-      className="ui-card ui-card-interactive group relative flex cursor-pointer flex-col gap-3 overflow-hidden p-3 text-left"
-    >
-      <ProjectPreview type={notebook.project_type} code={notebook.preview} className="h-[8.75rem]" />
-      <div className="flex items-start gap-3 px-1 pb-1">
-        <span className="ds-squircle flex h-10 w-10 shrink-0 items-center justify-center text-white" style={{ background: colorOf(notebook.project_type) }}>
-          <ProjectIcon type={notebook.project_type} className="h-5 w-5" />
-        </span>
-        <div className="min-w-0 flex-1">
-          <span className="line-clamp-2 text-sm font-semibold leading-snug text-slate-950">{notebook.title}</span>
-          <p className="mt-0.5 truncate text-xs text-slate-500">
-            {getProjectLabel(notebook.project_type)} · {formatCellCount(notebook.cell_count, isEnglish)} · {updatedLabel}
-          </p>
-        </div>
-        <div className="flex shrink-0 items-center opacity-70 transition sm:opacity-0 sm:group-hover:opacity-100">
-          {onAssign && (
-            <button onClick={onAssign} className="rounded-lg p-1.5 text-slate-400 hover:bg-indigo-50 hover:text-indigo-600" title={isEnglish ? 'Assign to a session' : 'Assegna a una sessione'}>
-              <Share2 className="h-3.5 w-3.5" />
-            </button>
-          )}
-          <button onClick={onDelete} disabled={isDeleting} className="rounded-lg p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-500" title={isEnglish ? 'Delete' : 'Elimina'}>
-            <Trash2 className="h-3.5 w-3.5" />
-          </button>
-        </div>
-      </div>
-    </motion.div>
+    <LibraryCard title={notebook.title} onOpen={onOpen} preview={<ProjectPreview type={notebook.project_type} code={notebook.preview} className="h-full !rounded-none" />}
+      meta={`${getProjectLabel(notebook.project_type)} · ${formatCellCount(notebook.cell_count, isEnglish)} · ${updatedLabel}`}
+      actions={[
+        ...(onAssign ? [{ label: isEnglish ? 'Assign to a session' : 'Assegna a una sessione', icon: <Share2 />, onClick: onAssign }] : []),
+        { label: isEnglish ? 'Delete' : 'Elimina', icon: <Trash2 />, danger: true, onClick: onDelete },
+      ]} />
   )
 }
 
@@ -355,113 +323,62 @@ export default function NotebookListPage({ onOpen, onBack }: Props = {}) {
     : 0
   const visibleCount = filtered.microbit.length + filtered.p5js.length
 
-  if (isLoading) {
-    return (
-      <div className="flex h-full items-center justify-center bg-slate-50 p-12">
-        <motion.div animate={{ rotate: 360 }} transition={{ duration: 1, repeat: Infinity, ease: 'linear' }}>
-          <Loader2 className="h-8 w-8 text-slate-300" />
-        </motion.div>
-      </div>
-    )
-  }
+  if (isLoading) return <LibraryPage><LibraryLoading /></LibraryPage>
 
   const isEmpty = (!notebooks || totalCount === 0) && !(isStudent && assignments.length > 0)
   const openCreate = (type: NotebookProjectType) => { setNewProjectType(type); setShowCreate(true) }
   const askDelete = (message: string) => (id: string) => { if (confirm(message)) deleteMutation.mutate(id) }
 
   return (
-    <div className="relative flex h-full min-h-0 flex-col overflow-y-auto bg-transparent">
-      <main className="mx-auto w-full max-w-6xl px-4 pb-24 pt-6 md:px-6 md:pb-10">
-        {/* header */}
-        <div className="mb-6 flex flex-wrap items-center gap-3">
-          {onBack && <NotebookBackButton isEnglish={isEnglish} onBack={onBack} />}
-          <div className="min-w-0 flex-1">
-            <p className="text-[11px] font-semibold text-slate-400">Coding Lab</p>
-            <SectionHeading section="/teacher/notebooks" className="text-2xl font-semibold tracking-tight text-slate-950">{isEnglish ? 'Build, run, understand' : 'Scrivi, esegui, capisci'}</SectionHeading>
-          </div>
-          {!isEmpty && (
-            <SearchPill value={search} placeholder={isEnglish ? 'Search projects…' : 'Cerca progetti…'} aria-label={isEnglish ? 'Search projects' : 'Cerca progetti'} onValueChange={setSearch} className="w-full sm:w-64" />
-          )}
-          <PrimaryCreateButton isEnglish={isEnglish} onClick={() => setShowCreate(true)} />
-        </div>
+    <LibraryPage>
+        <LibraryHeader section="/teacher/notebooks" title="Notebook" onNew={() => setShowCreate(true)} newLabel={isEnglish ? 'New notebook' : 'Nuovo notebook'}
+          subtitle={isEnglish ? 'Build, run, understand: Python, p5.js, micro:bit, Circuit Playground, music and 2D games, with a tutor beside the code.'
+            : 'Scrivi, esegui, capisci: Python, p5.js, micro:bit, Circuit Playground, musica e giochi 2D, con il tutor accanto al codice.'}
+          actions={onBack ? <NotebookBackButton isEnglish={isEnglish} onBack={onBack} /> : undefined} />
+
+        {!isEmpty && <LibrarySearch value={search} onValueChange={setSearch} placeholder={isEnglish ? 'Search projects…' : 'Cerca progetti…'} />}
 
         {isStudent && assignments.length > 0 && (
-          <section className="mb-8 rounded-2xl bg-indigo-50/70 p-4 ring-1 ring-indigo-200">
-            <div className="mb-3">
-              <h3 className="text-sm font-semibold text-indigo-950">{isEnglish ? 'Assigned by your teacher' : 'Assegnati dal docente'}</h3>
-              <p className="mt-1 text-xs text-indigo-700">{isEnglish ? 'Open your private copy. The teacher template will not change.' : 'Apri la tua copia privata: il template del docente non verrà modificato.'}</p>
-            </div>
-            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          <LibrarySection title={isEnglish ? 'Assigned by your teacher · your private copy, the template does not change' : 'Assegnati dal docente · apri la tua copia privata, il modello del docente non cambia'}>
+            <LibraryGrid>
               {(assignments as NotebookAssignment[]).map(assignment => (
-                <div key={assignment.id} className="rounded-xl border border-indigo-200 bg-white p-4 shadow-sm">
-                  <div className="flex items-center justify-between gap-3">
-                    <div className="min-w-0">
-                      <p className="truncate text-sm font-semibold text-slate-950">{assignment.title}</p>
-                      <p className="mt-1 text-xs text-slate-500">{assignment.project_type}</p>
-                    </div>
-                    {assignment.submitted_at && <CheckCircle className="h-4 w-4 shrink-0 text-emerald-500" />}
-                  </div>
-                  <Button type="button" tone="accent" surface="soft" density="compact" className="mt-4 w-full" disabled={forkMutation.isPending}
-                    onClick={() => assignment.fork_notebook_id ? openNotebook(assignment.fork_notebook_id) : forkMutation.mutate(assignment.id)}>
-                    {assignment.fork_notebook_id ? (isEnglish ? 'Open my copy' : 'Apri la mia copia') : (isEnglish ? 'Create my copy' : 'Crea la mia copia')}
-                  </Button>
-                </div>
+                <LibraryCard key={assignment.id} title={assignment.title}
+                  onOpen={() => { if (forkMutation.isPending) return; if (assignment.fork_notebook_id) openNotebook(assignment.fork_notebook_id); else forkMutation.mutate(assignment.id) }}
+                  preview={<ProjectPreview type={assignment.project_type as NotebookProjectType} className="h-full !rounded-none" />}
+                  meta={`${getProjectLabel(assignment.project_type as NotebookProjectType)} · ${assignment.fork_notebook_id ? (isEnglish ? 'open my copy' : 'apri la mia copia') : (isEnglish ? 'create my copy' : 'crea la mia copia')}`}
+                  pills={assignment.submitted_at ? <LibraryPill icon={<CheckCircle />}>{isEnglish ? 'Submitted' : 'Consegnato'}</LibraryPill> : <LibraryPill tone="accent">{isEnglish ? 'Assigned' : 'Assegnato'}</LibraryPill>} />
               ))}
-            </div>
-          </section>
+            </LibraryGrid>
+          </LibrarySection>
         )}
 
         {isEmpty ? (
-          // first visit: a visual preview of what each kind of project does
-          <section className="mx-auto max-w-5xl text-center">
-            <h2 className="text-3xl font-semibold tracking-tight text-slate-950">{isEnglish ? 'What do you want to build?' : 'Che cosa vuoi creare?'}</h2>
-            <p className="mx-auto mt-3 max-w-2xl text-sm leading-6 text-slate-600">
-              {isEnglish
-                ? 'Pick a kind of project. Each one keeps code, results, previews and tutor help together.'
-                : 'Scegli un tipo di progetto. Ognuno tiene insieme codice, risultati, anteprime e aiuto del tutor.'}
-            </p>
-            <div className="mt-8 grid gap-4 text-left md:grid-cols-3">
+          <LibrarySection title={isEnglish ? 'What do you want to build? Each project keeps code, results, previews and tutor help together.' : 'Che cosa vuoi creare? Ogni progetto tiene insieme codice, risultati, anteprime e aiuto del tutor.'}>
+            <LibraryGrid>
               {PROJECT_ORDER.map((type) => (
-                <button key={type} type="button" onClick={() => openCreate(type)} className="ui-card ui-card-interactive group flex flex-col gap-4 p-4 text-left">
-                  <ProjectPreview type={type} className="h-40" />
-                  <div className="flex items-start gap-3 px-1 pb-1">
-                    <span className="ds-squircle flex h-11 w-11 shrink-0 items-center justify-center text-white" style={{ background: colorOf(type) }}><ProjectIcon type={type} className="h-5 w-5" /></span>
-                    <div>
-                      <h3 className="text-base font-semibold text-slate-950">{getProjectLabel(type)}</h3>
-                      <p className="mt-0.5 text-xs leading-5 text-slate-500">{getProjectDescription(type, isEnglish)}</p>
-                    </div>
-                  </div>
-                </button>
+                <LibraryCard key={type} title={getProjectLabel(type)} meta={getProjectDescription(type, isEnglish)} onOpen={() => openCreate(type)}
+                  preview={<ProjectPreview type={type} className="h-full !rounded-none" />} />
               ))}
-            </div>
+            </LibraryGrid>
             <ReadyTemplateGallery templates={READY_TEMPLATES} isEnglish={isEnglish} onCreate={handleCreateFromTemplate} isPending={createMutation.isPending} open={templatesOpen} onToggle={() => setTemplatesOpen(value => !value)} className="mt-8" />
-          </section>
+          </LibrarySection>
         ) : (
           <>
             <ReadyTemplateGallery templates={READY_TEMPLATES} isEnglish={isEnglish} onCreate={handleCreateFromTemplate} isPending={createMutation.isPending} open={templatesOpen} onToggle={() => setTemplatesOpen(value => !value)} className="mb-8" />
-            <div className={visibleCount > 0 ? 'ds-well [&>section:last-child]:mb-0' : ''}>
             {PROJECT_ORDER.map((type) => filtered[type as 'p5js' | 'python' | 'microbit'].length > 0 && (
-              <Section
-                key={type}
-                type={type}
-                notebooks={filtered[type as 'p5js' | 'python' | 'microbit']}
-                onOpen={openNotebook}
-                onDelete={askDelete(isEnglish ? 'Delete this project?' : 'Eliminare questo progetto?')}
-                onAssign={!isStudent ? (notebook) => setShareNotebook(notebook) : undefined}
-                isEnglish={isEnglish}
-                isDeleting={deleteMutation.isPending}
-              />
+              <LibrarySection key={type} title={`${getProjectLabel(type)} · ${filtered[type as 'p5js' | 'python' | 'microbit'].length}`}>
+                <LibraryGrid>
+                  {filtered[type as 'p5js' | 'python' | 'microbit'].map(nb => (
+                    <NotebookCard key={nb.id} notebook={nb} isEnglish={isEnglish} onOpen={() => openNotebook(nb.id)}
+                      onDelete={() => askDelete(isEnglish ? 'Delete this project?' : 'Eliminare questo progetto?')(nb.id)}
+                      onAssign={!isStudent ? () => setShareNotebook(nb) : undefined} />
+                  ))}
+                </LibraryGrid>
+              </LibrarySection>
             ))}
-            </div>
-            {search && visibleCount === 0 && (
-              <div className="rounded-2xl border border-dashed border-slate-300 px-4 py-10 text-center">
-                <p className="text-sm font-semibold text-slate-700">{isEnglish ? `No project matches "${search}"` : `Nessun progetto corrisponde a "${search}"`}</p>
-                <p className="mt-1 text-xs text-slate-500">{isEnglish ? 'Try a shorter title fragment.' : 'Prova con una parte più breve del titolo.'}</p>
-              </div>
-            )}
+            {search && visibleCount === 0 && <LibraryEmpty title="" query={search} />}
           </>
         )}
-      </main>
 
       <AnimatePresence>
         {showCreate && (
@@ -513,7 +430,7 @@ export default function NotebookListPage({ onOpen, onBack }: Props = {}) {
           </div>
         </div>
       )}
-    </div>
+    </LibraryPage>
   )
 }
 
@@ -561,12 +478,12 @@ function ReadyTemplateGallery({
 }) {
   return (
     <section className={className}>
-      <button type="button" onClick={onToggle} className="mx-auto flex items-center gap-2 rounded-full border border-amber-200 bg-amber-50 px-3 py-1 text-xs font-semibold text-amber-800 transition hover:bg-amber-100">
-          <Sparkles className="h-3.5 w-3.5" />
+      <Button type="button" variant="outline" density="compact" onClick={onToggle} aria-expanded={open}>
+          <Sparkles />
           <span>{isEnglish ? 'Ready-made examples' : 'Modelli pronti'}</span>
-          {open ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
-      </button>
-      {open && <p className="mx-auto mt-2 max-w-2xl text-center text-xs leading-5 text-slate-500">
+          {open ? <ChevronUp /> : <ChevronDown />}
+      </Button>
+      {open && <p className="mt-2 max-w-2xl text-xs leading-5 text-[var(--text-secondary)]">
           {isEnglish
             ? 'Start from a working, editable example that already shows the main features.'
             : 'Parti da un esempio funzionante e modificabile che mostra subito le funzionalità principali.'}
@@ -615,65 +532,6 @@ function ReadyTemplateGallery({
           )
         })}
       </div>}
-    </section>
-  )
-}
-
-function PrimaryCreateButton({
-  isEnglish,
-  onClick,
-  className = '',
-}: {
-  isEnglish: boolean
-  onClick: () => void
-  className?: string
-}) {
-  return (
-    <Button
-      tone="accent"
-      surface="solid"
-      density="roomy"
-      onClick={onClick}
-      className={className}
-    >
-      <Plus className="h-4 w-4" />
-      <span>{isEnglish ? 'New notebook' : 'Nuovo notebook'}</span>
-    </Button>
-  )
-}
-
-function Section({
-  type, notebooks, onOpen, onDelete, onAssign, isDeleting, isEnglish,
-}: {
-  type: NotebookProjectType
-  notebooks: NotebookMeta[]
-  onOpen: (id: string) => void
-  onDelete: (id: string) => void
-  onAssign?: (notebook: NotebookMeta) => void
-  isDeleting: boolean
-  isEnglish: boolean
-}) {
-  return (
-    <section className="mb-9">
-      <div className="mb-3 flex items-center gap-3 px-1">
-        <span className="ds-squircle flex h-8 w-8 items-center justify-center text-white" style={{ background: colorOf(type) }}><ProjectIcon type={type} className="h-4 w-4" /></span>
-        <h3 className="text-sm font-semibold text-slate-700">{getProjectLabel(type)}</h3>
-        <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-semibold text-slate-500">{notebooks.length}</span>
-        <p className="hidden text-xs text-slate-400 sm:block">{getProjectDescription(type, isEnglish)}</p>
-      </div>
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-        {notebooks.map(nb => (
-          <NotebookCard
-            key={nb.id}
-            notebook={nb}
-            onOpen={() => onOpen(nb.id)}
-            onDelete={(e) => { e.stopPropagation(); onDelete(nb.id) }}
-            onAssign={onAssign ? (e) => { e.stopPropagation(); onAssign(nb) } : undefined}
-            isDeleting={isDeleting}
-            isEnglish={isEnglish}
-          />
-        ))}
-      </div>
     </section>
   )
 }

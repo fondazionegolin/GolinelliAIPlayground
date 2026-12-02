@@ -8,7 +8,8 @@ import {
   Square, Circle, RotateCw, Magnet, Grid3x3, Layers, Paintbrush, ListTree, Eraser, Highlighter, Palette, Settings2
 } from '@/components/icons'
 import { Button } from './ui/button'
-import { Editor } from '@tiptap/react'
+import { useEditorState, type Editor } from '@tiptap/react'
+import { Select } from '@/design'
 import { SlideBlock, SlideBlockType, SlideSnapOptions, type ShapeSlideBlock, type TextSlideBlock } from './SlideEditor'
 import { AIImageGeneratorModal } from './AIImageGeneratorModal'
 import { DocumentTableMenu } from '@/components/documents/DocumentTableMenu'
@@ -94,10 +95,11 @@ export function UnifiedToolbar({
   const [showImageModal, setShowImageModal] = useState(false)
   const formatPainter = useFormatPainter(mode === 'document' ? editor : null)
   const { toast } = useToast()
-  const [hasTextSelection, setHasTextSelection] = useState(false)
   const aiAssistButtonRef = useRef<HTMLButtonElement | null>(null)
   const toolbarRef = useRef<HTMLDivElement | null>(null)
-  const groupClass = 'flex items-center gap-0.5 border-r pr-2 mr-1 border-slate-200'
+  // Each group of controls is a darker well (platform control standard, 2026-12-01); the selected tool is the lighter `ds-selected` item.
+  const docGroupClass = 'ds-toolbar-well flex shrink-0 items-center gap-0.5 rounded-full p-1'
+  const groupClass = `${docGroupClass} mr-1.5`
 
   const handleImageGenerated = (imageUrl: string) => {
     if (mode === 'document' && editor) {
@@ -148,21 +150,28 @@ export function UnifiedToolbar({
     return () => window.removeEventListener('resize', emitAnchor)
   }, [mode, onAIAssistAnchorChange])
 
-  useEffect(() => {
-    if (mode !== 'document' || !editor) {
-      setHasTextSelection(false)
-      return
-    }
-    const updateSelectionState = () => {
-      const { from, to } = editor.state.selection
-      setHasTextSelection(from !== to && editor.state.doc.textBetween(from, to, ' ').trim().length > 0)
-    }
-    updateSelectionState()
-    editor.on('selectionUpdate', updateSelectionState)
-    return () => {
-      editor.off('selectionUpdate', updateSelectionState)
-    }
-  }, [editor, mode])
+  const documentState = useEditorState({
+    editor: mode === 'document' ? editor ?? null : null,
+    selector: ({ editor }) => {
+      if (!editor) return null
+      const { doc, selection } = editor.state
+      const { from, to, empty } = selection
+      return {
+        from,
+        to,
+        hasTextSelection: !empty && Boolean(doc.textBetween(from, to, ' ').trim()),
+        textStyle: editor.getAttributes('textStyle'),
+        bold: editor.isActive('bold'),
+        italic: editor.isActive('italic'),
+        underline: editor.isActive('underline'),
+        strike: editor.isActive('strike'),
+        highlight: editor.isActive('importedHighlight'),
+        canUndo: editor.can().undo(),
+        canRedo: editor.can().redo(),
+      }
+    },
+  })
+  const hasTextSelection = documentState?.hasTextSelection ?? false
 
   const selectionList = selectedBlocks && selectedBlocks.length > 0 ? selectedBlocks : selectedBlock ? [selectedBlock] : []
   const isShape = (block: SlideBlock): block is ShapeSlideBlock => block.type === 'rectangle' || block.type === 'ellipse' || block.type === 'line'
@@ -192,45 +201,19 @@ export function UnifiedToolbar({
     }
   }, [activeBlockEditor, mode])
 
-  const activeFontSizeAttr = editor?.getAttributes('textStyle')?.fontSize
-  const activeFontSize = activeFontSizeAttr ? fontSizeToPoints(activeFontSizeAttr) : DEFAULT_DOC_FONT_PT
+  const caretBlock = mode === 'document' && editor ? editor.state.selection.$from.parent : null
+  const headingLevel = caretBlock?.type.name === 'heading' ? Number(caretBlock.attrs.level) : 0
+  const paragraphStyle = headingLevel >= 1 && headingLevel <= 3 ? String(headingLevel) : 'p'
+  const activeFontSizeAttr = documentState?.textStyle.fontSize
+  const activeFontSize = activeFontSizeAttr ? fontSizeToPoints(activeFontSizeAttr) : [DEFAULT_DOC_FONT_PT, 20, 16, 14][headingLevel] ?? DEFAULT_DOC_FONT_PT
   const fontSizeOptions = FONT_SIZES.includes(activeFontSize) ? FONT_SIZES : [...FONT_SIZES, activeFontSize].sort((a, b) => a - b)
-  const activeFontFamily = primaryFontFamily(editor?.getAttributes('textStyle')?.fontFamily) || 'Arial'
+  const activeFontFamily = primaryFontFamily(documentState?.textStyle.fontFamily) || 'Arial'
   const fontOptions = FONTS.includes(activeFontFamily) ? FONTS : [activeFontFamily, ...FONTS]
 
-  // Save editor selection before select/color-input steals browser focus
-  const savedSelectionRef = useRef<{ from: number; to: number } | null>(null)
-  const saveSelection = useCallback(() => {
-    if (editor) {
-      const { from, to } = editor.state.selection
-      savedSelectionRef.current = { from, to }
-    }
-  }, [editor])
-
-  // Select/colour popups steal focus, so their range is remembered once and consumed once. A stale
-  // range must never leak into the +/- buttons (they keep the editor focused and need no restore).
-  const restoreSelection = useCallback((chain: ReturnType<NonNullable<typeof editor>['chain']>) => {
-    const s = savedSelectionRef.current
-    savedSelectionRef.current = null
-    if (s && s.from !== s.to) {
-      chain.setTextSelection({ from: s.from, to: s.to })
-    }
-    return chain
-  }, [])
-
-  const applyFontSize = (size: number) => {
-    if (mode !== 'document' || !editor) return
-    const s = savedSelectionRef.current
-    savedSelectionRef.current = null
-    if (s && s.from !== s.to) editor.chain().setTextSelection({ from: s.from, to: s.to }).run()
-    setFontSize(editor, size)
-  }
   const [openSection, setOpenSection] = useState<string | null>(null)
   const toggleSection = (id: string) => setOpenSection((current) => (current === id ? null : id))
   const closeSection = useCallback(() => setOpenSection(null), [])
   const docRow = documentRow({ lineSpacing })
-  const caretBlock = mode === 'document' && editor ? editor.state.selection.$from.parent : null
-  const paragraphStyle = !editor ? 'p' : editor.isActive('heading', { level: 1 }) ? 'h1' : editor.isActive('heading', { level: 2 }) ? 'h2' : editor.isActive('heading', { level: 3 }) ? 'h3' : 'p'
   /** Space of the caret paragraph in whole rows (the sheet rounds any space up to the grid). */
   const spaceRows = (value: unknown, fallback: number) => {
     const px = Number.parseFloat(String(value ?? ''))
@@ -250,13 +233,13 @@ export function UnifiedToolbar({
     if (tr.docChanged) editor.view.dispatch(tr)
     editor.view.focus()
   }
-  const decreaseFontSize = () => { if (editor) stepFontSize(editor, -1) }
-  const increaseFontSize = () => { if (editor) stepFontSize(editor, 1) }
 
   return (
     <div
       ref={toolbarRef}
-      className="flex h-12 items-center gap-1 overflow-x-auto border-b border-slate-200 bg-white px-4 py-1.5"
+      className={`relative z-10 flex items-center bg-[var(--ds-surface-raised)] shadow-[var(--ds-shadow-1)] ${
+        mode === 'document' ? 'flex-wrap gap-x-2 gap-y-1.5 px-2 py-1.5 sm:px-3' : 'h-12 gap-1 overflow-x-auto px-4 py-1.5'
+      }`}
       onMouseDown={(e) => {
         // Prevent editor from losing focus when clicking any toolbar button.
         // select/input/textarea elements are excluded so their native behaviour is preserved.
@@ -266,77 +249,75 @@ export function UnifiedToolbar({
     >
       
       {/* History Group */}
-      {(mode === 'document' || slideHistory) && <div className={groupClass}>
+      {(mode === 'document' || slideHistory) && <div className={mode === 'document' ? docGroupClass : groupClass}>
         <Button size="icon" variant="ghost" className="h-8 w-8"
           title={tl("Annulla (Ctrl+Z)")}
           onClick={() => mode === 'document' ? editor?.chain().focus().undo().run() : slideHistory?.undo()}
-          disabled={mode === 'document' ? !editor?.can().undo() : !slideHistory?.canUndo}
+          disabled={mode === 'document' ? !documentState?.canUndo : !slideHistory?.canUndo}
         >
           <Undo className="h-4 w-4" />
         </Button>
         <Button size="icon" variant="ghost" className="h-8 w-8"
           title={tl("Ripeti (Ctrl+Shift+Z)")}
           onClick={() => mode === 'document' ? editor?.chain().focus().redo().run() : slideHistory?.redo()}
-          disabled={mode === 'document' ? !editor?.can().redo() : !slideHistory?.canRedo}
+          disabled={mode === 'document' ? !documentState?.canRedo : !slideHistory?.canRedo}
         >
           <Redo className="h-4 w-4" />
         </Button>
       </div>}
 
-      {/* DOCUMENT MODE TOOLBAR: settings grouped in named sections, each opening a vertical menu. */}
-      {mode === 'document' && editor && (
+      {mode === 'document' && editor && documentState && (
         <>
-          <div className={groupClass}>
-            <ToolbarSection label={tl("Testo")} icon={Type} open={openSection === 'text'} onToggle={() => toggleSection('text')} onClose={closeSection}>
-              <MenuLabel>{tl("Carattere")}</MenuLabel>
-              <div className="space-y-1.5 px-1.5 pb-1">
-                <select
-                  className="ds-control h-9 w-full rounded-[var(--control-radius)] px-3 text-sm"
-                  value={activeFontFamily}
-                  onMouseDown={saveSelection}
-                  onChange={(e) => restoreSelection(editor.chain().focus()).setFontFamily(e.target.value).run()}
-                  title={tl("Carattere")}
-                >
-                  {fontOptions.map(f => <option key={f} value={f} style={{ fontFamily: `'${f}'` }}>{f}</option>)}
-                </select>
-                <div className="flex items-center gap-1">
-                  <Button size="icon" variant="ghost" className="h-9 w-9" onClick={decreaseFontSize} title={tl("Riduci font")}><Minus className="h-4 w-4" /></Button>
-                  <select
-                    className="ds-control h-9 flex-1 rounded-[var(--control-radius)] px-3 text-sm"
-                    value={String(activeFontSize)}
-                    onMouseDown={saveSelection}
-                    onChange={(e) => applyFontSize(Number(e.target.value))}
-                    title={tl("Dimensione font")}
-                  >
-                    {fontSizeOptions.map((size) => <option key={size} value={size}>{size} pt</option>)}
-                  </select>
-                  <Button size="icon" variant="ghost" className="h-9 w-9" onClick={increaseFontSize} title={tl("Aumenta font")}><Plus className="h-4 w-4" /></Button>
-                </div>
-              </div>
-              <MenuLabel>{tl("Stile")}</MenuLabel>
-              <MenuIconRow items={[
-                { icon: Bold, label: tl("Grassetto"), active: editor.isActive('bold'), onClick: () => editor.chain().focus().toggleBold().run() },
-                { icon: Italic, label: tl("Corsivo"), active: editor.isActive('italic'), onClick: () => editor.chain().focus().toggleItalic().run() },
-                { icon: Underline, label: tl("Sottolineato"), active: editor.isActive('underline'), onClick: () => editor.chain().focus().toggleUnderline().run() },
-                { icon: Strikethrough, label: tl("Barrato"), active: editor.isActive('strike'), onClick: () => editor.chain().focus().toggleStrike().run() },
-              ]} />
-              <div className="flex min-h-9 items-center gap-2.5 px-3 py-1 text-sm text-[var(--text-primary)]">
-                <Palette className="h-4 w-4 shrink-0 opacity-80" />
-                <span className="flex-1">{tl("Colore testo")}</span>
-                <ColorPicker glyph="A" value={editor.getAttributes('textStyle').color || '#000000'} onChange={(color) => editor.chain().focus().setColor(color).run()} title={tl("Colore testo")} />
-              </div>
-              <MenuRow icon={Highlighter} label={tl("Evidenzia")} hint="Ctrl+Alt+H" active={editor.isActive('importedHighlight')}
-                onClick={() => (editor.isActive('importedHighlight') ? editor.chain().focus().unsetMark('importedHighlight').run() : editor.chain().focus().setMark('importedHighlight', { color: '#fef08a' }).run())} />
-              <MenuDivider />
-              <MenuRow icon={Eraser} label={tl("Cancella formattazione")} hint="Ctrl+\" onClick={() => { clearFormatting(editor); closeSection() }} />
-            </ToolbarSection>
-
+          <div className="w-32 max-w-full">
+            <Select className="h-[var(--button-height-default)] pr-8 text-xs" value={paragraphStyle}
+              aria-label={tl("Stile del paragrafo")}
+              onChange={(event) => {
+                const value = event.target.value
+                if (value === 'p') editor.chain().focus().setParagraph().run()
+                else editor.chain().focus().setHeading({ level: Number(value) as 1 | 2 | 3 }).run()
+              }}>
+              <option value="p">{tl("Testo normale")}</option>
+              <option value="1">{tl("Titolo 1")}</option>
+              <option value="2">{tl("Titolo 2")}</option>
+              <option value="3">{tl("Titolo 3")}</option>
+            </Select>
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <div className="w-32 sm:w-36">
+              <Select className="h-[var(--button-height-default)] truncate pr-8 text-xs" value={activeFontFamily}
+                aria-label={tl("Carattere")} onChange={(event) => editor.chain().focus().setFontFamily(event.target.value).run()}>
+                {fontOptions.map((font) => <option key={font} value={font} style={{ fontFamily: font }}>{font}</option>)}
+              </Select>
+            </div>
+            <div className="w-[4.75rem]">
+              <Select className="h-[var(--button-height-default)] pr-7 text-xs" value={activeFontSize}
+                aria-label={tl("Dimensione font")} onChange={(event) => setFontSize(editor, Number(event.target.value))}>
+                {fontSizeOptions.map((size) => <option key={size} value={size}>{size} pt</option>)}
+              </Select>
+            </div>
+          </div>
+          <div role="group" aria-label={tl("Formattazione del testo")} className={docGroupClass}>
+            {[
+              { icon: Bold, label: tl("Grassetto (Ctrl+B)"), active: documentState.bold, onClick: () => editor.chain().focus().toggleBold().run() },
+              { icon: Italic, label: tl("Corsivo (Ctrl+I)"), active: documentState.italic, onClick: () => editor.chain().focus().toggleItalic().run() },
+              { icon: Underline, label: tl("Sottolineato (Ctrl+U)"), active: documentState.underline, onClick: () => editor.chain().focus().toggleUnderline().run() },
+              { icon: Strikethrough, label: tl("Barrato"), active: documentState.strike, onClick: () => editor.chain().focus().toggleStrike().run() },
+            ].map(({ icon: Icon, label, active, onClick }) => (
+              <Button key={label} density="icon" surface="ghost" title={label} aria-label={label} aria-pressed={active}
+                className={active ? 'ds-selected' : undefined} onClick={onClick}>
+                <Icon className="h-4 w-4" />
+              </Button>
+            ))}
+            <ColorPicker toolbar glyph="A" value={documentState.textStyle.color || '#000000'} title={tl("Colore testo")}
+              onChange={(color) => editor.chain().focus().setColor(color).run()} />
+            <Button density="icon" surface="ghost" title={tl("Evidenzia")} aria-label={tl("Evidenzia")} aria-pressed={documentState.highlight}
+              className={documentState.highlight ? 'ds-selected' : undefined}
+              onClick={() => documentState.highlight ? editor.chain().focus().unsetMark('importedHighlight').run() : editor.chain().focus().setMark('importedHighlight', { color: '#fef08a' }).run()}>
+              <Highlighter className="h-4 w-4" />
+            </Button>
+          </div>
+          <div className={`${docGroupClass} max-w-full flex-wrap`}>
             <ToolbarSection label={tl("Paragrafo")} icon={Pilcrow} open={openSection === 'paragraph'} onToggle={() => toggleSection('paragraph')} onClose={closeSection}>
-              <MenuLabel>{tl("Stile del paragrafo")}</MenuLabel>
-              {([['p', tl("Testo normale"), 'Ctrl+Alt+0'], ['h1', tl("Titolo 1"), 'Ctrl+Alt+1'], ['h2', tl("Titolo 2"), 'Ctrl+Alt+2'], ['h3', tl("Titolo 3"), 'Ctrl+Alt+3']] as const).map(([value, label, hint]) => (
-                <MenuRow key={value} label={label} hint={hint} active={paragraphStyle === value}
-                  onClick={() => (value === 'p' ? editor.chain().focus().setParagraph().run() : editor.chain().focus().setHeading({ level: Number(value.slice(1)) as 1 | 2 | 3 }).run())} />
-              ))}
               <MenuLabel>{tl("Allineamento")}</MenuLabel>
               <MenuIconRow items={[
                 { icon: AlignLeft, label: tl("A sinistra"), active: editor.isActive({ textAlign: 'left' }), onClick: () => editor.chain().focus().setTextAlign('left').run() },
@@ -388,25 +369,16 @@ export function UnifiedToolbar({
             </ToolbarSection>
 
             <ToolbarSection label={tl("Strumenti")} icon={Settings2} open={openSection === 'tools'} onToggle={() => toggleSection('tools')} onClose={closeSection} width={320}>
+              <MenuRow icon={Eraser} label={tl("Cancella formattazione")} hint="Ctrl+\" onClick={() => { clearFormatting(editor); closeSection() }} />
+              <MenuRow icon={Minus} label={tl("Riduci font")} onClick={() => stepFontSize(editor, -1)} />
+              <MenuRow icon={Plus} label={tl("Aumenta font")} onClick={() => stepFontSize(editor, 1)} />
+              <MenuDivider />
               <MenuRow icon={Paintbrush} label={tl("Copia formattazione")} hint={formatPainter.armed ? tl("Seleziona il testo di destinazione (Esc per annullare)") : tl("Copia lo stile del testo o paragrafo corrente")}
                 active={formatPainter.armed} onClick={() => { formatPainter.copy(); closeSection() }} />
               <MenuRow icon={ListTree} label={tl("Riordina struttura")} hint={tl("Righe vuote → spaziatura, riconosce capitoli e titoli")} onClick={() => { cleanUpStructure(); closeSection() }} />
               <MenuLabel>{tl("Composizione automatica")}</MenuLabel>
               <CompositionOptions />
             </ToolbarSection>
-          </div>
-
-          {/* Quick formatting, always at hand */}
-          <div className={groupClass}>
-            <Button size="icon" variant="ghost" title={tl("Grassetto (Ctrl+B)")} className={`h-8 w-8 ${editor.isActive('bold') ? 'bg-slate-200 text-black' : ''}`} onClick={() => editor.chain().focus().toggleBold().run()}>
-              <Bold className="h-4 w-4" />
-            </Button>
-            <Button size="icon" variant="ghost" title={tl("Corsivo (Ctrl+I)")} className={`h-8 w-8 ${editor.isActive('italic') ? 'bg-slate-200 text-black' : ''}`} onClick={() => editor.chain().focus().toggleItalic().run()}>
-              <Italic className="h-4 w-4" />
-            </Button>
-            <Button size="icon" variant="ghost" title={tl("Sottolineato (Ctrl+U)")} className={`h-8 w-8 ${editor.isActive('underline') ? 'bg-slate-200 text-black' : ''}`} onClick={() => editor.chain().focus().toggleUnderline().run()}>
-              <Underline className="h-4 w-4" />
-            </Button>
           </div>
 
           {allowAI && <Button
@@ -449,14 +421,14 @@ export function UnifiedToolbar({
           {snapOptions && onChangeSnapOptions && (
             <div className="flex items-center gap-0.5 border-r pr-2 mr-1 border-slate-300">
               <Button
-                size="icon" variant="ghost" className={`h-8 w-8 ${snapOptions.gridEnabled ? 'bg-slate-200' : ''}`}
+                size="icon" variant="ghost" className={`h-8 w-8 ${snapOptions.gridEnabled ? 'ds-selected' : ''}`}
                 title={tl("Snap alla griglia")}
                 onClick={() => onChangeSnapOptions({ ...snapOptions, gridEnabled: !snapOptions.gridEnabled })}
               >
                 <Grid3x3 className="h-4 w-4" />
               </Button>
               <Button
-                size="icon" variant="ghost" className={`h-8 w-8 ${snapOptions.guidesEnabled ? 'bg-slate-200' : ''}`}
+                size="icon" variant="ghost" className={`h-8 w-8 ${snapOptions.guidesEnabled ? 'ds-selected' : ''}`}
                 title={tl("Guide intelligenti (allineamento)")}
                 onClick={() => onChangeSnapOptions({ ...snapOptions, guidesEnabled: !snapOptions.guidesEnabled })}
               >
@@ -469,7 +441,7 @@ export function UnifiedToolbar({
           {onToggleLayersPanel && (
             <div className="flex items-center gap-0.5 border-r pr-2 mr-1 border-slate-300">
               <Button
-                size="icon" variant="ghost" className={`h-8 w-8 ${layersPanelOpen ? 'bg-slate-200' : ''}`}
+                size="icon" variant="ghost" className={`h-8 w-8 ${layersPanelOpen ? 'ds-selected' : ''}`}
                 title={tl("Livelli")}
                 onClick={onToggleLayersPanel}
               >
@@ -646,13 +618,13 @@ export function UnifiedToolbar({
               </div>
 
               <div className="flex items-center gap-0.5 border-l pl-2 ml-1 border-slate-300">
-                <Button size="icon" variant="ghost" className={`h-8 w-8 ${isBold ? 'bg-slate-200' : ''}`} onClick={toggleBold}>
+                <Button size="icon" variant="ghost" className={`h-8 w-8 ${isBold ? 'ds-selected' : ''}`} onClick={toggleBold}>
                   <Bold className="h-4 w-4" />
                 </Button>
-                <Button size="icon" variant="ghost" className={`h-8 w-8 ${isItalic ? 'bg-slate-200' : ''}`} onClick={toggleItalic}>
+                <Button size="icon" variant="ghost" className={`h-8 w-8 ${isItalic ? 'ds-selected' : ''}`} onClick={toggleItalic}>
                   <Italic className="h-4 w-4" />
                 </Button>
-                <Button size="icon" variant="ghost" className={`h-8 w-8 ${isUnderline ? 'bg-slate-200' : ''}`} onClick={toggleUnderline}>
+                <Button size="icon" variant="ghost" className={`h-8 w-8 ${isUnderline ? 'ds-selected' : ''}`} onClick={toggleUnderline}>
                   <Underline className="h-4 w-4" />
                 </Button>
               </div>
@@ -676,13 +648,13 @@ export function UnifiedToolbar({
               </div>
 
               <div className="flex items-center gap-0.5 border-l pl-2 ml-1 border-slate-300">
-                <Button size="icon" variant="ghost" className={`h-8 w-8 ${activeAlign === 'left' ? 'bg-slate-200' : ''}`} onClick={() => applyAlign('left')}>
+                <Button size="icon" variant="ghost" className={`h-8 w-8 ${activeAlign === 'left' ? 'ds-selected' : ''}`} onClick={() => applyAlign('left')}>
                   <AlignLeft className="h-4 w-4" />
                 </Button>
-                <Button size="icon" variant="ghost" className={`h-8 w-8 ${activeAlign === 'center' ? 'bg-slate-200' : ''}`} onClick={() => applyAlign('center')}>
+                <Button size="icon" variant="ghost" className={`h-8 w-8 ${activeAlign === 'center' ? 'ds-selected' : ''}`} onClick={() => applyAlign('center')}>
                   <AlignCenter className="h-4 w-4" />
                 </Button>
-                <Button size="icon" variant="ghost" className={`h-8 w-8 ${activeAlign === 'right' ? 'bg-slate-200' : ''}`} onClick={() => applyAlign('right')}>
+                <Button size="icon" variant="ghost" className={`h-8 w-8 ${activeAlign === 'right' ? 'ds-selected' : ''}`} onClick={() => applyAlign('right')}>
                   <AlignRight className="h-4 w-4" />
                 </Button>
               </div>

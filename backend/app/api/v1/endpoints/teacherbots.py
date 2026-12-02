@@ -175,6 +175,33 @@ def _enforce_mode_exclusivity(bot: Teacherbot) -> None:
         bot.is_proactive = False
 
 
+async def teacher_accessible_bot(db: AsyncSession, teacher: User, teacherbot_id: UUID) -> Optional[Teacherbot]:
+    """A teacherbot the teacher may chat with: their own, a colleague's shared with their classes, or a platform default."""
+    bot = await db.scalar(select(Teacherbot).where(Teacherbot.id == teacherbot_id, Teacherbot.teacher_id == teacher.id))
+    if not bot:
+        bot = await _shared_bot_for_teacher(db, teacher, teacherbot_id)
+    if not bot:
+        bot = next((candidate for candidate in await default_teacherbots.list_bots(db, "teacher") if candidate.id == teacherbot_id), None)
+    return bot
+
+
+async def teacherbot_persona_prompt(db: AsyncSession, teacher: User, teacherbot_id: UUID, query: str) -> Optional[tuple[Teacherbot, str]]:
+    """System-prompt block that makes the teacher's support chat speak as the activated teacherbot (role + knowledge base)."""
+    bot = await teacher_accessible_bot(db, teacher, teacherbot_id)
+    if not bot:
+        return None
+    kb_context = await _build_kb_context(db, bot, query, teacher.tenant_id)
+    prompt = (
+        f"Il docente ha attivato il teacherbot «{bot.name}» nel suo assistente: rispondi come questo teacherbot, "
+        "seguendone ruolo, tono, metodo e istruzioni. Il tuo interlocutore è il docente (non uno studente): "
+        "se ti chiede materiali, soluzioni o esempi pronti puoi fornirli.\n\n"
+        f"=== ISTRUZIONI DEL TEACHERBOT ===\n{(bot.system_prompt or '').strip()}\n=== FINE ISTRUZIONI DEL TEACHERBOT ==="
+    )
+    if kb_context:
+        prompt += f"\n\n{kb_context}"
+    return bot, prompt
+
+
 @router.get("/teacher/teacherbots/defaults")
 async def teacher_starter_bots(db: Annotated[AsyncSession, Depends(get_db)], teacher: Annotated[User, Depends(get_current_teacher)]):
     return [default_teacherbots.public_info(bot) for bot in await default_teacherbots.list_bots(db, "teacher")]
@@ -182,11 +209,7 @@ async def teacher_starter_bots(db: Annotated[AsyncSession, Depends(get_db)], tea
 
 @router.get("/teacher/teacherbots/{teacherbot_id}/chat-info")
 async def teacherbot_chat_info(teacherbot_id: UUID, db: Annotated[AsyncSession, Depends(get_db)], teacher: Annotated[User, Depends(get_current_teacher)]):
-    bot = await db.scalar(select(Teacherbot).where(Teacherbot.id == teacherbot_id, Teacherbot.teacher_id == teacher.id))
-    if not bot:
-        bot = await _shared_bot_for_teacher(db, teacher, teacherbot_id)
-    if not bot:
-        bot = next((candidate for candidate in await default_teacherbots.list_bots(db, "teacher") if candidate.id == teacherbot_id), None)
+    bot = await teacher_accessible_bot(db, teacher, teacherbot_id)
     if not bot:
         raise HTTPException(404, "Teacherbot non disponibile")
     return default_teacherbots.public_info(bot)
@@ -198,11 +221,18 @@ class TeacherStarterMessage(BaseModel):
 
 
 @router.get("/teacher/teacherbots/{teacherbot_id}/chat")
-async def starter_chat_history(teacherbot_id: UUID, db: Annotated[AsyncSession, Depends(get_db)], teacher: Annotated[User, Depends(get_current_teacher)]):
+async def starter_chat_history(teacherbot_id: UUID, db: Annotated[AsyncSession, Depends(get_db)], teacher: Annotated[User, Depends(get_current_teacher)],
+    conversation_id: Optional[UUID] = Query(None)):
+    """Messages of one teacherbot chat (the given one, else the most recent)."""
     await teacherbot_chat_info(teacherbot_id, db, teacher)
-    conversation = await db.scalar(select(TeacherConversation).where(
+    query = select(TeacherConversation).where(
         TeacherConversation.teacher_id == teacher.id, TeacherConversation.tenant_id == teacher.tenant_id,
-        TeacherConversation.agent_mode == f"teacherbot:{teacherbot_id}").order_by(TeacherConversation.updated_at.desc()).limit(1))
+        TeacherConversation.teacherbot_id == teacherbot_id)
+    if conversation_id:
+        query = query.where(TeacherConversation.id == conversation_id)
+    conversation = await db.scalar(query.order_by(TeacherConversation.updated_at.desc()).limit(1))
+    if conversation_id and not conversation:
+        raise HTTPException(404, "Conversazione non trovata")
     if not conversation:
         return {"conversation_id": None, "messages": []}
     messages = (await db.execute(select(TeacherConversationMessage).where(TeacherConversationMessage.conversation_id == conversation.id)
@@ -222,12 +252,12 @@ async def starter_chat_message(teacherbot_id: UUID, body: TeacherStarterMessage,
     if body.conversation_id:
         conversation = await db.scalar(select(TeacherConversation).where(TeacherConversation.id == body.conversation_id,
             TeacherConversation.teacher_id == teacher.id, TeacherConversation.tenant_id == teacher.tenant_id,
-            TeacherConversation.agent_mode == f"teacherbot:{teacherbot_id}"))
+            TeacherConversation.teacherbot_id == teacherbot_id))
         if not conversation:
             raise HTTPException(404, "Conversazione non trovata")
     else:
         conversation = TeacherConversation(tenant_id=teacher.tenant_id, teacher_id=teacher.id,
-            title=f"{info['name']} · {body.content[:100]}", agent_mode=f"teacherbot:{teacherbot_id}")
+            title=body.content.strip()[:100], agent_mode="default", teacherbot_id=teacherbot_id)
         db.add(conversation)
         await db.flush()
     history = (await db.execute(select(TeacherConversationMessage).where(TeacherConversationMessage.conversation_id == conversation.id)

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { Button } from '@/design'
 import { tl } from '@/i18n/tl'
 
 /** In-app colour picker (replaces the OS-native <input type="color"> dialog): saturation/value
@@ -66,19 +67,22 @@ type Props = {
   allowTransparent?: boolean
   /** Small glyph drawn on the swatch button (e.g. "A" for text colour). */
   glyph?: string
+  toolbar?: boolean
   className?: string
   disabled?: boolean
 }
 
-export function ColorPicker({ value, onChange, title, documentColors = [], allowTransparent, glyph, className = '', disabled }: Props) {
+export function ColorPicker({ value, onChange, title, documentColors = [], allowTransparent, glyph, toolbar, className = '', disabled }: Props) {
   const [open, setOpen] = useState(false)
   const buttonRef = useRef<HTMLButtonElement>(null)
   const isTransparent = !value || value === 'transparent'
   const current = normalizeHex(value) || '#FFFFFF'
+  const Trigger = toolbar ? Button : 'button'
 
   return (
     <>
-      <button
+      <Trigger
+        {...(toolbar ? { density: 'icon', surface: 'ghost' } as const : {})}
         ref={buttonRef}
         type="button"
         title={title}
@@ -88,17 +92,17 @@ export function ColorPicker({ value, onChange, title, documentColors = [], allow
         disabled={disabled}
         onMouseDown={(event) => event.preventDefault() /* keep the text selection in the slide */}
         onClick={() => setOpen(value => !value)}
-        className={`relative flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-slate-200 bg-white hover:border-slate-300 disabled:cursor-not-allowed disabled:opacity-40 ${className}`}
+        className={toolbar ? className : `relative flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-slate-200 bg-white hover:border-slate-300 disabled:cursor-not-allowed disabled:opacity-40 ${className}`}
       >
         {glyph ? (
           <span className="flex flex-col items-center leading-none">
-            <span className="text-[13px] font-semibold text-slate-700">{glyph}</span>
-            <span className="mt-0.5 h-1 w-5 rounded-sm border border-slate-200" style={{ background: isTransparent ? 'transparent' : current }} />
+            <span className={`text-[13px] font-semibold ${toolbar ? '' : 'text-slate-700'}`}>{glyph}</span>
+            <span className={`mt-0.5 rounded-sm ${toolbar ? 'h-0.5 w-3.5 outline outline-1 outline-current' : 'h-1 w-5 border border-slate-200'}`} style={{ background: isTransparent ? 'transparent' : current }} />
           </span>
         ) : (
           <span className="h-5 w-5 rounded border border-slate-300" style={isTransparent ? CHECKER : { background: current }} />
         )}
-      </button>
+      </Trigger>
       {open && (
         <ColorPopover
           anchor={buttonRef.current}

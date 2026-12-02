@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react'
 import { FileUp, Loader2 } from '@/components/icons'
+import { NewBadge } from '@/design/primitives/Badge'
 
 /** Small flat illustrations of the three things you can create: a page of text, a slide, a table. */
 function PageArt() {
@@ -47,11 +48,27 @@ function TableArt() {
   )
 }
 
-interface CreateCardProps { art: ReactNode; label: string; hint: string; tone: string; onClick: () => void }
-
-function CreateCard({ art, label, hint, tone, onClick }: CreateCardProps) {
+function AuthenticatedArt() {
   return (
-    <button type="button" onClick={onClick} className={`ui-card ui-card-interactive group flex flex-col items-center gap-2 p-4 text-center ${tone}`}>
+    <svg viewBox="0 0 120 84" className="h-full w-full" aria-hidden="true">
+      <rect x="28" y="6" width="52" height="72" rx="5" fill="currentColor" opacity="0.12" />
+      <rect x="34" y="14" width="26" height="5" rx="2.5" fill="currentColor" opacity="0.75" />
+      <rect x="34" y="25" width="40" height="3" rx="1.5" fill="currentColor" opacity="0.35" />
+      <rect x="34" y="32" width="36" height="3" rx="1.5" fill="currentColor" opacity="0.35" />
+      <rect x="34" y="39" width="40" height="3" rx="1.5" fill="currentColor" opacity="0.35" />
+      <rect x="34" y="46" width="22" height="3" rx="1.5" fill="currentColor" opacity="0.35" />
+      <path d="M90 34l14 5v10c0 9-6 15-14 18-8-3-14-9-14-18V39z" fill="currentColor" opacity="0.8" />
+      <path d="M84 50l4 4 8-8" fill="none" stroke="#fff" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  )
+}
+
+interface CreateCardProps { art: ReactNode; label: string; hint: string; tone: string; onClick: () => void; isNew?: boolean }
+
+function CreateCard({ art, label, hint, tone, onClick, isNew }: CreateCardProps) {
+  return (
+    <button type="button" onClick={onClick} className={`ui-card ui-card-interactive group relative flex flex-col items-center gap-2 p-4 text-center ${tone}`}>
+      {isNew && <NewBadge className="absolute right-2.5 top-2.5 text-[10px]" />}
       <span className="block h-20 w-28 transition-transform duration-200 group-hover:scale-105">{art}</span>
       <span className="block text-sm font-semibold leading-5 text-slate-950">{label}</span>
       <span className="block text-[11px] leading-4 text-slate-500">{hint}</span>
@@ -67,16 +84,19 @@ interface DocumentCreateRowProps {
   onNewPresentation: () => void
   onNewSheet: () => void
   onBrowseFiles: () => void
+  /** «Scrittura autenticata»: keyboard-only document, no paste and no AI, with writing metrics. */
+  onNewAuthenticated?: () => void
 }
 
 /** Centered "create" row (document · presentation · table) plus a drop zone for importing files. */
-export default function DocumentCreateRow({ isEnglish, importing, dragActive, onNewDocument, onNewPresentation, onNewSheet, onBrowseFiles }: DocumentCreateRowProps) {
+export default function DocumentCreateRow({ isEnglish, importing, dragActive, onNewDocument, onNewPresentation, onNewSheet, onBrowseFiles, onNewAuthenticated }: DocumentCreateRowProps) {
   return (
-    <section className="mx-auto w-full max-w-3xl space-y-3">
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+    <section className={`mx-auto w-full space-y-3 ${onNewAuthenticated ? 'max-w-4xl' : 'max-w-3xl'}`}>
+      <div className={`grid grid-cols-1 gap-3 ${onNewAuthenticated ? 'sm:grid-cols-2 lg:grid-cols-4' : 'sm:grid-cols-3'}`}>
         <CreateCard art={<PageArt />} tone="bg-emerald-50/75 text-emerald-600" label={isEnglish ? 'New document' : 'Nuovo documento'} hint={isEnglish ? 'Write and format.' : 'Scrivi e impagina.'} onClick={onNewDocument} />
         <CreateCard art={<SlideArt />} tone="bg-indigo-50/75 text-indigo-500" label={isEnglish ? 'New presentation' : 'Nuova presentazione'} hint={isEnglish ? 'Outline, style, slides.' : 'Scaletta, stile, slide.'} onClick={onNewPresentation} />
         <CreateCard art={<TableArt />} tone="bg-cyan-50/75 text-cyan-600" label={isEnglish ? 'New table' : 'Nuova tabella'} hint={isEnglish ? 'Data and formulas.' : 'Dati e formule.'} onClick={onNewSheet} />
+        {onNewAuthenticated && <CreateCard art={<AuthenticatedArt />} tone="bg-blue-50/75 text-blue-600" label={isEnglish ? 'Authenticated writing' : 'Scrittura autenticata'} hint={isEnglish ? 'Keyboard only, no AI, with writing metrics.' : 'Solo tastiera, senza AI, con metriche.'} onClick={onNewAuthenticated} isNew />}
       </div>
       <button
         type="button"

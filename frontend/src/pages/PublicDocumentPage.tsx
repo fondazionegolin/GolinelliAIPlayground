@@ -11,7 +11,7 @@ import { DocumentPageDecorations } from '@/components/documents/DocumentPageDeco
 import PresentationPlayer from '@/components/presentation/PresentationPlayer'
 import { applyStyleToBlocks, createShapeBlock } from '@/lib/slideBlocks'
 import { PublicDocumentError, publicDocumentApi, type SharedDocument } from '@/lib/documentShares'
-import { documentRow, pageDimensions, readPageSetup } from '@/lib/documentPage'
+import { documentRow, pageDimensions, readDocumentMargins, readPageSetup } from '@/lib/documentPage'
 import { readHeaderFooter } from '@/lib/documentHeaderFooter'
 import { sanitizeDocumentHtml } from '@/lib/sanitizeDocumentHtml'
 import type { StudioSlide } from '@/lib/presentationStudio'
@@ -54,8 +54,7 @@ export default function PublicDocumentPage() {
   const pageSetup = readPageSetup(content.page)
   const page = pageDimensions(pageSetup)
   const row = documentRow(pageSetup)
-  const marginX = Number(content.margins?.horizontal ?? 64)
-  const marginY = Number(content.margins?.vertical ?? 64)
+  const { horizontal: marginX, vertical: marginY } = readDocumentMargins(content.margins)
 
   const load = useCallback(async () => {
     setLoading(true); setError(''); ready.current = false
@@ -181,7 +180,7 @@ export default function PublicDocumentPage() {
             : <SlidePreview content={{ format: content.format || '16:9', slides: [slide] }} title={slide.title} interactive />}
         </div>
       </div> : !isSlides && <div className="mx-auto" style={{ width: page.width * scale, height: (page.height * pageCount + 24 * (pageCount - 1)) * scale }}>
-        <article className="document-sheet theme-keep relative overflow-hidden bg-white text-slate-900 shadow-lg" style={{ width: page.width, minHeight: page.height * pageCount + 24 * (pageCount - 1), padding: `${marginY}px ${marginX}px`, transform: `scale(${scale})`, transformOrigin: 'top left' }}>
+        <article className="document-sheet theme-keep relative overflow-hidden bg-white text-slate-900 shadow-lg" style={{ width: page.width, minHeight: page.height * pageCount + 24 * (pageCount - 1), padding: `${marginY}px ${marginX}px`, ['--doc-row' as string]: `${row}px`, transform: `scale(${scale})`, transformOrigin: 'top left' }}>
           <DocumentPageDecorations config={readHeaderFooter(content.headerFooter)} pageCount={pageCount} pageHeight={page.height} pageGap={24} marginVertical={marginY} marginHorizontal={marginX} />
           <RichTextEditor key={loadId} content={content.htmlContent || ''} readOnly={!editable} onEditorReady={setEditor} enableSelectionAssist={false}
             onChange={html => edit(value => ({ ...value, htmlContent: html }))}

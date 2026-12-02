@@ -1,9 +1,9 @@
 {
-  "generated_at": "2026-12-01T10:49:59.322037+00:00",
-  "version_label": "2026.12.01-3bd7aa8a",
+  "generated_at": "2026-12-01T12:10:29.827274+00:00",
+  "version_label": "2026.12.01-6c130f40",
   "title": "Aggiornamenti branch vibeplatform",
-  "summary": "Bozza generata automaticamente da 58 commit dall'ultima release pubblicata.",
-  "git_ref": "3bd7aa8a5b044e46fa28fe3e4a6581e9e86b3769",
+  "summary": "Bozza generata automaticamente da 59 commit dall'ultima release pubblicata.",
+  "git_ref": "6c130f4081eb4d0b1e272701a2c6230d232cefd4",
   "items": [
     {
       "category": "new",
@@ -294,6 +294,11 @@
       "category": "new",
       "title": "Tasks: redesigned Compiti for teachers and students, live AI class analysis, answer keys kept server-side",
       "description": "Tasks: redesigned Compiti for teachers and students, live AI class analysis, answer keys kept server-side"
+    },
+    {
+      "category": "new",
+      "title": "Insights: map every student interaction with generative tools, on-request AI annotations, Vibe Lab platforms as tasks",
+      "description": "Insights: map every student interaction with generative tools, on-request AI annotations, Vibe Lab platforms as tasks"
     }
   ]
 }

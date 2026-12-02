@@ -19,7 +19,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { motion } from 'framer-motion'
 import { llmApi, studentApi, studentbotsApi, teacherbotsApi } from '@/lib/api'
 import DataFileCard, { type DataFilePreview } from '@/components/DataFileCard'
-import { Button, SectionHeading, SectionIllustration, brandTokens } from '@/design'
+import { Button, SectionHeading, SectionIllustration, brandTokens, SegmentedControl } from '@/design'
 import { ChatWelcome } from '@/components/student/ChatWelcome'
 import { buildAccentNavClusterStyle } from '@/lib/navbarGlass'
 import {
@@ -4088,10 +4088,15 @@ REGOLE IMPORTANTI:
                 <div className="mx-auto w-full max-w-6xl">
                   <div className="mb-5 flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
                     <h3 className="text-sm font-semibold text-slate-700">{librarySection === 'studentbots' ? tl("I tuoi Studentbot") : librarySection === 'rag' ? tl("Sessioni RAG") : tl("Teacherbot del docente")}</h3>
-                    <div className="ui-segment flex shrink-0 items-center rounded-xl p-0.5" role="group" aria-label={tl("Vista Spazio AI")}>
-                      <button type="button" onClick={() => setLibraryViewMode('grid')} aria-pressed={libraryViewMode === 'grid'} title={tl("Vista griglia")} className={`flex h-8 w-8 items-center justify-center rounded-lg transition ${libraryViewMode === 'grid' ? 'ui-segment-active' : 'text-slate-400 hover:text-slate-600'}`}><LayoutGrid className="h-4 w-4" /></button>
-                      <button type="button" onClick={() => setLibraryViewMode('list')} aria-pressed={libraryViewMode === 'list'} title={tl("Vista elenco")} className={`flex h-8 w-8 items-center justify-center rounded-lg transition ${libraryViewMode === 'list' ? 'ui-segment-active' : 'text-slate-400 hover:text-slate-600'}`}><List className="h-4 w-4" /></button>
-                    </div>
+                    <SegmentedControl<'grid' | 'list'>
+                      label={tl("Vista Spazio AI")}
+                      value={libraryViewMode}
+                      onChange={setLibraryViewMode}
+                      options={[
+                        { value: 'grid', label: '', icon: <LayoutGrid className="h-4 w-4" />, title: tl("Vista griglia") },
+                        { value: 'list', label: '', icon: <List className="h-4 w-4" />, title: tl("Vista elenco") },
+                      ]}
+                    />
                   </div>
                   <div className="ds-well">
                   {librarySection === 'favorites' && (

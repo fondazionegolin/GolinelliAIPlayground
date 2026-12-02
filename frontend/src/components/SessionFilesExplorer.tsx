@@ -7,7 +7,7 @@ import { useFileDropHighlight } from '@/hooks/useFileDropHighlight'
 import { useThumbnail } from '@/components/drive/useDriveThumbnail'
 import { driveApi } from '@/lib/api'
 import { useToast } from '@/components/ui/use-toast'
-import { Button } from '@/design'
+import { Button, SegmentedControl, ToolbarButton } from '@/design'
 import { useAuthStore } from '@/stores/auth'
 import { DrivePreview } from '@/components/drive/DrivePreview'
 import { CATEGORY_META, categoryOf, formatBytes, formatDate, iconFor, sortItems, type DriveFolderNode, type DriveItem, type DriveListing } from '@/components/drive/driveTypes'
@@ -166,24 +166,17 @@ export function SessionFilesExplorer({ sessionId, isTeacher = false }: { session
             <button type="button" onClick={() => setPath(path.slice(0, index + 1))} className="truncate rounded px-1 hover:text-foreground">{entry.name}</button>
           </span>
         ))}
-        <div className="ml-auto flex items-center rounded-lg p-0.5 ds-control" role="group" aria-label={tl("Vista")}>
-          {([['grid', LayoutGrid, tl("Icone e anteprime")], ['list', List, tl("Elenco con dettagli")]] as const).map(([mode, ViewIcon, label]) => (
-            <button
-              key={mode}
-              type="button"
-              onClick={() => { setViewState(mode); try { localStorage.setItem(VIEW_KEY, mode) } catch { /* storage unavailable */ } }}
-              title={label}
-              aria-label={label}
-              aria-pressed={view === mode}
-              className={`flex h-6 w-6 items-center justify-center rounded-md transition-colors ${view === mode ? 'bg-[var(--ds-popover-solid)] text-foreground shadow-[var(--ds-shadow-1)]' : 'text-muted-foreground hover:text-foreground'}`}
-            >
-              <ViewIcon className="h-3.5 w-3.5" />
-            </button>
-          ))}
-        </div>
-        {!shared && <button type="button" onClick={() => fileInput.current?.click()} disabled={!canUpload} className="flex h-7 items-center gap-1 rounded-lg px-2 ds-control text-foreground disabled:opacity-40" title={tl("Carica file nella sessione")}>
-          <Upload className="h-3.5 w-3.5" />{tl("Carica")}
-        </button>}
+        <SegmentedControl<'grid' | 'list'>
+          className="ml-auto"
+          label={tl("Vista")}
+          value={view}
+          onChange={(mode) => { setViewState(mode); try { localStorage.setItem(VIEW_KEY, mode) } catch { /* storage unavailable */ } }}
+          options={[
+            { value: 'grid', label: '', icon: <LayoutGrid className="h-3.5 w-3.5" />, title: tl("Icone e anteprime") },
+            { value: 'list', label: '', icon: <List className="h-3.5 w-3.5" />, title: tl("Elenco con dettagli") },
+          ]}
+        />
+        {!shared && <ToolbarButton icon={<Upload />} label={tl("Carica")} title={tl("Carica file nella sessione")} onClick={() => fileInput.current?.click()} disabled={!canUpload} />}
         <input ref={fileInput} type="file" multiple className="hidden" onChange={(event) => { void upload(Array.from(event.target.files || [])); event.target.value = '' }} />
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-4">

@@ -1,6 +1,4 @@
-import { SearchPill } from '@/design/primitives/SearchPill'
-import { SectionHeading, SectionIllustration } from '@/design/primitives/SectionHeading'
-import { ScopedModelSelect, storedModelChoice, useScopedModelChoice } from '@/components/models/ScopedModelSelect'
+import { SectionIllustration } from '@/design/primitives/SectionHeading'
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { v4 as uuid } from 'uuid'
 import ReactMarkdown from 'react-markdown'
@@ -9,11 +7,12 @@ import remarkMath from 'remark-math'
 import rehypeKatex from 'rehype-katex'
 import 'katex/dist/katex.min.css'
 import { useOpenParam } from '@/lib/useOpenParam'
-import { Check, ChevronRight, Clock3, Download, FileText, Loader2, MoreVertical, Pencil, Plus, Send, Sparkles, Trash2, Users, X } from '@/components/icons'
+import { Check, ChevronRight, Download, FileText, Loader2, Pencil, Sparkles, Trash2, Users, X } from '@/components/icons'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { CanvasEaselIcon } from '@/components/icons/CustomIcons'
-import { Badge, Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, Input, Select } from '@/design'
+import { AssistantBubble, AssistantComposer, AssistantHeader, AssistantIntro, AssistantLog, AssistantPanel, AssistantStatus, AssistantSuggestions, Badge, Button, LibraryCard, LibraryEmpty, LibraryGrid, LibraryHeader, LibraryLoading, LibraryNotice, LibraryPage, LibraryPill, LibrarySearch, LibrarySection, ToolbarButton, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, Input, Select } from '@/design'
 import api from '@/lib/api'
+import { waitForJob } from '@/lib/backgroundJobs'
 import { useAuthStore } from '@/stores/auth'
 import { CollaborativeCanvas, type CanvasHandle } from '@/components/CollaborativeCanvas'
 import { changedIds, cropWithGrid, diffDocs, imageToDataUrl, renderPreview, unaliasOps, type AiOp } from '@/components/canvasAi'
@@ -72,12 +71,25 @@ async function refineOps(boardId: string, ops: AiOp[], doc: CanvasDoc, request: 
 }
 
 /** Hands every animation brief to the director; an op whose scene could not be built is dropped (and reported). */
-async function directAnimations(boardId: string, ops: AiOp[], doc: CanvasDoc, request: string): Promise<{ ops: Array<AiOp | null>; failed: string[] }> {
+async function directAnimations(boardId: string, ops: AiOp[], doc: CanvasDoc, request: string, onPhase?: (label: string) => void): Promise<{ ops: Array<AiOp | null>; failed: string[] }> {
   const failed: string[] = []
   const done = await Promise.all(ops.map(async (op): Promise<AiOp | null> => {
-    if (!op.brief || !(op.kind === 'animation' || op.kind === 'update')) return op
+    if (!op.brief || !(op.kind === 'animation' || op.kind === 'game' || op.kind === 'update')) return op
     const existing = op.kind === 'update' ? doc.items.find(i => i.id === op.target) : undefined
-    if (op.kind === 'update' && existing?.type !== 'animation') return op
+    if (op.kind === 'update' && existing?.type !== 'animation' && existing?.type !== 'game') return op
+    if (op.kind === 'game' || existing?.type === 'game') {
+      // Server-side job (minutes): design → write → play in a real browser → review → repair. Progress labels come from the job.
+      try {
+        const { data } = await api.post<{ job_id: string }>(`${BASE}/${boardId}/game`, {
+          brief: op.brief, content: request, width: Math.round(op.w ?? (existing?.type === 'game' ? existing.w : 760)), height: Math.round(op.h ?? (existing?.type === 'game' ? existing.h : 520)),
+          previous: existing?.type === 'game' ? existing.html : undefined,
+        }, { timeout: 30000 })
+        const job = await waitForJob(data.job_id, (j) => { if (j.progress_label) onPhase?.(j.progress_label) }, { intervalMs: 2500 })
+        const result = job.result as { title: string; html: string; verified?: boolean; checks?: { passed: number; total: number }; notes?: string[] } | null | undefined
+        if (job.status !== 'succeeded' || !result?.html) throw new Error(job.error || tl("mini gioco non riuscito"))
+        return { ...op, html: result.html, title: result.title, verified: !!result.verified, checks: result.checks, notes: result.notes }
+      } catch (err) { failed.push(errorMessage(err, tl("mini gioco non riuscito"))); return null }
+    }
     try {
       const { data } = await api.post<{ scene: NonNullable<AiOp['scene']> }>(`${BASE}/${boardId}/animate`, {
         brief: op.brief, content: request, previous: existing?.type === 'animation' ? existing.scene : undefined,
@@ -133,7 +145,6 @@ export default function SmartCanvasApp({ role }: { role: Role }) {
   const [creating, setCreating] = useState(false)
   const [withTutorial, setWithTutorial] = useState(false)
   const [startingGuide, setStartingGuide] = useState(false)
-  const [menu, setMenu] = useState<string | null>(null)
 
   const refresh = useCallback(async () => {
     const { data } = await api.get<Board[]>(BASE)
@@ -182,97 +193,57 @@ export default function SmartCanvasApp({ role }: { role: Role }) {
   }
 
   async function remove(board: Board) {
-    setMenu(null)
     if (!window.confirm(tl("Eliminare la lavagna “{0}”?", board.title))) return
     try { await api.delete(`${BASE}/${board.id}`); await refresh() } catch (err) { setError(errorMessage(err, tl("Impossibile eliminare la lavagna."))) }
   }
 
   async function rename(board: Board) {
-    setMenu(null)
     const title = window.prompt(tl("Nome della lavagna"), board.title)?.trim()
     if (!title || title === board.title) return
     try { await api.patch(`${BASE}/${board.id}`, { title: title.slice(0, 200) }); await refresh() } catch (err) { setError(errorMessage(err, tl("Impossibile rinominare la lavagna."))) }
   }
 
+  const when = (iso: string) => new Date(iso).toLocaleString('it-IT', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })
   const renderCard = (board: Board) => (
-    <article key={board.id} className="ui-card ui-card-interactive group overflow-hidden">
-      <button type="button" onClick={() => open(board.id)} className="block w-full text-left" aria-label={tl("Apri {0}", board.title)}>
-        <div className="relative h-44 overflow-hidden bg-[radial-gradient(circle,var(--canvas-dot)_1px,transparent_1px)] bg-[length:16px_16px]">
-          {board.preview
-            ? <img src={board.preview} alt="" className="h-full w-full object-contain p-2" loading="lazy" />
-            : <div className="flex h-full items-center justify-center"><CanvasEaselIcon className="h-10 w-10 text-slate-300" /></div>}
-          {board.shared && <Badge tone="accent" surface="soft" className="absolute right-2 top-2 gap-1 px-2 py-0.5 text-[9px] font-black uppercase"><Users className="h-3 w-3" />{tl("Condivisa")}</Badge>}
-        </div>
-        <div className="px-4 pb-3 pt-4">
-          <h3 className="truncate text-sm font-black text-slate-900">{board.title}</h3>
-          <div className="mt-2 flex flex-wrap gap-1.5">
-            <Badge tone="neutral" surface="soft" className="px-2 py-0.5 text-[10px]">{board.shared ? tl("Con {0}", board.session_title || tl("la sessione")) : tl("Privata")}</Badge>
-            {board.shared && (board.students_can_write
-              ? <Badge tone="success" surface="soft" className="px-2 py-0.5 text-[10px]">{board.owner_type === 'student' ? tl("Collaborativa") : tl("Studenti: modifica")}</Badge>
-              : <Badge tone="warning" surface="soft" className="px-2 py-0.5 text-[10px]">{tl("Studenti: sola lettura")}</Badge>)}
-            {!board.mine && board.owner_name && <Badge tone="accent" surface="soft" className="px-2 py-0.5 text-[10px]">{tl("Creata da {0}", board.owner_name)}</Badge>}
-          </div>
-        </div>
-      </button>
-      <div className="flex items-center gap-2 p-3 shadow-[0_-1px_0_rgba(163,163,163,0.10)]">
-        <button type="button" onClick={() => open(board.id)} className="ui-cta flex h-9 flex-1 items-center justify-center gap-2 rounded-xl text-[11px] font-black"><Sparkles className="h-3.5 w-3.5" />{tl("Apri")}</button>
-        {board.mine && <div className="relative">
-          <button type="button" aria-label={tl("Altre azioni")} onClick={() => setMenu(menu === board.id ? null : board.id)} className="ds-control flex h-9 w-9 items-center justify-center rounded-xl"><MoreVertical className="h-4 w-4" /></button>
-          {menu === board.id && <>
-            <div className="fixed inset-0 z-10" onMouseDown={() => setMenu(null)} />
-            <div className="ds-popover absolute bottom-11 right-0 z-20 w-40 rounded-xl p-1">
-              <button type="button" onClick={() => void rename(board)} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-bold hover:bg-slate-50"><Pencil className="h-3.5 w-3.5" />{tl("Rinomina")}</button>
-              <button type="button" onClick={() => void remove(board)} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-bold text-rose-600 hover:bg-rose-50"><Trash2 className="h-3.5 w-3.5" />{tl("Elimina")}</button>
-            </div>
-          </>}
-        </div>}
-      </div>
-      <div className="flex items-center justify-between border-t border-slate-50 px-4 py-2 text-[9px] text-slate-400">
-        <span className="flex items-center gap-1"><Clock3 className="h-3 w-3" />{new Date(board.updated_at).toLocaleString('it-IT', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}</span>
-        <span>{board.message_count} {tl("messaggi")}</span>
-      </div>
-    </article>
+    <LibraryCard key={board.id} title={board.title} onOpen={() => open(board.id)} openLabel={tl("Apri {0}", board.title)}
+      image={board.preview} fit="contain" fallbackIcon={<CanvasEaselIcon />}
+      meta={[!board.mine && board.owner_name ? tl("di {0}", board.owner_name) : board.shared ? tl("Con {0}", board.session_title || tl("la sessione")) : tl("Privata"),
+        when(board.updated_at), `${board.message_count} ${tl("messaggi")}`].join(' · ')}
+      pills={board.shared ? <>
+        <LibraryPill icon={<Users />}>{tl("Condivisa")}</LibraryPill>
+        {board.students_can_write && <LibraryPill>{board.owner_type === 'student' ? tl("Collaborativa") : tl("Studenti: modifica")}</LibraryPill>}
+      </> : undefined}
+      actions={board.mine ? [
+        { label: tl("Rinomina"), icon: <Pencil />, onClick: () => void rename(board) },
+        { label: tl("Elimina"), icon: <Trash2 />, danger: true, onClick: () => void remove(board) },
+      ] : undefined} />
   )
 
-  const grid = (items: Board[]) => <div className="ds-well grid gap-5 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">{items.map(renderCard)}</div>
+  const empty = !mine.length && !others.length
+  return <LibraryPage>
+      <LibraryHeader section="/teacher/smart-canvas" onNew={() => setCreating(true)} newLabel={tl("Nuova lavagna")}
+        title={<span className="inline-flex items-center gap-2">{tl("Lavagne intelligenti")}<Badge tone="accent" surface="soft" className="text-[11px]">{tl("Beta")}</Badge></span>}
+        subtitle={role === 'teacher' ? tl("Crea una lavagna, condividila con una sessione e lavorate insieme in tempo reale, con l’assistente che legge tutto.") : tl("Le tue lavagne e quelle condivise nella sessione dal docente o dai compagni.")} />
 
-  return <div className="h-full overflow-y-auto bg-transparent">
-    <div className="mx-auto max-w-[1500px] px-5 py-7 md:px-8">
-      <header className="mb-7 flex flex-wrap items-end gap-4">
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-3">
-            <div><p className="text-[10px] font-black uppercase tracking-[.18em] text-[var(--logo-pink)]">{tl("Lavagne intelligenti · Beta")}</p>
-              <SectionHeading section="/teacher/smart-canvas" className="text-2xl font-black tracking-tight text-slate-950" subtitle={<>{role === 'teacher' ? tl("Crea una lavagna, condividila con una sessione e lavorate insieme in tempo reale, con l’assistente che legge tutto.") : tl("Le tue lavagne e quelle condivise nella sessione dal docente o dai compagni.")}</>} subtitleClassName="mt-3 max-w-2xl text-sm text-slate-500">{role === 'teacher' ? tl("Le tue lavagne") : tl("Le lavagne della sessione")}</SectionHeading></div>
-          </div>
+      <LibraryNotice icon={<span className="text-sm font-bold">?</span>} title={tl("Nuovo qui? Impara in pochi minuti")}
+        action={<Button type="button" tone="neutral" surface="soft" density="compact" onClick={() => void startGuide()} disabled={startingGuide}>{startingGuide && <Loader2 className="animate-spin" />}{tl("Apri la guida")}</Button>}>
+        {tl("Una lavagna-guida con esempi veri: come allegare un’immagine, aprire l’assistente, che domande fare e cosa sanno fare spiegazioni e animazioni.")}
+      </LibraryNotice>
 
-        </div>
-        <button type="button" onClick={() => setCreating(true)} className="ui-cta flex h-11 items-center gap-2 rounded-xl px-5 text-sm font-black"><Plus className="h-4 w-4" />{tl("Nuova lavagna")}</button>
-      </header>
-
-      <div className="ui-card mb-5 flex flex-wrap items-center gap-4 p-4">
-        <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-pink-50 text-lg font-black text-[var(--logo-pink)]">?</span>
-        <div className="min-w-0 flex-1"><h2 className="text-sm font-black text-slate-900">{tl("Nuovo qui? Impara in pochi minuti")}</h2>
-          <p className="text-xs text-slate-500">{tl("Una lavagna-guida con esempi veri: come allegare un’immagine, aprire l’assistente, che domande fare e cosa sanno fare spiegazioni e animazioni.")}</p></div>
-        <button type="button" onClick={() => void startGuide()} disabled={startingGuide} className="ds-control flex h-9 items-center gap-2 rounded-xl px-4 text-xs font-black disabled:opacity-60">{startingGuide && <Loader2 className="h-3.5 w-3.5 animate-spin" />}{tl("Apri la guida")}</button>
-      </div>
-
-      {/* One field: the icon and the count sit inside the input itself. */}
-      <SearchPill value={query} placeholder={tl("Cerca nelle lavagne…")} onValueChange={setQuery} className="mb-5" endAdornment={<span className="shrink-0 text-xs font-semibold tabular-nums text-[var(--text-secondary)]" aria-label={tl("{0} lavagne", String(shown.length))}>{shown.length}</span>} />
+      {(boards.length > 0 || query) && <LibrarySearch value={query} onValueChange={setQuery} placeholder={tl("Cerca nelle lavagne…")} count={shown.length} />}
 
       {error && <div className="mb-4 flex items-start gap-2 rounded-xl bg-rose-50 px-3 py-2 text-sm text-rose-700" role="alert"><span className="flex-1">{error}</span><button type="button" aria-label={tl("Chiudi errore")} onClick={() => setError('')}><X className="h-4 w-4" /></button></div>}
 
-      {loading ? <div className="flex h-64 items-center justify-center"><Loader2 className="h-6 w-6 animate-spin text-[var(--logo-pink)]" /></div> : <>
-        {mine.length ? <section className="mb-8"><h2 className="mb-3 text-[11px] font-black uppercase tracking-[.14em] text-slate-400">{tl("Le mie lavagne")}</h2>{grid(mine)}</section>
-          : !others.length && <div className="flex min-h-[22rem] flex-col items-center justify-center rounded-3xl border-2 border-dashed border-slate-200 bg-white text-center">
-            <span className="flex h-16 w-16 items-center justify-center rounded-2xl bg-pink-50 text-[var(--logo-pink)]"><CanvasEaselIcon className="h-7 w-7" /></span>
-            <h2 className="mt-4 text-lg font-black">{query ? tl("Nessuna lavagna trovata") : tl("Nessuna lavagna")}</h2>
-            <p className="mt-1 max-w-sm text-sm text-slate-400">{tl("Crea la prima lavagna: disegna, incolla immagini e formule e chiedi aiuto all’assistente.")}</p>
-            <button type="button" onClick={() => setCreating(true)} className="mt-5 flex h-10 items-center gap-2 rounded-xl bg-slate-950 px-4 text-xs font-black text-white"><Plus className="h-4 w-4" />{tl("Crea lavagna")}</button></div>}
-        {groups.filter(([, items]) => items.length).map(([name, items]) => <section key={name} className="mb-8"><h2 className="mb-3 text-[11px] font-black uppercase tracking-[.14em] text-slate-400">{role === 'teacher' ? `${tl("Degli studenti")} · ${name}` : name}</h2>{grid(items)}</section>)}
+      {loading ? <LibraryLoading /> : empty ? (
+        <LibraryEmpty icon={<CanvasEaselIcon />} title={tl("Crea la tua prima lavagna")} onClick={() => setCreating(true)} query={query.trim() || undefined}>
+          {tl("Disegna, incolla immagini e formule e chiedi aiuto all’assistente.")}
+        </LibraryEmpty>
+      ) : <>
+        {mine.length > 0 && <LibrarySection title={groups.some(([, items]) => items.length) ? tl("Le mie lavagne") : undefined}><LibraryGrid>{mine.map(renderCard)}</LibraryGrid></LibrarySection>}
+        {groups.filter(([, items]) => items.length).map(([name, items]) => <LibrarySection key={name} title={role === 'teacher' ? `${tl("Degli studenti")} · ${name}` : name}><LibraryGrid>{items.map(renderCard)}</LibraryGrid></LibrarySection>)}
       </>}
-    </div>
     {creating && <CreateDialog role={role} sessions={sessions} onClose={() => setCreating(false)} onCreated={id => { setCreating(false); void refresh(); open(id) }} />}
-  </div>
+  </LibraryPage>
 }
 
 function CreateDialog({ role, sessions, onClose, onCreated }: { role: Role; sessions: SessionOption[]; onClose: () => void; onCreated: (id: string) => void }) {
@@ -437,7 +408,7 @@ function Workspace({ role, boardId, sessions, autoTutorial, onBack, onGone }: { 
       const near = snap.selected.length ? snap.selected : changedIds(before, snap.doc).map(id => toAlias[id]).filter(Boolean)
       const { data } = await api.post<{ message: { id: string; content: string; ops?: AiOp[]; focus?: string[] } }>(`${BASE}/${boardId}/chat`, {
         request_id: userMessage.id, content: text, overview: snap.overview, images: snap.images, images_meta: snap.imagesMeta,
-        items: snap.items, changes, selected: snap.selected.slice(0, 60), near: near.slice(0, 20), socratic, ...storedModelChoice('canvas'),
+        items: snap.items, changes, selected: snap.selected.slice(0, 60), near: near.slice(0, 20), socratic,
       }, { timeout: 190000 })
       let ops = unaliasOps(data.message.ops || [], snap.fromAlias)
       if (ops.some(o => o.on && o.kind === 'shape')) { setPhase(tl("Preciso le posizioni sull’immagine…")); ops = await refineOps(boardId, ops, snap.doc, text, data.message.content) }
@@ -452,16 +423,19 @@ function Workspace({ role, boardId, sessions, autoTutorial, onBack, onGone }: { 
       }
       const pictures = ops.filter(o => o.kind === 'illustration').length
       const animated = ops.some(o => o.brief && o.kind !== 'illustration')
+      const gaming = ops.some(o => o.kind === 'game' || (o.kind === 'update' && snap.doc.items.find(i => i.id === o.target)?.type === 'game'))
       if (pictures || animated) {
-        setPhase([animated && tl("il regista costruisce l’animazione"), pictures && tl("disegno {0} illustrazioni", String(pictures))].filter(Boolean).join(' · ') + '… ' + tl("può richiedere un minuto"))
+        setPhase([gaming && tl("programmo il mini gioco"), animated && !gaming && tl("il regista costruisce l’animazione"), pictures && tl("disegno {0} illustrazioni", String(pictures))].filter(Boolean).join(' · ') + '… ' + tl("può richiedere un minuto"))
         // Director and illustrator work at the same time; each passes through the ops it does not handle, in the model's order.
         const [directed, drawn] = await Promise.all([
-          animated ? directAnimations(boardId, ops, snap.doc, text) : { ops: ops as Array<AiOp | null>, failed: [] as string[] },
+          animated ? directAnimations(boardId, ops, snap.doc, text, gaming ? (label) => setPhase(label) : undefined) : { ops: ops as Array<AiOp | null>, failed: [] as string[] },
           pictures ? illustrate(boardId, ops) : { ops: ops as Array<AiOp | null>, failed: [] as string[] },
         ])
         ops = ops.map((o, i) => (o.kind === 'illustration' ? drawn.ops[i] : directed.ops[i])).filter((o): o is AiOp => !!o)
         const failures = [...directed.failed, ...drawn.failed]
         if (failures.length) note = `\n\n⚠️ ${failures[0]}`
+        const unsure = ops.find(o => o.kind !== 'illustration' && o.html && o.verified === false)
+        if (unsure) note += `\n\n⚠️ ${tl("Il gioco non ha superato tutte le verifiche automatiche.")}${unsure.notes?.length ? ` ${tl("Da controllare:")} ${unsure.notes.join('; ')}` : ''}`
       }
       const { created, idMap } = ops.length ? canvas.applyOps(ops) : { created: [], idMap: {} as Record<string, string> }
       const named = (data.message.focus || []).map(f => idMap[f] || snap.fromAlias[f]).filter((f): f is string => !!f)
@@ -518,15 +492,13 @@ function Workspace({ role, boardId, sessions, autoTutorial, onBack, onGone }: { 
   }
 
   const chrome = useMemo(() => <>
-    <span className="mx-1 h-5 w-px bg-slate-200" />
+    <span className="mx-1 h-6 w-px shrink-0 bg-[var(--border-subtle)]" />
     {board?.mine && (
-      <div className="relative">
-        <button type="button" onClick={() => setShareOpen(v => !v)} aria-expanded={shareOpen}
+      <div className="relative shrink-0">
+        <ToolbarButton icon={<Users />} aria-expanded={shareOpen} active={shareOpen} tone={shared ? 'success' : 'neutral'} onClick={() => setShareOpen(v => !v)} className="max-w-[200px] [&>span]:truncate"
           title={shared ? tl("Condivisa con {0}", board.session_title || tl("la sessione")) : (role === 'teacher' ? tl("Condividi con una sessione") : tl("Condividi con la tua sessione"))}
-          className={`flex h-7 max-w-[160px] items-center gap-1.5 rounded px-2 text-xs font-semibold ${shared ? 'bg-emerald-50 text-emerald-700' : 'text-slate-600 hover:bg-slate-100'}`}>
-          <Users className="h-3.5 w-3.5 shrink-0" /><span className="truncate">{shared ? tl("Condivisa · {0}", board.session_title || tl("sessione")) : tl("Condividi")}</span>
-        </button>
-        {shareOpen && <div className="ds-popover absolute right-0 top-8 z-[10000] w-80 rounded-xl p-3">
+          label={shared ? tl("Condivisa · {0}", board.session_title || tl("sessione")) : tl("Condividi")} />
+        {shareOpen && <div className="ds-popover absolute right-0 top-11 z-[10000] w-80 rounded-xl p-3">
           {role === 'teacher' ? (
             <label className="block text-[11px] font-semibold text-[var(--text-secondary)]">{tl("Sessione")}
               <Select density="compact" className="mt-1" value={shared ? (board.session_id || '') : ''} onChange={e => { void share({ session_id: e.target.value || null }) }}>
@@ -555,22 +527,55 @@ function Workspace({ role, boardId, sessions, autoTutorial, onBack, onGone }: { 
         </div>}
       </div>
     )}
-    {board?.owner_name && <span className="flex h-7 max-w-[200px] items-center gap-1.5 rounded-full bg-[var(--ds-surface-muted)] px-2.5 text-[11px] font-semibold text-[var(--text-primary)]" title={tl("Creatore della lavagna")}>
-      <span className="text-[var(--text-secondary)]">{tl("Creata da")}</span><span className="truncate">{board.owner_name}</span>
+    {board?.owner_name && !board.mine && <span className="flex h-[var(--button-height-default)] min-w-0 max-w-[220px] shrink items-center gap-1.5 whitespace-nowrap rounded-full bg-[var(--ds-well)] px-3 text-xs font-semibold text-[var(--text-primary)]" title={tl("Creatore della lavagna")}>
+      <span className="shrink-0 text-[var(--text-secondary)]">{tl("Creata da")}</span><span className="truncate">{board.owner_name}</span>
     </span>}
-    {!shared && <span className="flex items-center text-slate-400" role="status" title={saving === 'saving' ? tl("Salvataggio…") : tl("Salvata")}>{saving === 'saving' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />}</span>}
-    {assistantAllowed && <button type="button" onClick={() => setReportOpen(true)} title={tl("Racconto di chi ha fatto cosa, idee, necessità ed esiti dei quiz")} className="flex h-7 items-center gap-1.5 rounded-md px-2 text-xs font-semibold text-slate-600 hover:bg-slate-100"><FileText className="h-3.5 w-3.5" />{tl("Report")}</button>}
-    {assistantAllowed && <button type="button" onClick={() => setPanelOpen(v => !v)} className={`flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs font-bold ${panelOpen ? 'bg-[#1a1a2e] text-white' : 'bg-pink-50 text-[#e85c8d] hover:bg-pink-100'}`}>
-      <Sparkles className="h-3.5 w-3.5" />{tl("Assistente")}
-    </button>}
+    {!shared && <span className="flex w-5 shrink-0 items-center justify-center text-[var(--text-secondary)]" role="status" title={saving === 'saving' ? tl("Salvataggio…") : tl("Salvata")}>{saving === 'saving' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}</span>}
+    {assistantAllowed && <ToolbarButton icon={<FileText />} label={tl("Report")} collapse title={tl("Racconto di chi ha fatto cosa, idee, necessità ed esiti dei quiz")} onClick={() => setReportOpen(true)} />}
+    {assistantAllowed && <Button type="button" tone="accent" surface={panelOpen ? 'soft' : 'solid'} aria-pressed={panelOpen} className="shrink-0" onClick={() => setPanelOpen(v => !v)}>
+      <Sparkles />{tl("Assistente")}
+    </Button>}
   </>, [assistantAllowed, board, canWrite, flush, onBack, panelOpen, role, saving, shareOpen, shared, sessions]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const cutout = useCallback(async (image: string) => {
+    const { data } = await api.post<{ src: string; width: number; height: number }>(`${BASE}/${boardId}/cutout`, { image }, { timeout: 120000 })
+    return data
+  }, [boardId])
 
   const validateAnswer = useCallback(async (question: string, expected: string, answer: string) => {
     const { data } = await api.post<{ ok: boolean; feedback: string }>(`${BASE}/${boardId}/check`, { question, expected, answer }, { timeout: 50000 })
     return data
   }, [boardId])
 
-  const leading = <button type="button" onClick={() => { void flush(); if (previewBase.current !== null) void uploadPreview(); onBack() }} className="flex h-7 shrink-0 items-center gap-1 rounded-md bg-slate-100 px-2 text-xs font-bold text-slate-700 hover:bg-slate-200" aria-label={tl("Torna alle lavagne")}><ChevronRight className="h-3.5 w-3.5 rotate-180" />{tl("Lavagne")}</button>
+  const leading = <ToolbarButton icon={<ChevronRight className="rotate-180" />} label={tl("Lavagne")} title={tl("Torna alle lavagne")} onClick={() => { void flush(); if (previewBase.current !== null) void uploadPreview(); onBack() }} />
+
+  const side = panelOpen && assistantAllowed ? <AssistantPanel label={tl("Assistente della lavagna")} className="w-[380px] max-w-[45vw] shrink-0">
+    <AssistantHeader icon={<Sparkles />} title={tl("Assistente della lavagna")}
+      subtitle={socratic ? tl("Ti guida con domande e schemi: la soluzione la trovi tu.") : tl("Vede tutta la lavagna, le immagini e le modifiche.")}
+      actions={role === 'teacher' ? <Button type="button" tone="neutral" surface="soft" density="compact" className={socratic ? 'ds-selected' : ''} aria-pressed={socratic} title={tl("Il tutor non dà risultati: guida con domande, indizi e supporti visivi")} onClick={toggleSocratic}>{tl("Socratico")}</Button> : undefined}
+      onClose={() => setPanelOpen(false)} closeLabel={tl("Chiudi")} />
+    <AssistantLog ref={history}>
+      {!messages.length && <AssistantIntro title={tl("Disegna, incolla un’immagine, poi chiedi.")} suggestions={socratic ? SOCRATIC_SUGGESTIONS : SUGGESTIONS} onSuggestion={s => void send(s)} disabled={busy}
+        action={<Button type="button" tone="accent" surface="soft" density="compact" fullWidth onClick={() => handle.current?.insertTutorial()}>{tl("Apri la guida sulla lavagna")}</Button>}>
+        <p>{socratic ? tl("Scrivi il tuo ragionamento sulla lavagna: ti faccio domande, ti do indizi e schemi per capire meglio. Non ti dico il risultato.") : tl("Seleziona un elemento per indicare di cosa parli. Posso rispondere, annotare le immagini e creare forme, formule, grafici e schemi.")}</p>
+      </AssistantIntro>}
+      {messages.map(m => <AssistantBubble key={m.id} role={m.role} author={m.role === 'user' && shared ? m.author : undefined}>
+        {m.role === 'user' ? <span className="whitespace-pre-wrap">{m.content}</span> : <div className="prose prose-sm max-w-none text-[var(--text-primary)] prose-p:my-1.5 dark:prose-invert">
+          <ReactMarkdown remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[rehypeKatex]} disallowedElements={['img']} skipHtml>{m.content}</ReactMarkdown></div>}
+        {m.role === 'assistant' && !!m.applied && <div className="mt-2 flex items-center gap-2 pt-1 text-xs text-[var(--text-secondary)]">
+          <Pencil className="h-3 w-3" />{tl("{0} modifiche alla lavagna", String(m.applied))}{m.focus && <> · {tl("Ctrl+Z per annullare")}</>}
+          {!!m.focus?.length && <button type="button" className="ml-auto font-semibold text-[var(--ds-hl-ink)] hover:underline" onClick={() => handle.current?.focusItems(m.focus!)}>{tl("Mostra")}</button>}
+        </div>}
+      </AssistantBubble>)}
+      {busy && <AssistantStatus>{phase || tl("Leggo la lavagna…")}</AssistantStatus>}
+      {error && <div className="flex items-start gap-2 rounded-xl bg-red-50 px-3 py-2 text-xs text-red-700 dark:bg-red-500/15 dark:text-red-200" role="alert"><span className="flex-1">{error}</span><button type="button" aria-label={tl("Chiudi errore")} onClick={() => setError('')}><X className="h-3.5 w-3.5" /></button></div>}
+    </AssistantLog>
+    <AssistantComposer value={draft} onChange={setDraft} onSubmit={() => void send()} busy={busy} maxLength={4000}
+      placeholder={tl("Chiedi qualcosa su questa lavagna…")} ariaLabel={tl("Messaggio all’assistente")} sendLabel={tl("Invia")}>
+      <AssistantSuggestions label={tl("Brainstorming · sulla selezione o su tutta la lavagna")} disabled={busy}
+        items={BRAINSTORM_ACTIONS.map(a => ({ key: a.key, label: a.label, onClick: () => void send(a.prompt) }))} />
+    </AssistantComposer>
+  </AssistantPanel> : null
 
   if (!board) return <div className="flex h-full items-center justify-center text-sm text-slate-500"><Loader2 className="mr-2 h-4 w-4 animate-spin" />{error || tl("Apro la lavagna…")}</div>
 
@@ -579,7 +584,7 @@ function Workspace({ role, boardId, sessions, autoTutorial, onBack, onGone }: { 
       <CollaborativeCanvas key={`${board.id}:${shared ? 'live' : 'private'}`} ref={handle} fill role={role} title={board.title}
         onTitleChange={board.mine ? t => void rename(t) : undefined} readOnly={!shared && !(board.can_edit ?? board.mine)} ownerCanWrite={board.can_edit ?? board.mine}
         {...(shared ? { sessionId: board.session_id!, canvasName: board.canvas_key! } : { initialContent: board.content_json })}
-        onContentChange={onContentChange} chrome={chrome} leading={<>{leading}<SectionIllustration section="/teacher/smart-canvas" compact /></>} tutorial
+        onContentChange={onContentChange} chrome={chrome} side={side} onCutout={cutout} leading={<>{leading}<SectionIllustration section="/teacher/smart-canvas" compact /></>} tutorial
         onHydrated={() => { if (autoTutorial && !tutorialShown.current) { tutorialShown.current = true; handle.current?.insertTutorial() } }} onAssist={assistantAllowed ? assist : undefined} onLabelImage={assistantAllowed ? id => void runLabel(id) : undefined} onAskArea={assistantAllowed ? askArea : undefined} onModelFromImage={board.mine && role === 'teacher' ? setModelFor : undefined}
         onPermissionChange={setLiveCanWrite}
         author={board.viewer_name} onValidateAnswer={validateAnswer} />
@@ -589,48 +594,6 @@ function Workspace({ role, boardId, sessions, autoTutorial, onBack, onGone }: { 
       getImageSrc={() => { const image = handle.current?.getDoc().items.find(i => i.id === modelFor); return image?.type === 'image' ? image.src : null }}
       onDone={model => { handle.current?.addModel(modelFor, model); setModelFor(null) }} onClose={() => setModelFor(null)} />}
     {reportOpen && <ReportDialog boardId={boardId} title={board.title} beforeOpen={flush} onClose={() => setReportOpen(false)} />}
-    {panelOpen && assistantAllowed && <aside className="flex w-[380px] max-w-[45vw] shrink-0 flex-col border-l border-slate-200 bg-slate-50" aria-label={tl("Assistente della lavagna")}>
-      <div className="flex items-center gap-2 border-b border-slate-200 bg-white px-4 py-3">
-        <Sparkles className="h-4 w-4 text-[#e85c8d]" />
-        <div className="min-w-0 flex-1"><h2 className="truncate text-sm font-bold text-slate-900">{tl("Assistente della lavagna")}</h2>
-          <p className="text-[11px] text-slate-500">{socratic ? tl("Ti guida con domande e schemi: la soluzione la trovi tu.") : tl("Vede tutta la lavagna, le immagini e le modifiche.")}</p></div>
-        {role === 'teacher' && <Button type="button" tone="neutral" surface={socratic ? 'soft' : 'ghost'} density="compact" aria-pressed={socratic} title={tl("Il tutor non dà risultati: guida con domande, indizi e supporti visivi")} onClick={toggleSocratic}>{tl("Socratico")}</Button>}
-        <button type="button" aria-label={tl("Chiudi")} onClick={() => setPanelOpen(false)} className="text-slate-400 hover:text-slate-700"><X className="h-4 w-4" /></button>
-      </div>
-      <div ref={history} className="flex-1 space-y-3 overflow-y-auto px-4 py-3" role="log" aria-live="polite">
-        {assistantAllowed && !messages.length && <div className="rounded-lg border border-dashed border-slate-300 bg-white p-3 text-xs text-slate-600">
-          <button type="button" onClick={() => handle.current?.insertTutorial()} className="mb-3 flex w-full items-center justify-center gap-1.5 rounded-md bg-pink-50 px-3 py-1.5 text-[11px] font-bold text-[#e85c8d] hover:bg-pink-100"><span className="flex h-4 w-4 items-center justify-center rounded-full bg-[#e85c8d] text-[10px] text-white">?</span>{tl("Apri la guida sulla lavagna")}</button>
-          <p className="mb-2 font-semibold text-slate-800">{tl("Disegna, incolla un’immagine, poi chiedi.")}</p>
-          <p className="mb-3">{socratic ? tl("Scrivi il tuo ragionamento sulla lavagna: ti faccio domande, ti do indizi e schemi per capire meglio. Non ti dico il risultato.") : tl("Seleziona un elemento per indicare di cosa parli. Posso rispondere, annotare le immagini e creare forme, formule, grafici e schemi.")}</p>
-          <div className="flex flex-wrap gap-1.5">{(socratic ? SOCRATIC_SUGGESTIONS : SUGGESTIONS).map(s => <button key={s} type="button" disabled={busy} onClick={() => void send(s)} className="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50">{s}</button>)}</div>
-        </div>}
-        {messages.map(m => <article key={m.id} className={m.role === 'user' ? 'ml-8 rounded-lg bg-[#1a1a2e] px-3 py-2 text-sm text-white' : 'rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-800'}>
-          {m.role === 'user' ? <>{shared && m.author && <span className="mb-0.5 block text-[10px] font-bold uppercase tracking-wide text-pink-300">{m.author}</span>}{m.content}</> : <div className="prose prose-sm max-w-none prose-p:my-1.5">
-            <ReactMarkdown remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[rehypeKatex]} disallowedElements={['img']} skipHtml>{m.content}</ReactMarkdown></div>}
-          {m.role === 'assistant' && !!m.applied && <div className="mt-2 flex items-center gap-2 border-t border-slate-100 pt-2 text-[11px] text-slate-500">
-            <Pencil className="h-3 w-3" />{tl("{0} modifiche alla lavagna", String(m.applied))}{m.focus && <> · {tl("Ctrl+Z per annullare")}</>}
-            {!!m.focus?.length && <button type="button" className="ml-auto font-semibold text-[#e85c8d] hover:underline" onClick={() => handle.current?.focusItems(m.focus!)}>{tl("Mostra")}</button>}
-          </div>}
-        </article>)}
-        {busy && <div className="flex items-center gap-2 text-xs text-slate-500" role="status"><Loader2 className="h-3.5 w-3.5 animate-spin" />{phase || tl("Leggo la lavagna…")}</div>}
-        {error && <div className="flex items-start gap-2 rounded-md bg-red-50 px-3 py-2 text-xs text-red-700" role="alert"><span className="flex-1">{error}</span><button type="button" aria-label={tl("Chiudi errore")} onClick={() => setError('')}><X className="h-3.5 w-3.5" /></button></div>}
-      </div>
-      <form className="border-t border-slate-200 bg-white p-3" onSubmit={(e: FormEvent) => { e.preventDefault(); void send() }}>
-        {assistantAllowed && <div className="mb-2" role="group" aria-label={tl("Brainstorming")}>
-          <p className="mb-1 text-[11px] font-semibold text-[var(--text-secondary)]">{tl("Brainstorming · sulla selezione o su tutta la lavagna")}</p>
-          <div className="flex flex-wrap gap-1">{BRAINSTORM_ACTIONS.map(a => <Button key={a.key} type="button" tone="accent" surface="soft" density="compact" disabled={busy}
-            className="text-[11px]" onClick={() => void send(a.prompt)}>{a.label}</Button>)}</div>
-        </div>}
-        <CanvasModelMenu />
-        <div className="flex items-end gap-2">
-          <textarea value={draft} onChange={e => setDraft(e.target.value)} rows={2} maxLength={4000} disabled={busy || !assistantAllowed}
-            placeholder={assistantAllowed ? tl("Chiedi qualcosa su questa lavagna…") : tl("Assistente disponibile solo al docente")} aria-label={tl("Messaggio all’assistente")}
-            onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send() } }}
-            className="min-h-[44px] flex-1 resize-none rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none focus:border-[#e85c8d] disabled:bg-slate-100" />
-          <button type="submit" aria-label={tl("Invia")} disabled={busy || !draft.trim() || !assistantAllowed} className="flex h-10 w-10 items-center justify-center rounded-lg bg-[#e85c8d] text-white disabled:opacity-40"><Send className="h-4 w-4" /></button>
-        </div>
-      </form>
-    </aside>}
   </div>
 }
 
@@ -681,10 +644,4 @@ function ReportDialog({ boardId, title, beforeOpen, onClose }: { boardId: string
       </DialogFooter>
     </DialogContent>
   </Dialog>
-}
-
-/** Model of the board assistant, from the models the admin enabled for the smart canvas; hidden while none is enabled. */
-function CanvasModelMenu() {
-  const { value, setValue } = useScopedModelChoice('canvas')
-  return <ScopedModelSelect scope="canvas" value={value} onChange={setValue} className="mb-2 w-full" label={tl("Modello dell’assistente")} />
 }

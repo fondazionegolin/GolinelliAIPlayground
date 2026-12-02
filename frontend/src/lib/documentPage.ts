@@ -15,6 +15,17 @@ export const DEFAULT_LINE_SPACING = 1.75
 export const LINE_SPACING_OPTIONS = [1.15, 1.5, 1.75, 2, 2.5, 3]
 
 export const DEFAULT_PAGE_SETUP: PageSetup = { size: 'a4', orientation: 'portrait', lineSpacing: DEFAULT_LINE_SPACING }
+export const DEFAULT_DOCUMENT_MARGINS = { vertical: 96, horizontal: 56 }
+
+export function readDocumentMargins(raw: unknown) {
+  const margins = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
+  const read = (axis: 'vertical' | 'horizontal', legacy: 'top' | 'left') => {
+    const stored = margins[axis] ?? margins[legacy]
+    const pixels = typeof stored === 'number' || (typeof stored === 'string' && stored.trim()) ? Number(stored) : NaN
+    return Number.isFinite(pixels) && pixels >= 0 ? pixels : DEFAULT_DOCUMENT_MARGINS[axis]
+  }
+  return { vertical: read('vertical', 'top'), horizontal: read('horizontal', 'left') }
+}
 
 /** Height of one row of the baseline grid in CSS px (whole pixels, so 100 pages never accumulate rounding). */
 export function documentRow(setup: Pick<PageSetup, 'lineSpacing'>): number {

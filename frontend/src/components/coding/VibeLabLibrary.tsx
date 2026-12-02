@@ -1,8 +1,6 @@
 import { useMemo } from 'react'
-import { SectionHeading } from '@/design/primitives/SectionHeading'
-import { SearchPill } from '@/design/primitives/SearchPill'
-import { Button } from '@/design'
-import { HelpCircle, Loader2, Plus, Sparkles, Users } from '@/components/icons'
+import { Button, LibraryCard, LibraryEmpty, LibraryGrid, LibraryHeader, LibraryLoading, LibraryPage, LibraryPill, LibrarySearch } from '@/design'
+import { Download, HelpCircle, Sparkles, Users } from '@/components/icons'
 import { tl } from '@/i18n/tl'
 
 export type LibraryProject = {
@@ -33,58 +31,31 @@ function coverFor(title: string): { background: string; initials: string } {
 function ProjectCard({ project, onOpen }: { project: LibraryProject; onOpen: (project: LibraryProject) => void }) {
   const cover = useMemo(() => coverFor(project.title), [project.title])
   const owner = project.owner_display_name || (project.owner_kind === 'teacher' ? tl("Docente") : tl("Studente"))
+  const guest = project.my_role === 'collaborator' || project.my_role === 'invited'
   return (
-    <article className="ui-card ui-card-interactive group overflow-hidden">
-      <button type="button" onClick={() => onOpen(project)} className="block w-full text-left">
-        <div className="relative aspect-video overflow-hidden bg-[var(--ds-surface-muted)]">
-          {project.thumbnail ? (
-            <img src={project.thumbnail} alt="" loading="lazy" className="h-full w-full object-cover object-top transition duration-300 group-hover:scale-[1.03]" />
-          ) : (
-            <div className="flex h-full w-full items-center justify-center" style={{ background: cover.background }}>
-              <span className="text-4xl font-semibold tracking-tight text-white/90">{cover.initials}</span>
-            </div>
-          )}
-          <div className="absolute left-3 top-3 flex flex-wrap gap-1.5">
-            {project.my_role === 'invited' && (
-              <span className="inline-flex items-center gap-1 rounded-full bg-[var(--app-accent)] px-2.5 py-1 text-[10px] font-semibold text-white">
-                {tl("Invito")}
-              </span>
-            )}
-            {project.my_role === 'collaborator' && (
-              <span className="inline-flex items-center gap-1 rounded-full bg-black/60 px-2.5 py-1 text-[10px] font-semibold text-white">
-                <Users className="h-3 w-3" />{tl("Collaboratore")}
-              </span>
-            )}
-            {project.my_role === 'owner' && (project.collaborator_count ?? 0) > 0 && (
-              <span className="inline-flex items-center gap-1 rounded-full bg-black/60 px-2.5 py-1 text-[10px] font-semibold text-white">
-                <Users className="h-3 w-3" />{tl("{0} collaboratori", project.collaborator_count)}
-              </span>
-            )}
-            {project.visibility === 'class_shared' && (
-              <span className="inline-flex items-center gap-1 rounded-full bg-black/60 px-2.5 py-1 text-[10px] font-semibold text-white">
-                <Users className="h-3 w-3" />{tl("Condiviso")}
-              </span>
-            )}
-          </div>
-        </div>
-        <div className="px-4 pb-4 pt-3">
-          <h2 className="truncate text-sm font-semibold text-[var(--text-primary)]">{project.title}</h2>
-          <p className="mt-1 truncate text-[11px] text-[var(--text-secondary)]">
-            {project.my_role === 'collaborator' || project.my_role === 'invited' ? tl("di {0}", owner) : owner} · {new Date(project.updated_at).toLocaleDateString('it-IT', { day: '2-digit', month: 'short', year: 'numeric' })}
-          </p>
-        </div>
-      </button>
-    </article>
+    <LibraryCard title={project.title} onOpen={() => onOpen(project)} image={project.thumbnail}
+      preview={<div className="flex h-full w-full items-center justify-center" style={{ background: cover.background }}>
+        <span className="text-4xl font-semibold tracking-tight text-white/90">{cover.initials}</span>
+      </div>}
+      meta={`${guest ? tl("di {0}", owner) : owner} · ${new Date(project.updated_at).toLocaleDateString('it-IT', { day: '2-digit', month: 'short', year: 'numeric' })}`}
+      pills={<>
+        {project.my_role === 'invited' && <LibraryPill tone="accent">{tl("Invito")}</LibraryPill>}
+        {project.my_role === 'collaborator' && <LibraryPill icon={<Users />}>{tl("Collaboratore")}</LibraryPill>}
+        {project.my_role === 'owner' && (project.collaborator_count ?? 0) > 0 && <LibraryPill icon={<Users />}>{tl("{0} collaboratori", project.collaborator_count)}</LibraryPill>}
+        {project.visibility === 'class_shared' && <LibraryPill icon={<Users />}>{tl("Condiviso")}</LibraryPill>}
+      </>} />
   )
 }
 
-export default function VibeLabLibrary({ projects, loading, search, onSearch, onOpen, onNew, onTutorial, creating }: {
+export default function VibeLabLibrary({ projects, loading, search, onSearch, onOpen, onNew, onImport, onTutorial, creating }: {
   projects: LibraryProject[]
   loading: boolean
   search: string
   onSearch: (value: string) => void
   onOpen: (project: LibraryProject) => void
   onNew: () => void
+  /** «Importa codice sorgente»: clone a project published with a source link (also from another instance). */
+  onImport?: () => void
   onTutorial: () => void
   creating?: boolean
 }) {
@@ -94,52 +65,21 @@ export default function VibeLabLibrary({ projects, loading, search, onSearch, on
     : projects
 
   return (
-    <div className="h-full min-h-0 flex-1 overflow-y-auto">
-      <div className="mx-auto max-w-[1400px] px-5 py-7 md:px-8">
-        <header className="mb-6 flex flex-wrap items-end gap-4">
-          <div className="min-w-0 flex-1">
-            <SectionHeading
-              section="/teacher/coding"
-              className="text-2xl font-semibold tracking-tight text-[var(--text-primary)]"
-              subtitle={tl("Descrivi cosa vuoi creare: Vibe Lab fa qualche domanda, sceglie lo stile con te e costruisce un'app vera, con immagini, mappe e assistenti AI reali.")}
-              subtitleClassName="mt-3 max-w-2xl text-sm text-[var(--text-secondary)]"
-            >
-              Vibe Lab
-            </SectionHeading>
-          </div>
-          <div className="flex items-center gap-2">
-            <Button type="button" variant="outline" density="roomy" onClick={onTutorial}>
-              <HelpCircle /> {tl("Tutorial")}
-            </Button>
-            <Button type="button" tone="accent" surface="solid" density="roomy" onClick={onNew} disabled={creating}>
-              {creating ? <Loader2 className="animate-spin" /> : <Plus />} {tl("Nuovo")}
-            </Button>
-          </div>
-        </header>
+    <LibraryPage>
+      <LibraryHeader section="/teacher/coding" title="Vibe Lab" onNew={onNew} newBusy={creating}
+        subtitle={tl("Descrivi cosa vuoi creare: Vibe Lab fa qualche domanda, sceglie lo stile con te e costruisce un'app vera, con immagini, mappe e assistenti AI reali.")}
+        actions={<>
+          <Button type="button" variant="outline" density="roomy" onClick={onTutorial}><HelpCircle /> {tl("Tutorial")}</Button>
+          {onImport && <Button type="button" variant="outline" density="roomy" onClick={onImport} title={tl("Importa codice sorgente da un link")}><Download /> {tl("Importa")}</Button>}
+        </>} />
 
-        {projects.length > 0 && (
-          <div className="mb-5 flex flex-wrap items-center gap-3">
-            <SearchPill value={search} placeholder={tl("Cerca progetti...")} aria-label={tl("Cerca progetti")} onValueChange={onSearch} className="w-full sm:w-80" />
-          </div>
-        )}
+      {projects.length > 0 && <LibrarySearch value={search} onValueChange={onSearch} placeholder={tl("Cerca progetti...")} />}
 
-        {loading ? (
-          <div className="flex h-64 items-center justify-center"><Loader2 className="h-6 w-6 animate-spin text-[var(--app-accent)]" /></div>
-        ) : projects.length === 0 ? (
-          <button type="button" onClick={onNew} className="ui-card flex w-full flex-col items-center gap-3 px-6 py-20 text-center">
-            <span className="flex h-14 w-14 items-center justify-center rounded-2xl bg-[var(--ds-surface-muted)] text-[var(--app-accent)]"><Sparkles className="h-6 w-6" /></span>
-            <span className="text-lg font-semibold text-[var(--text-primary)]">{tl("Crea il tuo primo progetto")}</span>
-            <span className="max-w-md text-sm text-[var(--text-secondary)]">{tl("Un'idea, una pagina, un'app: descrivila a parole e Vibe Lab la costruisce per te.")}</span>
-          </button>
-        ) : visible.length === 0 ? (
-          <p className="py-16 text-center text-sm text-[var(--text-secondary)]">{tl("Nessun progetto corrisponde a “")}{search}”.</p>
-        ) : (
-          <div className="ds-well grid gap-5 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
-            {visible.map((project) => <ProjectCard key={project.id} project={project} onOpen={onOpen} />)}
-          </div>
-        )}
-      </div>
-    </div>
+      {loading ? <LibraryLoading /> : projects.length === 0 ? (
+        <LibraryEmpty icon={<Sparkles />} title={tl("Crea il tuo primo progetto")} onClick={onNew}>{tl("Un'idea, una pagina, un'app: descrivila a parole e Vibe Lab la costruisce per te.")}</LibraryEmpty>
+      ) : visible.length === 0 ? <LibraryEmpty title="" query={search} /> : (
+        <LibraryGrid>{visible.map((project) => <ProjectCard key={project.id} project={project} onOpen={onOpen} />)}</LibraryGrid>
+      )}
+    </LibraryPage>
   )
 }
-

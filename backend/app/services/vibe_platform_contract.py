@@ -262,7 +262,7 @@ USE_ASSET = """import { useEffect, useState } from 'react'
 
 /** Fornito dalla piattaforma (non riscriverlo). Campi image/file: nel record si salva SEMPRE l'id restituito da
  *  uploadAsset (oppure il data URL di generateImage), MAI un URL. Per mostrarli: useAssetUrl(valore) → URL pronto per
- *  <img src> o <a href> (null mentre carica o se il valore è vuoto). */
+ *  <img src> o <a href> (null mentre carica o se il valore è vuoto); fuori da React resolveAssetUrl(valore). */
 const platform = () => {
   const api = (window as any)?.GolinelliAI?.platform
   if (!api) throw new Error('Piattaforma non disponibile: ricarica la pagina')
@@ -271,6 +271,13 @@ const platform = () => {
 
 export async function uploadAsset(collection: string, file: File): Promise<{ id: string; name: string; media_type: string }> {
   return platform().upload(collection, file)
+}
+
+/** Id di upload (o data URL) → URL utilizzabile fuori da React, es. per scaricare il file. I blob: creati li revoca il chiamante. */
+export async function resolveAssetUrl(value: string): Promise<string> {
+  if (!value) throw new Error('Nessun file da aprire')
+  if (value.startsWith('data:') || value.startsWith('blob:') || value.startsWith('http')) return value
+  return await platform().mediaUrl(value)
 }
 
 export function useAssetUrl(value?: string | null): string | null {
@@ -305,7 +312,8 @@ Tra i FILE CONDIVISI del punto 5 scrivi TU, completi e coerenti tra loro:
   `useCollection<T>(load: () => Promise<T[]>, options?: { pollMs?: number; deps?: unknown[] }) → { items, loading, error, reload, setItems }`,
   si usa SOLO con una funzione: `useCollection(() => listLetture())`.
 - hooks/useAsset.ts è GIÀ fornito: `uploadAsset(coll, file) → {id, name, media_type}` per caricare (nel record salvi l'id) e
-  `useAssetUrl(valore) → string | null` per mostrare un campo image/file (id o data URL). Non usare mediaUrl direttamente.
+  `useAssetUrl(valore) → string | null` per mostrare un campo image/file (id o data URL); `resolveAssetUrl(valore) → Promise<string>`
+  fuori da React (es. pulsante Scarica). Non usare mediaUrl direttamente e non riscrivere hooks/useAsset.ts.
   Nomi dei campi image/file senza «_url» (immagine, scheda_pdf): contengono un id, non un indirizzo.
 Nel piano NON mettere data.ts, seed, mock o dati di esempio: le raccolte partono vuote. Admin.tsx (pannello docente) va nel piano
 come App.tsx, con le sue schermate."""

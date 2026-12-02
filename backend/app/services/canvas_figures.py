@@ -351,10 +351,14 @@ import secrets
 from fractions import Fraction as Frac
 
 
+# Emoji never count in an answer (labels like «🍎 Mele» = «mele»); same ranges as EMOJI in canvasFigures.ts.
+_EMOJI = re.compile("[\U0001F000-\U0001FAFF\u2190-\u21FF\u2300-\u23FF\u2600-\u27BF\u2B00-\u2BFF\uFE0F\u200D]")
+
+
 def norm_answer(raw: str) -> str:
     """Canonical form of an answer (identical to normAnswer in the browser): numbers and fractions become one reduced
     fraction (0,5 = 1/2 = 2/4), anything else is lower-cased text with single spaces."""
-    s = raw.strip().lower().replace("−", "-").replace("–", "-")
+    s = _EMOJI.sub("", raw).strip().lower().replace("−", "-").replace("–", "-")
     compact = re.sub(r"\s+", "", s).replace(",", ".").lstrip("+")
     m = re.fullmatch(r"(-?\d+)/(\d+)", compact)
     if m and int(m.group(2)) > 0:
@@ -391,8 +395,8 @@ class FillIn(_S):
     fig: Literal["fillin"]
     title: Title = None
     instruction: str | None = Field(default=None, max_length=200, description="Consegna breve sopra la tabella (non la regola, non la soluzione)")
-    corner: str | None = Field(default=None, max_length=30, description="Intestazione della colonna delle etichette di riga")
-    columns: list[Annotated[str, Field(max_length=30)]] = Field(min_length=1, max_length=8)
+    corner: str | None = Field(default=None, max_length=40, description="Intestazione della colonna delle etichette di riga")
+    columns: list[Annotated[str, Field(max_length=40)]] = Field(min_length=1, max_length=8)
     rows: list[FillRow] = Field(min_length=1, max_length=10)
 
     @model_validator(mode="after")

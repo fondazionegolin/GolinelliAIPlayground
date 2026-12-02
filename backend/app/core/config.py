@@ -74,6 +74,8 @@ class Settings(BaseSettings):
     # Video Studio (admin testing): Runware API, https://runware.ai/docs
     RUNWARE_API_KEY: Optional[str] = None
     RUNWARE_IMAGE_MODEL: str = "google:nano-banana@2.1"
+    # Background removal for smart-canvas cut-outs (verified 2026-12-02: BRIA RMBG 2.0, $0.0006 per image).
+    RUNWARE_CUTOUT_MODEL: str = "runware:110@1"
     VIDEO_STUDIO_IMAGE_QUALITY: str = "medium"  # gpt-image quality: low | medium | high
     VIDEO_STUDIO_TTS_MODEL: str = "eleven_flash_v2_5"  # half the price of multilingual_v2, supports Italian
     RUNWARE_VIDEO_MODEL: str = "xai:grok-imagine@video-1.5-lite"
@@ -121,6 +123,8 @@ class Settings(BaseSettings):
     PXT_COMPILER_URL: str = "http://pxt-compiler:8090"
     # Vibe Lab quality runner (Playwright + tsc). Empty = disabled: generation falls back to the static gate only.
     VIBE_QA_URL: str = ""
+    # Instances whose Vibe Lab source links may be imported here (comma separated hosts). This instance is always allowed.
+    VIBE_SOURCE_ALLOWED_HOSTS: str = "dev.golinelli.ai,playground.golinelli.ai"
     PXT_COMPILER_TIMEOUT_SECONDS: float = 180.0
     
     # Embedding

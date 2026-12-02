@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
 import { takeHandoff } from '@/lib/platformHandoff'
 import { cancelJob, findActiveJob, followJobStream, notifyJobsChanged, readEventStream } from '@/lib/backgroundJobs'
-import { AlertTriangle, Bot, CheckCircle2, Loader2, Send, Sparkles, Square, XCircle } from '@/components/icons'
+import { AlertTriangle, Bot, CheckCircle2, Loader2, Sparkles, XCircle } from '@/components/icons'
 import type { AgentStepEvent, SceneObject } from './types'
 import { tl } from '@/i18n/tl'
 import { formatInternalCredits } from '@/lib/credits'
-import { splitModelValue, useScopedModels, modelValue } from '@/components/models/ScopedModelSelect'
+import { AssistantBubble, AssistantComposer, AssistantHeader, AssistantIntro, AssistantLog } from '@/design'
 
 
+const AGENT_STEPS = 10
 const SUGGESTIONS = [
   tl("Un tavolo con piano rettangolare e quattro gambe cilindriche"),
   tl("Un portapenne esagonale cavo con base piena"),
@@ -55,16 +56,8 @@ function authHeader(student: boolean): Record<string, string> {
 }
 
 export default function SolidModelerAIPanel({ objects, selection, onRunStart, onScene, student = false, projectId = null, ensureProjectId }: Props) {
-  // Models enabled in Admin → Modelli (teachers and students have separate lists: student runs draw from the shared pool).
-  const { data: scoped } = useScopedModels(student ? 'models3d_students' : 'models3d')
-  const models = [
-    { value: '', label: scoped?.default_name ? tl("Predefinito · {0}", scoped.default_name) : tl("Modello predefinito piattaforma") },
-    ...(scoped?.models || []).map(m => ({ value: modelValue(m.provider, m.model), label: m.name })),
-  ]
   // Agentic hand-off from the support chat (teachers): the first instruction arrives already written.
   const [prompt, setPrompt] = useState(() => (student ? null : takeHandoff(['models3d']))?.brief.slice(0, 1500) ?? '')
-  const [model, setModel] = useState('')
-  const [maxSteps, setMaxSteps] = useState(10)
   const [turns, setTurns] = useState<ChatTurn[]>([])
   const [running, setRunning] = useState(false)
   const abortRef = useRef<AbortController | null>(null)
@@ -97,7 +90,6 @@ export default function SolidModelerAIPanel({ objects, selection, onRunStart, on
   async function run(text = prompt) {
     const request = text.trim()
     if (!request || running) return
-    const { llm_provider: provider, llm_model: modelName } = splitModelValue(model)
     setPrompt('')
     setRunning(true)
     setTurns(prev => [...prev, { prompt: request, steps: [], status: 'running' }])
@@ -115,9 +107,8 @@ export default function SolidModelerAIPanel({ objects, selection, onRunStart, on
           prompt: request,
           scene: objects,
           selection,
-          provider: provider ?? null,
-          model: modelName ?? null,
-          max_steps: maxSteps,
+          // Platform default model (no picker in support panels, owner request 2026-12-02).
+          max_steps: AGENT_STEPS,
           model_id: modelId || undefined,
         }),
       })
@@ -174,54 +165,45 @@ export default function SolidModelerAIPanel({ objects, selection, onRunStart, on
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div ref={logRef} className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3">
+      <AssistantHeader icon={<Sparkles />} title={tl("Assistente 3D")} subtitle={tl("Costruisce e modifica il modello in più passi, verificando il risultato.")} />
+      <AssistantLog ref={logRef} className="px-3 pt-0">
         {turns.length === 0 && (
-          <div className="rounded-xl border border-violet-200 bg-violet-50/70 p-3 text-xs leading-5 text-violet-900">
-            <p className="flex items-center gap-1.5 font-semibold"><Sparkles className="h-3.5 w-3.5" /> {tl("Costruttore agentico")}</p>
-            <p className="mt-1">
-              {tl("Descrivi un oggetto: l'agente lo scompone in primitive, le posiziona, verifica contatti e fori sui bounding box reali e si corregge in più passi. Puoi anche selezionare oggetti e chiedere modifiche.")}
-            </p>
-            <div className="mt-2 flex flex-wrap gap-1.5">
-              {SUGGESTIONS.map(s => (
-                <button key={s} type="button" onClick={() => run(s)} className="rounded-full border border-violet-200 bg-white px-2 py-1 text-[11px] font-semibold text-violet-800 hover:bg-violet-100">
-                  {s}
-                </button>
-              ))}
-            </div>
-          </div>
+          <AssistantIntro title={tl("Costruttore agentico")} suggestions={SUGGESTIONS} onSuggestion={s => run(s)} disabled={running}>
+            <p>{tl("Descrivi un oggetto: l'agente lo scompone in primitive, le posiziona, verifica contatti e fori sui bounding box reali e si corregge in più passi. Puoi anche selezionare oggetti e chiedere modifiche.")}</p>
+          </AssistantIntro>
         )}
         {turns.map((turn, i) => (
           <div key={i} className="space-y-2">
-            <div className="ml-6 rounded-xl rounded-tr-sm bg-slate-900 px-3 py-2 text-xs font-semibold text-white">{turn.prompt}</div>
+            <AssistantBubble role="user"><span className="whitespace-pre-wrap">{turn.prompt}</span></AssistantBubble>
             {turn.steps.map(step => (
-              <div key={step.step} className="rounded-xl border border-slate-200 bg-white/90 p-2.5 text-[11px] leading-5 text-slate-700">
-                <p className="mb-1 flex items-center gap-1.5 text-[10px] font-semibold text-slate-400">
+              <AssistantBubble key={step.step} role="assistant" className="w-full text-xs">
+                <p className="mb-1 flex items-center gap-1.5 text-[11px] font-semibold text-[var(--text-secondary)]">
                   <Bot className="h-3 w-3" /> {tl("Passo")} {step.step}
                 </p>
-                {step.thought && <p className="whitespace-pre-wrap text-slate-800">{step.thought}</p>}
+                {step.thought && <p className="whitespace-pre-wrap">{step.thought}</p>}
                 {step.actions.length > 0 && (
-                  <ul className="mt-1.5 space-y-0.5 font-mono text-[10.5px] text-slate-500">
+                  <ul className="mt-1.5 space-y-0.5 font-mono text-[10.5px] text-[var(--text-secondary)]">
                     {step.actions.slice(0, 14).map((a, k) => <li key={k} className="truncate">{a}</li>)}
                     {step.actions.length > 14 && <li>… +{step.actions.length - 14} azioni</li>}
                   </ul>
                 )}
-                {step.errors.map((e, k) => <p key={`e${k}`} className="mt-1 flex gap-1 text-rose-700"><XCircle className="mt-0.5 h-3 w-3 shrink-0" />{e}</p>)}
-                {step.warnings.map((w, k) => <p key={`w${k}`} className="mt-1 flex gap-1 text-amber-700"><AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />{w}</p>)}
-              </div>
+                {step.errors.map((e, k) => <p key={`e${k}`} className="mt-1 flex gap-1 text-rose-700 dark:text-rose-300"><XCircle className="mt-0.5 h-3 w-3 shrink-0" />{e}</p>)}
+                {step.warnings.map((w, k) => <p key={`w${k}`} className="mt-1 flex gap-1 text-amber-700 dark:text-amber-300"><AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />{w}</p>)}
+              </AssistantBubble>
             ))}
             {turn.status === 'running' && (
-              <p className="flex items-center gap-2 px-1 text-[11px] font-semibold text-violet-700">
+              <p className="flex items-center gap-2 px-1 text-xs font-medium text-[var(--text-secondary)]" role="status">
                 <Loader2 className="h-3.5 w-3.5 animate-spin" /> {tl("L'agente sta")} {turn.steps.length ? tl("verificando e correggendo") : 'progettando'}…
               </p>
             )}
             {turn.status !== 'running' && turn.message && (
-              <div className={`rounded-xl px-3 py-2 text-xs leading-5 ${turn.status === 'done' ? 'border border-emerald-200 bg-emerald-50 text-emerald-900' : 'border border-rose-200 bg-rose-50 text-rose-900'}`}>
+              <div className={`rounded-2xl px-3.5 py-2.5 text-xs leading-5 ${turn.status === 'done' ? 'bg-emerald-50 text-emerald-900 dark:bg-emerald-500/15 dark:text-emerald-100' : 'bg-rose-50 text-rose-900 dark:bg-rose-500/15 dark:text-rose-100'}`}>
                 <p className="flex gap-1.5">
                   {turn.status === 'done' ? <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" /> : <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />}
                   <span>{turn.message}</span>
                 </p>
                 {turn.status === 'done' && (
-                  <p className="mt-1 text-[10px] text-emerald-700">
+                  <p className="mt-1 text-[10px] opacity-75">
                     {turn.model} · {turn.steps.length} passi{turn.cost ? ` · ${formatInternalCredits(turn.cost, 2)}` : ''} {tl("· Ctrl+Z per annullare")}
                   </p>
                 )}
@@ -229,34 +211,9 @@ export default function SolidModelerAIPanel({ objects, selection, onRunStart, on
             )}
           </div>
         ))}
-      </div>
-      <div className="border-t border-slate-200 bg-white/80 p-3">
-        <textarea
-          value={prompt}
-          onChange={e => setPrompt(e.target.value)}
-          onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); run() } }}
-          rows={3}
-          placeholder={selection.length ? tl("Cosa cambio negli oggetti selezionati?") : tl("Descrivi cosa costruire: l'agente usa primitive e sketch (estrusioni, rivoluzioni, fori)…")}
-          className="w-full resize-none rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-violet-400 focus:ring-2 focus:ring-violet-200"
-        />
-        <div className="mt-2 flex items-center gap-2">
-          <select value={model} onChange={e => setModel(e.target.value)} className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[11px] font-semibold text-slate-700">
-            {models.map(m => <option key={m.value} value={m.value}>{m.label}</option>)}
-          </select>
-          <select value={maxSteps} onChange={e => setMaxSteps(Number(e.target.value))} title={tl("Passi massimi dell'agente")} className="rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[11px] font-semibold text-slate-700">
-            {[4, 6, 8, 10, 12, 16].map(n => <option key={n} value={n}>{n} passi</option>)}
-          </select>
-          {running ? (
-            <button type="button" onClick={stop} className="inline-flex items-center gap-1 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-700">
-              <Square className="h-3 w-3" /> Stop
-            </button>
-          ) : (
-            <button type="button" disabled={!prompt.trim()} onClick={() => run()} className="inline-flex items-center gap-1 rounded-lg bg-violet-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-violet-700 disabled:opacity-40">
-              <Send className="h-3 w-3" /> {tl("Crea")}
-            </button>
-          )}
-        </div>
-      </div>
+      </AssistantLog>
+      <AssistantComposer value={prompt} onChange={setPrompt} onSubmit={() => run()} busy={running} onStop={stop} rows={3} sendLabel={tl("Crea")}
+        placeholder={selection.length ? tl("Cosa cambio negli oggetti selezionati?") : tl("Descrivi cosa costruire: l'agente usa primitive e sketch (estrusioni, rivoluzioni, fori)…")} />
     </div>
   )
 }

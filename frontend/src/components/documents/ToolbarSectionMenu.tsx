@@ -6,8 +6,8 @@ type IconType = ComponentType<{ className?: string }>
 
 /**
  * A named section of the document toolbar ("Testo", "Paragrafo", …): a labelled trigger that opens a vertical
- * menu with that section's settings. The menu lives in a portal (the toolbar scrolls horizontally and would clip
- * it), keeps the editor selection (no focus change) and closes on outside click, Escape or resize.
+ * menu with that section's settings. The menu lives in a portal, preserves the editor selection
+ * and closes on outside click, Escape or resize.
  */
 export function ToolbarSection({ label, icon: Icon, open, onToggle, onClose, width = 288, children }: {
   label: string
@@ -54,7 +54,7 @@ export function ToolbarSection({ label, icon: Icon, open, onToggle, onClose, wid
         aria-haspopup="menu"
         aria-expanded={open}
         onClick={onToggle}
-        className={`flex h-8 shrink-0 items-center gap-1.5 rounded-[var(--control-radius)] px-2.5 text-xs font-semibold transition-colors ${open ? 'ds-selected' : 'text-[var(--text-primary)] hover:bg-[var(--ds-control-hover)]'}`}
+        className={`flex h-8 shrink-0 items-center gap-1.5 rounded-[var(--control-radius)] px-2.5 text-xs font-semibold transition-colors ${open ? 'ds-selected' : 'text-[var(--text-primary)] hover:bg-[var(--ds-well-tile)]'}`}
       >
         <Icon className="h-4 w-4" />
         <span>{label}</span>
@@ -65,8 +65,8 @@ export function ToolbarSection({ label, icon: Icon, open, onToggle, onClose, wid
           ref={popupRef}
           role="menu"
           aria-label={label}
-          className="ds-popover fixed z-[120] max-h-[calc(100vh-140px)] overflow-y-auto p-1.5"
-          style={{ left: position.left, top: position.top, width }}
+          className="ds-popover fixed z-[120] max-w-[calc(100vw-16px)] overflow-y-auto p-1.5"
+          style={{ left: position.left, top: position.top, width, maxHeight: `calc(100dvh - ${position.top + 8}px)` }}
           onMouseDown={(event) => {
             const tag = (event.target as HTMLElement).tagName
             if (tag !== 'SELECT' && tag !== 'INPUT' && tag !== 'TEXTAREA') event.preventDefault()

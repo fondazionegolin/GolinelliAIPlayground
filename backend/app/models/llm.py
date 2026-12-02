@@ -89,6 +89,8 @@ class TeacherConversation(Base):
     title = Column(String(255), nullable=True)
     agent_mode = Column(String(50), nullable=True)  # 'default', 'quiz', 'report', 'image', 'dataset'
     document_json = Column(JSONB, nullable=True)  # generated document (brochure/dispensa)
+    # Teacherbot activated in this chat (persona + KB); no FK so deleting the bot keeps the history.
+    teacherbot_id = Column(UUID(as_uuid=True), nullable=True, index=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
 

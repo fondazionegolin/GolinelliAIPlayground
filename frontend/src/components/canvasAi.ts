@@ -4,7 +4,7 @@
  * a change log between two states and a pixel rendering of the whole board.
  */
 import type { CanvasDoc, CanvasItem } from './CollaborativeCanvas'
-import { calloutInk, calloutTarget, layoutCallouts, leaderStart } from './canvasCallouts'
+import { CALLOUT_COLOR, calloutTarget, layoutCallouts, leaderStart } from './canvasCallouts'
 import { fitWindow, plotGeometry, type PlotArea, type PlotExtra, type PlotRiemann, type PlotSpec, type PlotVLine } from './canvasPlot'
 import { explicitFunction, graphWindow } from './canvasMath'
 import type { Scene } from './motion/spec'
@@ -18,8 +18,14 @@ type Anchor = 'top' | 'right' | 'bottom' | 'left'
 
 /** Mirror of the backend `CanvasOp` (snake_case on the wire). */
 export type AiOp = {
-  kind: 'shape' | 'text' | 'note' | 'frame' | 'arrow' | 'line' | 'plot' | 'curve' | 'formula' | 'animation' | 'cluster' | 'illustration' | 'figure'
+  kind: 'shape' | 'icon' | 'game' | 'text' | 'note' | 'frame' | 'arrow' | 'line' | 'plot' | 'curve' | 'formula' | 'animation' | 'cluster' | 'illustration' | 'figure'
     | 'quiz' | 'flashcard' | 'check' | 'label_image' | 'callout' | 'connect' | 'update' | 'delete'
+  /** game: the AI-written page (filled in by the client from the brief) and its title. */
+  html?: string; title?: string
+  /** game: passed the browser run + review, and the self-check tally. */
+  verified?: boolean; checks?: { passed: number; total: number; scenarios?: number }; notes?: string[]
+  /** icon: one emoji shown big on a round tile (`w` = side, `fill` = tile colour). */
+  icon?: string
   /** figure: JSON text of the figure spec (`{"fig": "pie", …}`); with `update` on a figure it replaces the spec. */
   spec?: string
   /** figure/plot: learner mode, the figure shows the situation and not the computed results. */
@@ -131,6 +137,15 @@ function buildItem(op: AiOp): CanvasItem | null {
       return { id, ai: true, type: 'shape', shape: op.shape || 'rounded-rect', x, y, w: op.w ?? 200, h: op.h ?? 100,
         fill: op.fill || '#dbeafe', fillOpacity: op.opacity, stroke: op.stroke || shapeStrokeFor(op.fill || '#dbeafe'), borderWidth: op.opacity !== undefined && op.opacity < 0.6 ? 2 : 1.5, borderStyle: 'solid', text: op.text || '', textColor: '#171717', textStyle: HAND_STYLE(op.font_size ?? 14, op.bold ? '600' : 'normal') }
     case 'figure': return buildFigure(op, id)
+    case 'icon': {
+      // A pictogram: one emoji, big, on a round light tile (upright type: emoji are never slanted).
+      const icon = CLEAN(op.icon || op.text, 16)
+      if (!icon) return null
+      const size = Math.min(Math.max(op.w ?? op.h ?? 96, 48), 200)
+      const fill = op.fill || '#f1f5f9'
+      return { id, ai: true, type: 'shape', shape: 'ellipse', x, y, w: size, h: size, fill, stroke: shapeStrokeFor(fill), borderWidth: 1.5, borderStyle: 'solid',
+        text: icon, textColor: '#171717', textStyle: TEXT_STYLE(Math.round(size * 0.5)) }
+    }
     case 'text':
       return { id, ai: true, type: 'text', x, y, w: op.w ?? 280, h: Math.max(op.h ?? 0, textHeight(op.text || '', op.w ?? 280, op.font_size ?? 16, !!op.bold)), text: op.text || '', color: op.stroke || '#171717', textStyle: TEXT_STYLE(op.font_size ?? 16, op.bold ? '600' : 'normal') }
     case 'note':
@@ -150,6 +165,8 @@ function buildItem(op: AiOp): CanvasItem | null {
     case 'check':
       return { id, ai: true, type: 'check', x, y, w: op.w ?? 340, h: op.h ?? 270, question: CLEAN(op.text, 400), expected: CLEAN(op.expected, 2000),
         hint: CLEAN(op.hint, 200) || undefined, color: op.fill || '#dcfce7' }
+    case 'game':
+      return op.html ? { id, ai: true, type: 'game', x, y, w: op.w ?? 760, h: op.h ?? 520, title: CLEAN(op.title, 120) || 'Mini gioco', html: op.html, brief: op.brief, verified: op.verified, checks: op.checks } : null
     case 'animation':
       return op.scene ? { id, ai: true, type: 'animation', x, y, w: op.w ?? 640, h: op.h ?? 360, scene: op.scene } : null
     case 'formula':
@@ -240,6 +257,7 @@ function patchItem(item: CanvasItem, op: AiOp): CanvasItem {
   if (op.h !== undefined && 'h' in item) next.h = op.h
   if (op.text !== undefined && 'text' in item) next.text = op.text
   if (item.type === 'animation' && op.scene) next.scene = op.scene
+  if (item.type === 'game' && op.html) { next.html = op.html; next.verified = op.verified; next.checks = op.checks; if (op.title) next.title = op.title; if (op.brief) next.brief = op.brief }
   if (item.type === 'figure' && op.spec) { const spec = parseFigureSpec(op.spec); if (spec) next.spec = op.guided ? { ...spec, guided: true } : spec }
   if (item.type === 'formula') {
     if (op.text !== undefined) { next.latex = op.text; if (op.expr === undefined) next.src = undefined }
@@ -550,6 +568,7 @@ export function describeDoc(doc: CanvasDoc): { items: SceneItem[]; toAlias: Reco
       case 'path': return { ...base, text: '', detail: 'disegno a mano libera' }
       case 'line': return { ...base, text: '', detail: item.arrow ? 'freccia' : 'linea' }
       case 'formula': return { ...base, text: CLEAN(item.latex, 600), detail: CLEAN(`formula${item.src ? ` (${item.src})` : ''}${parent ? `, ${parent}` : ''}`, 380) }
+      case 'game': return { ...base, text: CLEAN(item.title, 200), detail: CLEAN(`mini gioco interattivo; progetto: ${item.brief || ''}`, 600) }
       case 'animation': return { ...base, text: CLEAN(item.scene.title, 200), detail: CLEAN(`animazione di ${item.scene.duration}s: ${item.scene.steps.map((s) => s.text).join(' / ')}`, 380) }
       case 'quiz': return { ...base, text: CLEAN(item.question, 400), detail: CLEAN(`quiz: ${item.options.map((o, i) => `${String.fromCharCode(65 + i)}) ${o}${item.correct.includes(i) ? ' [giusta]' : ''}`).join(' ')}${answersNote(item.answers)}`, 380) }
       case 'flashcard': return { ...base, text: CLEAN(item.front, 300), detail: CLEAN(`flashcard, retro: ${item.back}${answersNote(item.answers)}`, 380) }
@@ -756,6 +775,9 @@ export async function renderDocToPng(doc: CanvasDoc, aliases: Record<string, str
       const head = item.type === 'quiz' ? 'QUIZ' : item.type === 'check' ? 'VERIFICA' : 'FLASHCARD'
       const body = item.type === 'quiz' ? `${item.question}\n${item.options.map((o, i) => `${String.fromCharCode(65 + i)}) ${o}`).join('\n')}` : item.type === 'check' ? item.question : item.front
       drawText(ctx, `${head}\n${body}`, item.x, item.y, item.w, item.h, 13, '#171717', false)
+    } else if (item.type === 'game') {
+      ctx.fillStyle = '#ede9fe'; ctx.fillRect(item.x, item.y, item.w, item.h)
+      drawText(ctx, `🎮 ${item.title}`, item.x, item.y, item.w, item.h, 18, '#4c1d95', true)
     } else if (item.type === 'animation') {
       ctx.fillStyle = '#0f172a'; ctx.fillRect(item.x, item.y, item.w, item.h)
       drawText(ctx, `▶ ${item.scene.title}`, item.x, item.y, item.w, item.h, 18, '#e2e8f0', true)
@@ -789,12 +811,16 @@ export async function renderDocToPng(doc: CanvasDoc, aliases: Record<string, str
     } else if (item.type === 'callout') {
       const t = calloutTarget(item, doc.items)
       const st = leaderStart(item.w, item.h, { x: t.x - item.x, y: t.y - item.y })
-      const ink = calloutInk(item.color)
+      const ink = CALLOUT_COLOR
       ctx.strokeStyle = ink; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(item.x + st.x, item.y + st.y); ctx.lineTo(t.x, t.y); ctx.stroke()
       ctx.fillStyle = ink; ctx.beginPath(); ctx.arc(t.x, t.y, 5, 0, Math.PI * 2); ctx.fill()
       const pill = new Path2D(); pill.roundRect(item.x, item.y, item.w, item.h, item.h / 2)
-      ctx.fillStyle = '#ffffff'; ctx.fill(pill); ctx.strokeStyle = ink; ctx.lineWidth = 2; ctx.stroke(pill)
-      drawText(ctx, item.text, item.x, item.y, item.w, item.h, 13, '#0f172a', true)
+      const surface = ctx.createLinearGradient(0, item.y, 0, item.y + item.h)
+      surface.addColorStop(0, 'rgba(255,255,255,.97)')
+      surface.addColorStop(1, 'rgba(238,241,246,.94)')
+      ctx.fillStyle = surface; ctx.fill(pill)
+      ctx.strokeStyle = 'rgba(76,85,105,.16)'; ctx.lineWidth = 1; ctx.stroke(pill)
+      drawText(ctx, item.text, item.x, item.y, item.w, item.h, 13, '#24252c', true)
     } else if (item.type === 'line') {
       const x1 = item.flipX ? item.x + item.w : item.x, x2 = item.flipX ? item.x : item.x + item.w
       const y1 = item.flipY ? item.y + item.h : item.y, y2 = item.flipY ? item.y : item.y + item.h

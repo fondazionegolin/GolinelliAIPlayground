@@ -10,7 +10,8 @@ import asyncio
 import logging
 import uuid
 from datetime import datetime, timezone
-from typing import Annotated
+from pathlib import Path
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -31,6 +32,7 @@ from app.models.user import User
 from app.realtime.gateway import sio
 from app.services import model_selection, motion
 from app.services import smart_canvas as ai
+from app.services.canvas_model_labels import annotated_model
 from app.services.credit_service import credit_service
 from app.services.visual_comprehension import normalize_image
 
@@ -441,7 +443,7 @@ async def label_image(canvas_id: uuid.UUID, body: LabelBody, actor: Actor, db: D
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Exception:
         logger.exception("Smart canvas label-image failed")
-        raise HTTPException(status_code=502, detail="Non sono riuscito a riconoscere i componenti, riprova.")
+        raise HTTPException(status_code=422, detail="Non sono riuscito a riconoscere i componenti, riprova.")
 
 
 class AskAreaBody(BaseModel):
@@ -473,7 +475,7 @@ async def ask_area(canvas_id: uuid.UUID, body: AskAreaBody, actor: Actor, db: Db
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Exception as exc:
         logger.exception("Smart canvas ask-area failed")
-        raise HTTPException(status_code=504 if isinstance(exc, TimeoutError) else 502, detail="Non sono riuscito a rispondere su quest'area, riprova.") from exc
+        raise HTTPException(status_code=422, detail="Non sono riuscito a rispondere su quest'area, riprova.") from exc
     author = actor_name(actor)
     now = datetime.now(timezone.utc).isoformat()
     user_message = {"id": str(uuid.uuid4()), "request_id": str(body.request_id), "role": "user", "content": f"Area selezionata · {body.question}",
@@ -503,7 +505,7 @@ async def model_check(canvas_id: uuid.UUID, body: ModelCheckBody, actor: Actor, 
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Exception:
         logger.exception("Smart canvas model-check failed")
-        raise HTTPException(status_code=502, detail="Non sono riuscito a valutare l'immagine, riprova.")
+        raise HTTPException(status_code=422, detail="Non sono riuscito a valutare l'immagine, riprova.")
 
 
 @router.post("/{canvas_id}/model-prepare")
@@ -523,7 +525,7 @@ async def model_prepare(canvas_id: uuid.UUID, body: ModelCheckBody, actor: Actor
             image = await ai.isolate_subject(body.image)
     except Exception as exc:
         logger.exception("Smart canvas model-prepare failed")
-        raise HTTPException(status_code=504 if isinstance(exc, TimeoutError) else 502, detail="Non sono riuscito a pulire l'immagine, riprova.") from exc
+        raise HTTPException(status_code=422, detail="Non sono riuscito a pulire l'immagine, riprova.") from exc
     async with AsyncSessionLocal() as db2:
         await safe_track_usage(db2, tenant_id(actor), "openai", model, cost,
                                {"type": "smart_canvas", "stage": "model_isolate", "image_count": 1}, **scope)
@@ -545,7 +547,6 @@ class StoreModelBody(BaseModel):
 async def store_model(canvas_id: uuid.UUID, body: StoreModelBody, actor: Actor, db: Db):
     """Meshy links are signed and expire: copy the finished GLB (and its preview) into our own storage, so the board
     keeps the model and the phone opened from the QR code can fetch it."""
-    from pathlib import Path
     from urllib.parse import urlparse
 
     import httpx
@@ -586,9 +587,9 @@ async def store_model(canvas_id: uuid.UUID, body: StoreModelBody, actor: Actor, 
         raise
     except Exception:
         logger.exception("Smart canvas model download failed")
-        raise HTTPException(status_code=502, detail="Non riesco a scaricare il modello da Meshy, riprova.")
+        raise HTTPException(status_code=422, detail="Non riesco a scaricare il modello da Meshy, riprova.")
     if glb[:4] != b"glTF":
-        raise HTTPException(status_code=502, detail="Il file ricevuto non è un modello GLB valido")
+        raise HTTPException(status_code=422, detail="Il file ricevuto non è un modello GLB valido")
     name = uuid.uuid4().hex
     (folder / f"{name}.glb").write_bytes(glb)
     result = {"src": f"/uploads/smart_canvas/{canvas_id}/{name}.glb", "poster": None, "usdz": None}
@@ -601,9 +602,105 @@ async def store_model(canvas_id: uuid.UUID, body: StoreModelBody, actor: Actor, 
     return result
 
 
+ModelCoordinate = Annotated[float, Field(ge=-10_000, le=10_000)]
+ModelExtent = Annotated[float, Field(ge=0, le=10_000)]
+
+
+class ModelAnnotation(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+    text: str = Field(min_length=1, max_length=240)
+    position: tuple[ModelCoordinate, ModelCoordinate, ModelCoordinate]
+    side: Literal["left", "right"]
+
+
+class ModelAnnotationsBody(BaseModel):
+    center: tuple[ModelCoordinate, ModelCoordinate, ModelCoordinate]
+    size: tuple[ModelExtent, ModelExtent, ModelExtent]
+    labels: list[ModelAnnotation] = Field(min_length=1, max_length=32)
+
+
+@router.post("/{canvas_id}/models/{model_id}/labels")
+async def store_model_labels(canvas_id: uuid.UUID, model_id: uuid.UUID, body: ModelAnnotationsBody, actor: Actor, db: Db):
+    """Prepare a public, immutable GLB snapshot of the annotations for the AR QR code."""
+    await load(db, canvas_id, actor)
+    source = Path("uploads/smart_canvas") / str(canvas_id) / f"{model_id.hex}.glb"
+    if not source.is_file():
+        raise HTTPException(status_code=404, detail="Modello non trovato")
+    extent = max(body.size)
+    if extent <= 0 or any(
+        abs(position - center) > extent
+        for label in body.labels for position, center in zip(label.position, body.center)
+    ):
+        raise HTTPException(status_code=422, detail="Le etichette sono fuori dal modello")
+    try:
+        asset = await asyncio.to_thread(annotated_model, source, body.model_dump(mode="json"))
+    except Exception as exc:
+        logger.exception("Could not annotate smart canvas model %s", model_id)
+        raise HTTPException(status_code=422, detail="Non riesco ad applicare le etichette a questo modello") from exc
+    return {"src": f"/uploads/smart_canvas/{canvas_id}/{asset.name}"}
+
+
+class CutoutBody(BaseModel):
+    image: str = Field(min_length=30, max_length=14_000_000, description="Immagine da scontornare (data URL)")
+
+
+@router.post("/{canvas_id}/cutout")
+async def cutout(canvas_id: uuid.UUID, body: CutoutBody, actor: Actor, db: Db):
+    """Remove the background of a board image with a segmentation model (Runware); the PNG is stored with the board."""
+    from app.core.pricing import USD_TO_EUR
+    from app.services.runware_service import RunwareError, runware_service
+
+    await load(db, canvas_id, actor)
+    if not runware_service.configured:
+        raise HTTPException(status_code=503, detail="Lo scontorno AI non è configurato")
+    if not body.image.startswith("data:image/"):
+        raise HTTPException(status_code=422, detail="Immagine non valida")
+    scope = credit_scope(actor)
+    if not await credit_service.check_availability(db, tenant_id(actor), estimated_cost=0.01, **scope):
+        raise HTTPException(status_code=402, detail="Crediti AI esauriti.")
+    try:
+        async with asyncio.timeout(100):
+            result = await runware_service.remove_background(body.image)
+            png = await runware_service.download(result["url"])
+    except Exception as exc:
+        logger.warning("Smart canvas cutout failed: %s", exc)
+        raise HTTPException(status_code=422, detail="Non sono riuscito a scontornare l'immagine.") from exc
+    try:
+        width, height, png = await asyncio.to_thread(trim_transparent, png)
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail="Lo scontorno non ha prodotto un'immagine valida.") from exc
+    if not width:
+        raise HTTPException(status_code=422, detail="Non ho trovato un soggetto da scontornare in questa immagine.")
+    folder = Path("uploads/smart_canvas") / str(canvas_id)
+    folder.mkdir(parents=True, exist_ok=True)
+    name = f"cutout-{uuid.uuid4().hex}.png"
+    (folder / name).write_bytes(png)
+    async with AsyncSessionLocal() as db2:
+        await safe_track_usage(db2, tenant_id(actor), "runware", settings.RUNWARE_CUTOUT_MODEL, round(result["cost"] * USD_TO_EUR, 10),
+                               {"type": "smart_canvas", "stage": "cutout", "image_count": 1}, **scope)
+    return {"src": f"/uploads/smart_canvas/{canvas_id}/{name}", "width": width, "height": height}
+
+
+def trim_transparent(png: bytes) -> tuple[int, int, bytes]:
+    """Crop the cut-out to its subject (alpha > 8) with a small margin; (0, 0, b'') when nothing is left."""
+    import io
+    from PIL import Image
+
+    image = Image.open(io.BytesIO(png)).convert("RGBA")
+    box = image.getchannel("A").point(lambda a: 255 if a > 8 else 0).getbbox()
+    if not box:
+        return 0, 0, b""
+    pad = max(2, round(max(image.size) * 0.01))
+    box = (max(box[0] - pad, 0), max(box[1] - pad, 0), min(box[2] + pad, image.width), min(box[3] + pad, image.height))
+    out = io.BytesIO()
+    cropped = image.crop(box)
+    cropped.save(out, format="PNG", optimize=True)
+    return cropped.width, cropped.height, out.getvalue()
+
+
 class AnimateBody(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
-    brief: str = Field(min_length=3, max_length=3000, description="Cosa deve mostrare l'animazione, fase per fase")
+    brief: str = Field(min_length=3, max_length=6000, description="Cosa deve mostrare l'animazione, fase per fase")
     content: str = Field(default="", max_length=4000, description="La richiesta originale dell'utente")
     width: int = Field(default=800, ge=400, le=1600)
     height: int = Field(default=450, ge=225, le=900)
@@ -625,14 +722,58 @@ async def animate(canvas_id: uuid.UUID, body: AnimateBody, actor: Actor, db: Db)
         raise
     except Exception as exc:
         logger.exception("Motion scene failed")
-        raise HTTPException(status_code=504 if isinstance(exc, TimeoutError) else 502,
+        raise HTTPException(status_code=422,
                             detail=str(exc) if isinstance(exc, ValueError) else "Non sono riuscito a creare l'animazione. Riprova.") from exc
     return {"scene": scene.model_dump(exclude_none=True)}
 
 
+class GameBody(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+    brief: str = Field(min_length=3, max_length=6000, description="Progetto del gioco scritto dall'assistente")
+    content: str = Field(default="", max_length=4000, description="La richiesta originale dell'utente")
+    width: int = Field(default=720, ge=360, le=1600)
+    height: int = Field(default=480, ge=240, le=1200)
+    previous: str | None = Field(default=None, max_length=130_000, description="HTML del gioco da modificare")
+
+
+@router.post("/{canvas_id}/game")
+async def game(canvas_id: uuid.UUID, body: GameBody, actor: Actor, db: Db):
+    """Design, write, play (real browser) and review an interactive mini-game, as a background job: the whole loop
+    takes minutes, longer than a proxied request may stay open. Returns ``{job_id}``; the job result is
+    ``{title, html, verified, checks, notes}``."""
+    from app.services import background_jobs, canvas_games
+
+    row = await load(db, canvas_id, actor)
+    live = await session_canvas(db, row)
+    if not assistant_allowed(row, live, actor):
+        raise HTTPException(status_code=403, detail=ASSISTANT_DENIED)
+    track = await tracker(actor)
+
+    async def work(ctx: background_jobs.JobContext) -> dict:
+        async def progress(label: str, value: float) -> None:
+            await ctx.progress(value, label, force=True)
+        try:
+            async with asyncio.timeout(canvas_games.BUDGET_SECONDS + 200):
+                return await canvas_games.generate_game(body.brief, body.content or body.brief, body.width, body.height, body.previous, track, progress)
+        except ValueError:
+            raise
+        except TimeoutError as exc:
+            raise ValueError("Il mini gioco ha richiesto troppo tempo. Riprova con un gioco più semplice.") from exc
+        except Exception as exc:
+            logger.exception("Canvas game failed")
+            raise ValueError("Non sono riuscito a creare il mini gioco. Riprova.") from exc
+
+    job_id = await background_jobs.start_task_job(
+        background_jobs.JobOwner.from_actor(actor), kind="canvas_game",
+        title="Mini gioco sulla lavagna" + (f" · {row.title}" if getattr(row, "title", None) else ""),
+        description=body.brief[:300], route="module:smart_canvas" if actor.is_student else "/teacher/smart-canvas",
+        resource_id=str(canvas_id), expected_seconds=240.0, work=work)
+    return {"job_id": str(job_id)}
+
+
 class IllustrateBody(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
-    brief: str = Field(min_length=3, max_length=2500, description="Brief visivo scritto dall'assistente")
+    brief: str = Field(min_length=3, max_length=6000, description="Brief visivo scritto dall'assistente")
     aspect: str = Field(default="landscape", pattern="^(landscape|square|portrait)$")
 
 
@@ -654,7 +795,7 @@ async def illustrate(canvas_id: uuid.UUID, body: IllustrateBody, actor: Actor, d
             image = await ai.illustrate(body.brief, body.aspect)
     except Exception as exc:
         logger.exception("Smart canvas illustration failed")
-        raise HTTPException(status_code=504 if isinstance(exc, TimeoutError) else 502, detail="Non sono riuscito a generare l'illustrazione.") from exc
+        raise HTTPException(status_code=422, detail="Non sono riuscito a generare l'illustrazione.") from exc
     async with AsyncSessionLocal() as db2:
         await safe_track_usage(db2, tenant_id(actor), image_provider(), settings.OPENAI_IMAGE_MODEL, cost,
                                {"type": "smart_canvas", "stage": "illustration", "image_count": 1, "aspect": body.aspect}, **scope)
@@ -688,7 +829,7 @@ async def chat(canvas_id: uuid.UUID, body: ChatBody, actor: Actor, db: Db):
         raise
     except Exception as exc:
         logger.exception("Smart canvas turn failed")
-        raise HTTPException(status_code=504 if isinstance(exc, TimeoutError) else 502,
+        raise HTTPException(status_code=422,
                             detail="L'assistente non ha completato la risposta. Riprova.") from exc
     now = datetime.now(timezone.utc).isoformat()
     user_message = {"id": str(uuid.uuid4()), "request_id": str(body.request_id), "role": "user", "content": body.content,
@@ -719,7 +860,7 @@ async def check_answer(canvas_id: uuid.UUID, body: CheckBody, actor: Actor, db: 
         reply = await ai.check_answer(body.question, body.expected, body.answer, track, pair=pair)
     except Exception as exc:
         logger.exception("Smart canvas answer check failed")
-        raise HTTPException(status_code=502, detail="Non sono riuscito a verificare la risposta.") from exc
+        raise HTTPException(status_code=422, detail="Non sono riuscito a verificare la risposta.") from exc
     return reply.model_dump()
 
 
@@ -749,7 +890,7 @@ async def board_report(canvas_id: uuid.UUID, actor: Actor, db: Db):
         body = await ai.write_report(row.title, facts, track, pair=pair)
     except Exception as exc:
         logger.exception("Smart canvas report failed")
-        raise HTTPException(status_code=504 if isinstance(exc, TimeoutError) else 502, detail="Non sono riuscito a scrivere il report. Riprova.") from exc
+        raise HTTPException(status_code=422, detail="Non sono riuscito a scrivere il report. Riprova.") from exc
     now = datetime.now(timezone.utc)
     header = f"# Report · {row.title}\n\n_Generato il {ai._when(now.timestamp() * 1000)} da {actor_name(actor)} · {facts['count']} elementi sulla lavagna_\n\n"
     return {"title": row.title, "markdown": header + body + _report_appendix(facts), "generated_at": now.isoformat()}

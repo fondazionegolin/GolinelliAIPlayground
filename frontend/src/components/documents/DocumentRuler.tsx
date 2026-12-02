@@ -19,7 +19,10 @@ type Props = {
 }
 
 const clamp = (value: number) => Math.round(Math.min(MAX_MARGIN, Math.max(MIN_MARGIN, value)))
-const toCm = (px: number) => (px / PX_PER_CM).toFixed(1)
+const toCm = (px: number, isEnglish?: boolean) => (px / PX_PER_CM).toLocaleString(isEnglish ? 'en' : 'it', {
+  minimumFractionDigits: 1,
+  maximumFractionDigits: 1,
+})
 
 /**
  * Word-style ruler that sits between the toolbar and the sheet, OUTSIDE the document, so the page
@@ -84,6 +87,7 @@ export function DocumentRuler({ scrollRef, pageRef, pageWidth, scale, marginHori
   const centimetres = Math.floor(pageWidth / PX_PER_CM)
   const handle = 'absolute bottom-0 z-10 h-4 w-3 -translate-x-1/2 cursor-ew-resize'
   const handleShape = `h-0 w-0 border-x-[5px] border-t-[8px] border-x-transparent ${disabled ? 'border-t-slate-300' : 'border-t-violet-600'}`
+  const verticalLabel = isEnglish ? 'Vertical margins' : 'Margini verticali'
 
   return (
     <div className="theme-keep flex h-8 shrink-0 select-none items-stretch border-b border-slate-200 bg-white" aria-label={isEnglish ? 'Page ruler' : 'Righello'}>
@@ -105,21 +109,21 @@ export function DocumentRuler({ scrollRef, pageRef, pageWidth, scale, marginHori
             ))}
             <button type="button" disabled={disabled} className={`${handle} ${disabled ? 'cursor-not-allowed' : ''}`} style={{ left: marginLeft }}
               onMouseDown={(event) => { event.preventDefault(); if (!disabled) setDragging('left') }}
-              aria-label={isEnglish ? 'Left margin' : 'Margine sinistro'} title={`${isEnglish ? 'Left margin' : 'Margine sinistro'}: ${toCm(marginHorizontal)} cm`}>
+              aria-label={isEnglish ? 'Left margin' : 'Margine sinistro'} title={`${isEnglish ? 'Left margin' : 'Margine sinistro'}: ${toCm(marginHorizontal, isEnglish)} cm`}>
               <span className={handleShape} />
             </button>
             <button type="button" disabled={disabled} className={`${handle} ${disabled ? 'cursor-not-allowed' : ''}`} style={{ left: pageSpan - marginLeft }}
               onMouseDown={(event) => { event.preventDefault(); if (!disabled) setDragging('right') }}
-              aria-label={isEnglish ? 'Right margin' : 'Margine destro'} title={`${isEnglish ? 'Right margin' : 'Margine destro'}: ${toCm(marginHorizontal)} cm`}>
+              aria-label={isEnglish ? 'Right margin' : 'Margine destro'} title={`${isEnglish ? 'Right margin' : 'Margine destro'}: ${toCm(marginHorizontal, isEnglish)} cm`}>
               <span className={handleShape} />
             </button>
           </div>
         )}
       </div>
-      <div className="flex shrink-0 items-center gap-1 border-l border-slate-200 bg-white px-2 text-[11px] font-semibold text-slate-600" title={isEnglish ? 'Top and bottom margin' : 'Margine superiore e inferiore'}>
-        <span>{isEnglish ? 'Top/bottom' : 'Sup./inf.'}</span>
+      <div role="group" aria-label={verticalLabel} className="flex shrink-0 items-center gap-1 border-l border-slate-200 bg-white px-2 text-[11px] font-semibold text-slate-600" title={isEnglish ? 'Top and bottom margins' : 'Margini superiore e inferiore'}>
+        <span>{verticalLabel}</span>
         <button type="button" disabled={disabled || marginVertical <= MIN_MARGIN} onClick={() => onVerticalChange(clamp(marginVertical - 8))} className="flex h-5 w-5 items-center justify-center rounded hover:bg-slate-100 disabled:opacity-30" aria-label={isEnglish ? 'Decrease vertical margin' : 'Riduci margine verticale'}><Minus className="h-3 w-3" /></button>
-        <span className="w-12 text-center tabular-nums">{toCm(marginVertical)} cm</span>
+        <span className="w-12 whitespace-nowrap text-center tabular-nums" aria-live="polite">{toCm(marginVertical, isEnglish)} cm</span>
         <button type="button" disabled={disabled || marginVertical >= MAX_MARGIN} onClick={() => onVerticalChange(clamp(marginVertical + 8))} className="flex h-5 w-5 items-center justify-center rounded hover:bg-slate-100 disabled:opacity-30" aria-label={isEnglish ? 'Increase vertical margin' : 'Aumenta margine verticale'}><Plus className="h-3 w-3" /></button>
       </div>
     </div>

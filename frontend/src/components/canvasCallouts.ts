@@ -10,10 +10,8 @@ type ImageItem = Extract<CanvasItem, { type: 'image' }>
 export type CalloutItem = Extract<CanvasItem, { type: 'callout' }>
 
 export const CALLOUT_H = 30
-/** Intense dark orange: the leader line, the target ring and the card outline. */
-export const CALLOUT_COLOR = '#c2410c'
-/** Flags made before the orange default were red: they are drawn orange too. */
-export const calloutInk = (color: string) => (color === '#e11d48' ? CALLOUT_COLOR : color)
+/** Accent shared by image flags, model hotspots and AR labels. */
+export const CALLOUT_COLOR = '#9f1239'
 const GAP = 56
 const SPACING = 8
 
