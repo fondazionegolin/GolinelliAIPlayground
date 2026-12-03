@@ -1,11 +1,13 @@
-import { useState } from 'react'
+import { useCallback, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { 
-  Plus, Trash2, Check, X, ClipboardList, FileText, MessageSquare, BookOpen
+  Plus, Trash2, Check, X, ClipboardList, FileText, MessageSquare, BookOpen, PencilLine
 } from '@/components/icons'
 import { tl } from '@/i18n/tl'
+import WritingTaskFields from '@/components/tasks/WritingTaskFields'
+import type { WordLimit } from '@/lib/writingTask'
 
 interface QuizQuestion {
   id: string
@@ -31,6 +33,8 @@ interface TaskBuilderProps {
   onCancel: () => void
   isLoading?: boolean
   mode?: 'create' | 'edit'
+  /** Session the task is for (credits of the prompt assistant). */
+  sessionId?: string
   initialData?: {
     title: string
     description?: string | null
@@ -58,7 +62,7 @@ function toDateTimeLocalValue(value?: string | null): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`
 }
 
-export default function TaskBuilder({ onSubmit, onCancel, isLoading, mode = 'create', initialData }: TaskBuilderProps) {
+export default function TaskBuilder({ onSubmit, onCancel, isLoading, mode = 'create', initialData, sessionId }: TaskBuilderProps) {
   const initialContent = parseInitialContent(initialData?.content_json)
   const [taskType, setTaskType] = useState(initialData?.task_type || 'quiz')
   const [title, setTitle] = useState(initialData?.title || '')
@@ -104,6 +108,11 @@ export default function TaskBuilder({ onSubmit, onCancel, isLoading, mode = 'cre
   const [genericContent, setGenericContent] = useState(() => String(
     initialContent.text || initialContent.instructions || initialContent.content || initialContent.description || ''
   ))
+
+  // «Tema» in Scrittura autenticata
+  const [writingPrompt, setWritingPrompt] = useState(() => initialData?.task_type === 'writing' ? String(initialContent.text || '') : '')
+  const [wordLimit, setWordLimit] = useState<WordLimit | null>(() => initialContent.word_limit ?? null)
+  const onLimitChange = useCallback((value: WordLimit | null) => setWordLimit(value), [])
 
   const addQuestion = () => {
     setQuestions([
@@ -176,6 +185,14 @@ export default function TaskBuilder({ onSubmit, onCancel, isLoading, mode = 'cre
         type: 'discussion',
         topic: discussionTopic,
       })
+    } else if (taskType === 'writing') {
+      if (!writingPrompt.trim()) return
+      content_json = JSON.stringify({
+        ...initialContent,
+        type: 'writing',
+        text: writingPrompt.trim(),
+        word_limit: wordLimit,
+      })
     } else if (taskType === 'lesson') {
       content_json = JSON.stringify({
         ...initialContent,
@@ -245,6 +262,15 @@ export default function TaskBuilder({ onSubmit, onCancel, isLoading, mode = 'cre
             <BookOpen className="h-4 w-4 mr-1" />
             {tl("Lezione")}
           </Button>
+          <Button
+            type="button"
+            variant={taskType === 'writing' ? 'default' : 'outline'}
+            size="sm"
+            onClick={() => setTaskType('writing')}
+          >
+            <PencilLine className="h-4 w-4 mr-1" />
+            {tl("Tema")}
+          </Button>
         </div>}
 
         {/* Title */}
@@ -253,13 +279,13 @@ export default function TaskBuilder({ onSubmit, onCancel, isLoading, mode = 'cre
           <Input
             value={title}
             onChange={(e) => setTitle(e.target.value)}
-            placeholder={tl("Es: Quiz sui complementi")}
+            placeholder={taskType === 'writing' ? tl("Es: Tema — Un errore che mi ha insegnato qualcosa") : tl("Es: Quiz sui complementi")}
             className="focus:!border-[var(--logo-violet)] focus:outline-none focus:ring-2 focus:!ring-[var(--logo-violet)] focus:ring-offset-2 focus-visible:!border-[var(--logo-violet)] focus-visible:!ring-[var(--logo-violet)]"
           />
         </div>
 
-        {/* Description */}
-        <div>
+        {/* Description (a tema has its prompt instead) */}
+        {taskType !== 'writing' && <div>
           <label className="text-sm font-medium mb-1 block">{tl("Descrizione (opzionale)")}</label>
           <textarea
             value={description}
@@ -267,7 +293,7 @@ export default function TaskBuilder({ onSubmit, onCancel, isLoading, mode = 'cre
             placeholder={tl("Istruzioni per gli studenti...")}
             className="min-h-[60px] w-full rounded-md border p-2 text-sm focus:!border-[var(--logo-violet)] focus:outline-none focus:ring-2 focus:!ring-[var(--logo-violet)] focus:ring-offset-2 focus-visible:!border-[var(--logo-violet)] focus-visible:!ring-[var(--logo-violet)]"
           />
-        </div>
+        </div>}
 
         <div>
           <label className="text-sm font-medium mb-1 block">{tl("Scadenza (opzionale)")}</label>
@@ -460,7 +486,21 @@ export default function TaskBuilder({ onSubmit, onCancel, isLoading, mode = 'cre
           </div>
         )}
 
-        {!['quiz', 'exercise', 'discussion', 'lesson'].includes(taskType) && (
+        {taskType === 'writing' && (
+          <div className="border-t pt-4">
+            <WritingTaskFields
+              prompt={writingPrompt}
+              onPromptChange={setWritingPrompt}
+              limit={wordLimit}
+              onLimitChange={onLimitChange}
+              title={title}
+              onTitleSuggestion={setTitle}
+              sessionId={sessionId}
+            />
+          </div>
+        )}
+
+        {!['quiz', 'exercise', 'discussion', 'lesson', 'writing'].includes(taskType) && (
           <div className="space-y-2 border-t pt-4">
             <label className="text-sm font-medium block">{tl("Contenuto")}</label>
             <textarea
@@ -476,7 +516,7 @@ export default function TaskBuilder({ onSubmit, onCancel, isLoading, mode = 'cre
         <div className="flex gap-2 pt-4 border-t">
           <Button
             onClick={handleSubmit}
-            disabled={!title.trim() || isLoading}
+            disabled={!title.trim() || isLoading || (taskType === 'writing' && !writingPrompt.trim())}
             className="flex-1"
           >
             {isLoading

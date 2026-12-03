@@ -99,7 +99,7 @@ export default function InquiryConfigEditor({ value, onChange, teacherbotId }: P
   const generateAvatar = async (sp: InquirySuspect): Promise<string | null> => {
     setAvatarBusy(sp.id)
     try {
-      const res = await llmApi.generateImage(avatarPromptFor(sp), 'gpt-image-2-2026-04-21')
+      const res = await llmApi.generateImage(avatarPromptFor(sp))
       const url = String(res.data.image_url)
       return url
     } catch (e: any) {

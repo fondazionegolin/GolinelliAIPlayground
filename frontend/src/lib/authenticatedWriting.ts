@@ -33,6 +33,17 @@ export const authenticatedWritingApi = {
   seal: (role: AuthenticatedRole, draftId: string) => api.post<AuthenticatedReport>(`${base(role)}/drafts/${draftId}/seal`),
   session: (sessionId: string) => api.get<{ items: AuthenticatedSessionItem[] }>(`/teacher/authenticated-writing/sessions/${sessionId}`),
   sessionDraft: (sessionId: string, draftId: string) => api.get<AuthenticatedReport & { student: string; text_html: string }>(`/teacher/authenticated-writing/sessions/${sessionId}/drafts/${draftId}`),
+  /** The student's draft for a «Tema» task, created on first open. */
+  forTask: (taskId: string) => api.post(`/student/authenticated-writing/tasks/${taskId}/draft`),
+  /** «Tema» mode of the support chat: refines the prompt kept in the conversation and saves both turns there. */
+  promptChat: (data: { request: string; conversation_id?: string | null; session_id?: string | null }, signal?: AbortSignal) =>
+    api.post<{
+      content: string; writing_task: { title: string; prompt: string; version: number }
+      user_message?: { id: string; content: string; created_at: string }
+      assistant_message?: { id: string; content: string; created_at: string; writing_task: { title: string; prompt: string; version: number } }
+    }>('/teacher/authenticated-writing/prompt-chat', data, { signal }),
+  promptAssist: (data: { request: string; prompt: string; title: string; history: { role: 'teacher' | 'assistant'; text: string }[]; session_id?: string | null }) =>
+    api.post<{ title: string; prompt: string; reply: string }>('/teacher/authenticated-writing/prompt-assist', data),
 }
 
 export type SignalKey = 'pause' | 'focus' | 'corrections' | 'speed' | 'blocked'

@@ -60,6 +60,21 @@ def document_text(content_json: str | None) -> str:
     return html_lib.unescape(re.sub(r"<[^>]+>", "", raw))
 
 
+def document_text_blocks(content_json: str | None) -> str:
+    """Plain text of a document_v1 draft with one line per paragraph (for task submissions and AI analysis)."""
+    raw = re.sub(r"<br\s*/?>", "\n", document_html(content_json), flags=re.I)
+    raw = re.sub(r"</(p|h[1-6]|li|blockquote|div)>", "\n", raw, flags=re.I)
+    text = html_lib.unescape(re.sub(r"<[^>]+>", "", raw))
+    return "\n".join(line.strip() for line in text.splitlines() if line.strip())
+
+
+def document_words(content_json: str | None) -> int:
+    """Words of a document_v1 draft, counted like the editor's live counter: blocks and line breaks separate words."""
+    raw = document_html(content_json)
+    text = html_lib.unescape(re.sub(r"<[^>]+>", " ", re.sub(r"<br\s*/?>", " ", raw, flags=re.I)))
+    return sum(1 for token in text.split() if re.search(r"\w", token))
+
+
 def document_html(content_json: str | None) -> str:
     try:
         payload = json.loads(content_json or "{}")

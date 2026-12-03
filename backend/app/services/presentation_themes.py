@@ -224,13 +224,111 @@ def _clean_hex(value: object) -> Optional[str]:
     return to_hex(parsed[:3]) if parsed and parsed[3] >= 1 else None
 
 
-def resolve_theme(theme_id: Optional[str], options: Optional[dict] = None) -> dict:
+_FONT_NAME_RE = re.compile(r"^[A-Za-z0-9 \-]{2,40}$")
+
+
+def font_stack(name: object) -> str:
+    """CSS stack for a font name: curated stacks for the theme fonts, any other safe family name quoted with
+    a sans-serif fallback (imported decks and user themes may use Calibri, Montserrat...)."""
+    name = str(name or "").strip().strip("'\"")
+    if name in FONT_STACKS:
+        return FONT_STACKS[name]
+    if "," in name:  # already a stack
+        first = name.split(",")[0].strip().strip("'\"")
+        return font_stack(first) if _FONT_NAME_RE.match(first) else FONT_STACKS["Inter"]
+    if not _FONT_NAME_RE.match(name):
+        return FONT_STACKS["Inter"]
+    serif = name.lower() in {"georgia", "cambria", "times new roman", "garamond", "merriweather", "playfair display", "lora"}
+    return f"'{name}', {'Georgia, serif' if serif else 'Inter, Arial, sans-serif'}"
+
+
+CUSTOM_COLOR_KEYS = ("background", "surface", "primary", "accent", "text", "muted", "border")
+CORNER_STYLES = {"square": 0.0, "soft": 1.0, "round": 1.8}
+MOTIFS = ("bar", "band", "underline", "none")
+_LAYOUT_ID_RE = re.compile(r"^[a-z0-9_]{2,30}$")
+_LOGO_RE = re.compile(r"^(/uploads/[A-Za-z0-9_./\-]{1,200}|https://[^\s\"'<>]{1,400})$")
+
+
+def _clamp_scale(value: object) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return 1.0
+    return round(min(1.25, max(0.85, number)), 2)
+
+
+def theme_style(raw: object) -> dict:
+    """The «look» part of a theme spec shared by catalogue and user themes: corner rounding, type scale per role,
+    logo and preferred layouts (validated: unknown values fall back to the defaults)."""
+    raw = raw if isinstance(raw, dict) else {}
+    scale = raw.get("type_scale") if isinstance(raw.get("type_scale"), dict) else {}
+    logo = str(raw.get("logo") or "").strip()
+    if ".." in logo:
+        logo = ""
+    layouts = [str(item) for item in (raw.get("layouts") or []) if isinstance(item, str) and _LAYOUT_ID_RE.match(item)][:12]
+    return {
+        "corners": raw.get("corners") if raw.get("corners") in CORNER_STYLES else "soft",
+        "type_scale": {"heading": _clamp_scale(scale.get("heading", 1)), "body": _clamp_scale(scale.get("body", 1))},
+        "logo": logo if _LOGO_RE.match(logo) else None,
+        "logo_ratio": _clamp_ratio(raw.get("logo_ratio")),
+        "layouts": list(dict.fromkeys(layouts)),
+    }
+
+
+def _clamp_ratio(value: object) -> float:
+    """Width / height of the logo picture (measured when the theme is saved), so its box matches the picture."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return 3.0
+    return round(min(6.0, max(0.4, number)), 3)
+
+
+def custom_base(raw: object) -> Optional[dict]:
+    """A user/derived theme spec → a theme base like the catalogue ones, or None when unusable."""
+    if not isinstance(raw, dict):
+        return None
+    colors_raw = raw.get("colors") if isinstance(raw.get("colors"), dict) else {}
+    colors = {key: _clean_hex(colors_raw.get(key)) for key in CUSTOM_COLOR_KEYS}
+    if not colors["background"] or not colors["text"]:
+        return None
+    bg, text = colors["background"], colors["text"]
+    colors["primary"] = colors["primary"] or text
+    colors["accent"] = colors["accent"] or colors["primary"]
+    colors["surface"] = colors["surface"] or mix(bg, text, 0.05)
+    colors["muted"] = colors["muted"] or mix(text, bg, 0.3)
+    colors["border"] = colors["border"] or mix(bg, text, 0.14)
+    fonts_raw = raw.get("fonts") if isinstance(raw.get("fonts"), dict) else {}
+    heading = str(fonts_raw.get("heading") or "Inter").strip()[:60]
+    body = str(fonts_raw.get("body") or heading).strip()[:60]
+    motif = raw.get("motif") if raw.get("motif") in MOTIFS else "none"
+    return {
+        **theme_style(raw),
+        "id": "custom", "name": str(raw.get("name") or "Tema personalizzato").strip()[:80],
+        "description": str(raw.get("description") or "").strip()[:200],
+        "brightness": "dark" if is_dark(bg) else "light", "moods": [],
+        "colors": colors, "fonts": {"heading": heading, "body": body}, "motif": motif, "cover": "solid",
+        "large_text": bool(raw.get("large_text")),
+    }
+
+
+def custom_spec(theme: dict) -> dict:
+    """What a deck stores for a custom theme (the base colours/fonts, re-resolved on every read)."""
+    base = theme.get("base") or {}
+    return {"name": base.get("name"), "colors": {k: base.get("colors", {}).get(k) for k in CUSTOM_COLOR_KEYS},
+            "fonts": base.get("fonts"), "motif": base.get("motif"), **theme_style(base)}
+
+
+def resolve_theme(theme_id: Optional[str], options: Optional[dict] = None, custom: Optional[dict] = None) -> dict:
     """Theme + user options → a fully-resolved theme whose every text role is contrast-checked.
 
     Options: font ('theme'|'leggibile'|'serif'|'moderno'), accent (hex override), large_text
     (bool), slide_numbers (bool), images (bool), dark (bool: dark version of a light theme). Unknown/invalid values fall back to defaults.
+    ``custom`` (or theme_id 'custom' with it) resolves a user/derived palette instead of a catalogue theme.
     """
-    base = THEMES_BY_ID.get(str(theme_id or "")) or THEMES_BY_ID[DEFAULT_THEME_ID]
+    base = custom_base(custom) if (custom is not None and (theme_id in (None, "", "custom"))) else None
+    if base is None:
+        base = THEMES_BY_ID.get(str(theme_id or "")) or THEMES_BY_ID[DEFAULT_THEME_ID]
     options = options if isinstance(options, dict) else {}
     colors = dict(base["colors"])
 
@@ -257,7 +355,7 @@ def resolve_theme(theme_id: Optional[str], options: Optional[dict] = None) -> di
 
     bg, surface = colors["background"], colors["surface"]
     colors.update({"paper": "#F7F1E5", "paper_ink": "#292720", "paper_muted": "#62594D", "paper_rule": "#A29988",
-                   "photo_panel": "#172125", "photo_ink": "#FFFFFF"})
+                   "photo_panel": "#172125", "photo_ink": "#FFFFFF", "photo_scrim": "#0B1220"})
     # Body text must read on both the slide background and card surfaces.
     colors["text"] = readable_on(bg, [colors["text"]], 7.0) if contrast_ratio(colors["text"], surface) >= 4.5 else readable_on(surface, [colors["text"]])
     colors["muted"] = colors["muted"] if min(contrast_ratio(colors["muted"], bg), contrast_ratio(colors["muted"], surface)) >= 4.5 else colors["text"]
@@ -268,6 +366,9 @@ def resolve_theme(theme_id: Optional[str], options: Optional[dict] = None) -> di
     colors["on_primary"] = readable_on(colors["primary"], ["#FFFFFF", bg, colors["text"]])
     colors["on_primary_muted"] = readable_on(colors["primary"], [colors["border"], "#E5E7EB", colors["on_primary"]])
     colors["on_accent"] = readable_on(colors["accent"], ["#FFFFFF", colors["text"], bg])
+    # Soft tints of primary/accent for timeline tracks, matrix quadrants, table stripes.
+    colors["primary_soft"] = mix(bg, colors["primary"], 0.12)
+    colors["accent_soft"] = mix(bg, colors["accent"], 0.14)
     # "Inverse" panel = the opposite brightness of the slide (dark summary slide on a light theme).
     colors["inverse"] = colors["text"] if not is_dark(bg) else colors["surface"]
     colors["on_inverse"] = readable_on(colors["inverse"], [bg, "#FFFFFF", "#0B0F19"])
@@ -278,7 +379,7 @@ def resolve_theme(theme_id: Optional[str], options: Optional[dict] = None) -> di
     if pairing:
         heading, body = pairing
 
-    return {
+    resolved = {
         "id": base["id"],
         "name": base["name"],
         "description": base["description"],
@@ -288,10 +389,11 @@ def resolve_theme(theme_id: Optional[str], options: Optional[dict] = None) -> di
         "cover": base["cover"],
         "colors": colors,
         "fonts": {
-            "heading": FONT_STACKS.get(heading, FONT_STACKS["Inter"]),
-            "body": FONT_STACKS.get(body, FONT_STACKS["Inter"]),
+            "heading": font_stack(heading),
+            "body": font_stack(body),
             "editorial": FONT_STACKS["Georgia"],
         },
+        "style": theme_style(base),
         "options": {
             "font": str(options.get("font") or "theme") if str(options.get("font") or "theme") in FONT_CHOICES else "theme",
             "accent": accent_override,
@@ -301,6 +403,9 @@ def resolve_theme(theme_id: Optional[str], options: Optional[dict] = None) -> di
             "dark": dark,
         },
     }
+    if base["id"] == "custom":
+        resolved["base"] = base
+    return resolved
 
 
 def theme_catalog() -> list[dict]:
@@ -308,8 +413,27 @@ def theme_catalog() -> list[dict]:
     return [resolve_theme(theme["id"]) for theme in THEMES]
 
 
+def deck_theme_ref(theme: dict) -> dict:
+    """What a deck stores for its theme: catalogue id + options, or the full custom spec (re-resolved on every
+    read) plus the saved theme it came from, so a deck keeps its look even if the saved theme changes or goes."""
+    ref = {"id": theme["id"], "options": theme["options"]}
+    if theme["id"] == "custom":
+        ref["custom"] = custom_spec(theme)
+        if theme.get("saved_id"):
+            ref["saved_id"] = theme["saved_id"]
+    return ref
+
+
 def theme_from_deck(raw: object) -> Optional[dict]:
     """Re-resolve a theme stored in a deck's content_json (never trust stored colours as-is)."""
     if not isinstance(raw, dict) or not raw.get("id"):
         return None
-    return resolve_theme(str(raw.get("id")), raw.get("options") if isinstance(raw.get("options"), dict) else {})
+    options = raw.get("options") if isinstance(raw.get("options"), dict) else {}
+    if raw.get("id") == "custom":
+        if custom_base(raw.get("custom")) is None:
+            return None
+        resolved = resolve_theme("custom", options, raw.get("custom"))
+        if isinstance(raw.get("saved_id"), str) and len(raw["saved_id"]) <= 64:
+            resolved["saved_id"] = raw["saved_id"]
+        return resolved
+    return resolve_theme(str(raw.get("id")), options)

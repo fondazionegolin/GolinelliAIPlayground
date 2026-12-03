@@ -26,7 +26,7 @@ export function contentKindOf(type: string | null | undefined): ContentKind {
   if (['vibe', 'coding', 'vibe_lab', 'app'].includes(value)) return 'vibe'
   // Task type «project» is a Notebook assignment (p5.js, micro:bit, Python).
   if (['project', 'notebook', 'p5js', 'microbit', 'python'].includes(value)) return 'notebook'
-  if (['lesson', 'reading', 'document', 'document_v1', 'student_document', 'doc', 'documento', 'discussion'].includes(value)) return 'document'
+  if (['lesson', 'reading', 'document', 'document_v1', 'student_document', 'doc', 'documento', 'discussion', 'writing', 'tema'].includes(value)) return 'document'
   return 'other'
 }
 

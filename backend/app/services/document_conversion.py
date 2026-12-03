@@ -1289,22 +1289,70 @@ def _cover_image_bytes(data: bytes, width: float, height: float) -> bytes:
         return output.getvalue()
 
 
+def _contain_image_bytes(data: bytes, width: float, height: float) -> bytes:
+    """object-fit: contain (logos): the whole picture, centred on a transparent canvas of the block's shape."""
+    with Image.open(io.BytesIO(data)) as source:
+        target = (max(1, min(3840, round(width * 2))), max(1, min(2160, round(height * 2))))
+        image = ImageOps.contain(source.convert("RGBA"), target, method=Image.Resampling.LANCZOS)
+        canvas = Image.new("RGBA", target, (0, 0, 0, 0))
+        canvas.paste(image, ((target[0] - image.width) // 2, (target[1] - image.height) // 2))
+        output = io.BytesIO()
+        canvas.save(output, format="PNG")
+        return output.getvalue()
+
+
+def _clip_mask(shape: str, size: tuple[int, int]) -> "Image.Image | None":
+    """Raster mask for a `style.clipShape` (same shapes as slide_render.CLIP_SHAPES)."""
+    from PIL import ImageDraw
+    from app.services.slide_render import CLIP_SHAPES
+    spec = CLIP_SHAPES.get(shape)
+    if not spec:
+        return None
+    w, h = size
+    mask = Image.new("L", size, 0)
+    draw = ImageDraw.Draw(mask)
+    if spec.startswith("polygon("):
+        points = []
+        for pair in spec[len("polygon("):-1].split(","):
+            px, py = (float(v.rstrip("%") or 0) for v in pair.split())
+            points.append((px / 100 * (w - 1), py / 100 * (h - 1)))
+        draw.polygon(points, fill=255)
+    elif shape == "arch":
+        top = round(h * 0.38)
+        draw.ellipse((0, 0, w - 1, 2 * top), fill=255)
+        draw.rectangle((0, top, w - 1, h - 1), fill=255)
+    else:  # circle, blob
+        draw.ellipse((0, 0, w - 1, h - 1), fill=255)
+    return mask
+
+
 def _slide_image_bytes(data: bytes, width: float, height: float, style: dict) -> bytes:
-    """Match object-cover and the CSS corner mask, including transparent icon assets."""
-    raw = _cover_image_bytes(data, width, height)
+    """Match object-fit (cover, or contain for logos), the CSS corner mask and clip shapes, including transparent icon assets."""
+    raw = _contain_image_bytes(data, width, height) if style.get("objectFit") == "contain" else _cover_image_bytes(data, width, height)
     radius = max(0, float(style.get("borderRadius") or 0))
-    if radius:
-        from PIL import ImageDraw
-        with Image.open(io.BytesIO(raw)) as image:
+    clip = str(style.get("clipShape") or "")
+    if not radius and not clip:
+        return raw
+    from PIL import ImageChops, ImageDraw
+    with Image.open(io.BytesIO(raw)) as image:
+        mask = _clip_mask(clip, image.size) if clip else None
+        if mask is None:
+            if not radius:
+                return raw
             mask = Image.new("L", image.size, 0)
             ImageDraw.Draw(mask).rounded_rectangle((0, 0, image.width - 1, image.height - 1),
                                                    radius=radius * image.width / max(1, width), fill=255)
-            from PIL import ImageChops
-            image.putalpha(ImageChops.multiply(image.getchannel("A"), mask))
-            output = io.BytesIO()
-            image.save(output, format="PNG")
-            return output.getvalue()
-    return raw
+        image.putalpha(ImageChops.multiply(image.getchannel("A"), mask))
+        output = io.BytesIO()
+        image.save(output, format="PNG")
+        return output.getvalue()
+
+
+_CLIP_TO_MSO = {
+    "circle": "OVAL", "blob": "OVAL", "arch": "ROUND_2_SAME_RECTANGLE", "hexagon": "HEXAGON", "diamond": "DIAMOND",
+    "triangle": "ISOSCELES_TRIANGLE", "parallelogram": "PARALLELOGRAM", "arrow": "RIGHT_ARROW", "chevron": "CHEVRON",
+    "star": "STAR_5_POINT",
+}
 
 
 def _add_shape_to_slide(
@@ -1326,7 +1374,8 @@ def _add_shape_to_slide(
             PptxInches(y + height),
         )
     else:
-        shape_type = MSO_SHAPE.OVAL if block.get("type") == "ellipse" else (
+        clip = _CLIP_TO_MSO.get(str(style.get("clipShape") or "")) if block.get("type") == "rectangle" else None
+        shape_type = getattr(MSO_SHAPE, clip) if clip else MSO_SHAPE.OVAL if block.get("type") == "ellipse" else (
             MSO_SHAPE.ROUNDED_RECTANGLE if float(style.get("cornerRadius") or 0) > 0 else MSO_SHAPE.RECTANGLE
         )
         shape = slide.shapes.add_shape(

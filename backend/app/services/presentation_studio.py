@@ -14,11 +14,11 @@ import json
 import uuid
 from typing import Optional
 
-from app.services.presentation_layouts import LAYOUTS, coerce_layout, normalize_content, render_outline_slide
+from app.services.presentation_layouts import LAYOUTS, add_logo, coerce_layout, layout_catalog, layout_guide_lines, normalize_content, render_outline_slide
 from app.services.presentation_quality import check_and_fix_slides
 from app.services.presentation_sources import MAX_SLIDES
-from app.services.presentation_themes import THEMES, THEMES_BY_ID, resolve_theme
-from app.services.presentation_assets import icon_image, ICON_NAMES
+from app.services.presentation_themes import THEMES, THEMES_BY_ID, deck_theme_ref, resolve_theme
+from app.services.presentation_assets import ICON_NAMES, SHAPE_NAMES, icon_image, shape_image
 
 def slide_image_prompt(subject: str, deck_title: str, slide_title: str, theme: Optional[dict], *, edit: bool = False) -> str:
     """Image-generation prompt for one slide illustration, consistent with the deck theme.
@@ -70,38 +70,31 @@ OUTLINE_SYSTEM_PROMPT = (
 
 LAYOUT_GUIDE = (
     "Direzione visiva: gerarchie editoriali, spazio vuoto, pochi elementi grafici con una funzione precisa. "
-    "Niente emoji, decorazioni gratuite o griglie ripetute; usa fotografie, icone specifiche e pause tipografiche dove aiutano il messaggio. "
-    "Layout disponibili (scegli quello che serve al contenuto, varia il ritmo e non usare lo stesso layout più di 3 volte di fila):\n"
-    "- cover: copertina (solo la prima slide). Campi: title, subtitle.\n"
-    "- section: divisore che apre una nuova parte. Campi: title, subtitle (es. 'Parte 2').\n"
-    "- title_bullets: titolo + elenco puntato. Campi: title, subtitle (opzionale), points.\n"
-    "- cards: 2-4 concetti affiancati. Campi: title, points nel formato 'Nome concetto: spiegazione breve'.\n"
-    "- icon_cards: 2-4 concetti con pittogrammi funzionali in una griglia ariosa. Campi: title, points ('Concetto: spiegazione'), "
-    "icons (un nome per punto: book, leaf, flask, lightbulb, people, target, clock, chart, globe, shield, search, code). "
-    "Scegli icone specifiche per il significato, mai come riempitivo.\n"
-    "- two_column: confronto o due aspetti. Campi: title, left_label, points, right_label, points_right.\n"
-    "- timeline: sequenza, processo o cronologia di 2-5 passi. Campi: title, points ('Data o fase: spiegazione breve'); "
-    "date e fasi restano separate dalle descrizioni. Non trasformare un elenco senza ordine temporale in timeline.\n"
-    "- editorial: pagina analogica su carta con titolo serif corsivo, testo a due colonne e un divisore sottile. "
-    "Campi: title, subtitle, points (max 3, 'Concetto: spiegazione'). Per riflessioni, narrazione e pause di lettura.\n"
-    "- image_full: fotografia a piena pagina con titolo e breve sottotitolo su un pannello scuro a contrasto. "
-    "Campi: title, subtitle, image_prompt (soggetto concreto sulla destra, senza testo o infografiche). "
-    "Per un'osservazione visiva, un luogo, un caso concreto o un'apertura di sezione; evita immagini solo decorative.\n"
-    "- big_stat: un numero o dato chiave. Campi: stat_value (es. '70%'), stat_label, subtitle (contesto).\n"
-    "- quote: citazione significativa. Campi: quote, attribution.\n"
-    "- image_split: testo con un'immagine illustrativa generata automaticamente. Campi: title, points (max 4), "
-    "image_prompt (descrizione concreta e visiva del soggetto, senza testo). Usalo 1-3 volte dove un'immagine aiuta davvero a capire.\n"
-    "- summary: sintesi finale. Campi: title, points.\n"
+    "Niente emoji, decorazioni gratuite o griglie ripetute; usa fotografie, icone specifiche, diagrammi e pause tipografiche dove aiutano il messaggio. "
+    "Scegli il layout che serve al contenuto e varia il ritmo (mai lo stesso layout più di 3 volte di fila): un processo diventa "
+    "frecce o ciclo, una gerarchia una piramide, un confronto due colonne o pro/contro, dei dati numeri chiave o barre, un "
+    "termine un glossario, un'attività un esercizio a passi; immagini solo dove aiutano a capire (luoghi, oggetti, esperimenti).\n"
+    "Layout disponibili:\n" + layout_guide_lines() + "\n"
 )
 
 SLIDE_SCHEMA = (
     '{"layout":"...","title":"...","subtitle":"","points":["..."],"points_right":[],"left_label":"",'
-    '"right_label":"","stat_value":"","stat_label":"","quote":"","attribution":"","image_prompt":"","icons":[],"notes":"2-4 frasi per chi presenta"}'
+    '"right_label":"","stat_value":"","stat_label":"","quote":"","attribution":"","image_prompt":"","icons":[],"table":[],'
+    '"notes":"2-4 frasi per chi presenta"}'
 )
 
 
 def _theme_menu() -> str:
     return "\n".join(f"- {t['id']}: {t['name']} — {t['description']}" for t in THEMES)
+
+
+VISUAL_DENSITY = {
+    "essenziale": "essenziale → quasi solo testo ben strutturato e diagrammi semplici; al massimo un'immagine in tutta la presentazione.",
+    "equilibrata": "equilibrata → alterna elenchi, diagrammi (linee del tempo, processi, schede, numeri chiave) e circa una slide su "
+                   "quattro con un'immagine (fascia laterale o in alto).",
+    "visiva": "visiva → comunica soprattutto per immagini e schemi: circa metà delle slide con un'immagine (fasce, immagine a tutto "
+              "schermo, galleria, mosaico), diagrammi al posto degli elenchi, pochissimo testo per slide.",
+}
 
 
 def density_rules(density: Optional[str]) -> dict:
@@ -120,7 +113,7 @@ def build_brief_text(brief: dict, school_grade_instruction: str = "", include_so
         f"Tono: {brief.get('tone') or 'chiaro e coinvolgente'}",
         f"Numero di slide: {count_line}",
         f"Densità del testo: {brief.get('density') or 'bilanciata'} → al massimo {rules['max_points']} punti per slide, "
-        f"ciascuno di al massimo {rules['max_words']} parole ({rules['label']}).",
+        f"ciascuno di al massimo {rules['max_words']} parole ({rules['label']}).",        f"Densità visiva: {VISUAL_DENSITY.get(str(brief.get('visual') or 'equilibrata'), VISUAL_DENSITY['equilibrata'])}",
     ]
     if school_grade_instruction:
         lines.append(school_grade_instruction)
@@ -233,23 +226,19 @@ def normalize_outline(raw: object, density: Optional[str] = None, previous: Opti
 
 
 def render_outline(outline: dict, theme_id: Optional[str], options: Optional[dict], width: float, height: float,
-                   slide_indexes: Optional[list[int]] = None) -> dict:
-    theme = resolve_theme(theme_id, options)
+                   slide_indexes: Optional[list[int]] = None, theme: Optional[dict] = None) -> dict:
+    theme = theme or resolve_theme(theme_id, options)
     slides_src = outline.get("slides") if isinstance(outline.get("slides"), list) else []
     selected = [i for i in (slide_indexes or range(len(slides_src))) if 0 <= i < len(slides_src)]
     slides = [render_outline_slide(slides_src[i], i, width, height, theme) for i in selected]
     issues = check_and_fix_slides(slides, width, height, theme)
     return {
         "title": str(outline.get("title") or "Presentazione")[:140],
-        "theme": {"id": theme["id"], "options": theme["options"]},
+        "theme": deck_theme_ref(theme),
         "resolved_theme": theme,
         "slides": slides,
         "quality": issues,
     }
-
-
-def layout_catalog() -> list[dict]:
-    return [{"id": key, "label": spec["label"], "fields": spec["fields"]} for key, spec in LAYOUTS.items()]
 
 
 def _recolor_block(block: dict, theme: dict) -> None:
@@ -266,6 +255,9 @@ def _recolor_block(block: dict, theme: dict) -> None:
         style["fontFamily"] = theme["fonts"][roles["font"]]
     if block.get("assetRole") == "icon" and block.get("iconName") in ICON_NAMES:
         block["content"] = icon_image(block["iconName"], colors.get(roles.get("color"), colors["primary_text"]))
+    if block.get("assetRole") == "shape" and block.get("shapeName") in SHAPE_NAMES:
+        block["content"] = shape_image(block["shapeName"], colors.get(roles.get("fill"), colors["primary"]),
+                                       int(_num(block.get("width"), 100)), int(_num(block.get("height"), 60)))
 
 
 def _num(value, default: float = 0.0) -> float:
@@ -341,6 +333,8 @@ def apply_theme(slides: list[dict], theme: dict, width: float, height: float) ->
             for new, old in zip(new_images, old_images):
                 if "placehold.co" not in str(old.get("content") or ""):
                     new["content"] = old["content"]
+                elif old.get("autoGenerate"):
+                    new["autoGenerate"] = True  # still waiting for its picture
             result.append(rendered)
             continue
         copy = json.loads(json.dumps(slide))
@@ -348,6 +342,7 @@ def apply_theme(slides: list[dict], theme: dict, width: float, height: float) ->
         infer_theme_roles(copy, width, height)
         for block in copy["blocks"]:
             _recolor_block(block, theme)
+        add_logo(copy["blocks"], theme, width, height, cover=copy.get("layout") == "cover")
         result.append(copy)
     issues = check_and_fix_slides(result, width, height, theme)
     return result, issues

@@ -4619,6 +4619,7 @@ async def get_teacher_conversation(
                 "podcast": (m.attachments_json or {}).get("podcast"),
                 "protocol": public_protocol_state(m.id, (m.attachments_json or {}).get("protocol")),
                 "calendar": (m.attachments_json or {}).get("calendar"),
+                "writing_task": (m.attachments_json or {}).get("writing_task"),
                 "handoff": (m.attachments_json or {}).get("handoff"),
                 "created_at": m.created_at.isoformat(),
             }

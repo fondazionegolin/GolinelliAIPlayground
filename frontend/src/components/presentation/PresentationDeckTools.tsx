@@ -2,12 +2,14 @@ import { useEffect, useMemo, useState } from 'react'
 import { ColorPicker } from '@/components/ui/ColorPicker'
 import { Button } from '@/components/ui/button'
 import { useToast } from '@/components/ui/use-toast'
-import { AlertTriangle, Check, Image as ImageIcon, Loader2, Palette, Play, ShieldCheck, X } from '@/components/icons'
+import { AlertTriangle, Check, Image as ImageIcon, Loader2, Palette, Pencil, Play, Plus, ShieldCheck, X } from '@/components/icons'
+import { Dialog, DialogContent, DialogDescription, DialogTitle, Select } from '@/design'
+import { ThemeStudioDialog } from './ThemeStudioDialog'
 import PresentationPlayer from './PresentationPlayer'
 import { HeaderIconButton } from '@/components/documents/DocumentEditorHeader'
 import {
   DEFAULT_THEME_OPTIONS, QUALITY_LABELS, generateDeckImages, pendingImageSlots, presentationStudioApi,
-  type DeckTheme, type QualityIssue, type ResolvedTheme, type StudioSlide, type ThemeOptions,
+  themesApi, type DeckTheme, type QualityIssue, type ResolvedTheme, type StudioSlide, type ThemeOptions, type UserTheme,
 } from '@/lib/presentationStudio'
 import { tl } from '@/i18n/tl'
 
@@ -138,10 +140,12 @@ export default function PresentationDeckTools({ slides, theme, dims, onApply, on
       {themeOpen && (
         <ThemeDialog
           current={theme}
+          deck={{ slides, theme, dims, title: deckTitle }}
           onClose={() => setThemeOpen(false)}
           onApply={async (themeId, options) => {
             try {
-              const response = await presentationStudioApi.retheme({ slides, theme_id: themeId, options, dims })
+              const custom = themeId === 'custom' ? theme?.custom : undefined
+              const response = await presentationStudioApi.retheme({ slides, theme_id: themeId, options, dims, custom, saved_id: custom ? theme?.saved_id : undefined })
               onApply(response.data.slides, response.data.theme)
               setThemeOpen(false)
               toast({ title: tl("Tema «{0}» applicato", response.data.resolved_theme.name), description: tl("Le modifiche fatte a mano sono state conservate.") })
@@ -155,66 +159,135 @@ export default function PresentationDeckTools({ slides, theme, dims, onApply, on
   )
 }
 
-function ThemeDialog({ current, onClose, onApply }: {
+type ThemeChoice = { key: string; name: string; description: string; colors: Record<string, string>; fonts: { heading: string; body: string }; logo?: string | null; owner?: string | null; user?: UserTheme }
+
+function ThemeSwatch({ choice, selected, onSelect, onEdit }: { choice: ThemeChoice; selected: boolean; onSelect: () => void; onEdit?: () => void }) {
+  return (
+    <div className={`group relative overflow-hidden rounded-[14px] transition-colors ${selected ? 'bg-[var(--ds-hl-bg)]' : 'bg-[var(--ds-well)] hover:bg-[var(--ds-control-hover)]'}`}>
+      <button type="button" onClick={onSelect} aria-pressed={selected} className="block w-full p-1.5 text-left">
+        <div className="relative flex aspect-video flex-col justify-center gap-1.5 rounded-[10px] px-4" style={{ background: choice.colors.background }}>
+          {choice.logo && <img src={choice.logo} alt="" className="absolute right-2 top-2 h-4 max-w-[40%] object-contain" />}
+          <span className="text-sm font-semibold" style={{ color: choice.colors.text, fontFamily: choice.fonts.heading }}>{tl("Titolo della slide")}</span>
+          <span className="h-1 w-8 rounded" style={{ background: choice.colors.accent }} />
+          <span className="text-[11px]" style={{ color: choice.colors.muted || choice.colors.text, fontFamily: choice.fonts.body }}>{tl("Testo del paragrafo")}</span>
+          <span className="mt-1 h-4 w-16 rounded" style={{ background: choice.colors.primary }} />
+        </div>
+        <span className={`mt-1.5 block truncate px-1 text-sm ${selected ? 'font-semibold text-[var(--ds-hl-ink)]' : 'text-[var(--text-primary)]'}`}>{choice.name}</span>
+        <span className="block truncate px-1 pb-0.5 text-[11px] text-[var(--text-secondary)]">{choice.owner ? tl("di {0}", choice.owner) : choice.description || '\u00a0'}</span>
+      </button>
+      {onEdit && (
+        <button type="button" onClick={onEdit} aria-label={tl("Modifica il tema")} title={tl("Modifica il tema")}
+          className="absolute right-3 top-3 hidden rounded-full bg-white/90 p-1.5 text-slate-700 shadow-sm group-hover:block focus-visible:block">
+          <Pencil className="h-3.5 w-3.5" />
+        </button>
+      )}
+    </div>
+  )
+}
+
+function ThemeDialog({ current, deck, onClose, onApply }: {
   current?: DeckTheme | null
+  deck: { slides: StudioSlide[]; theme?: DeckTheme | null; dims: { width: number; height: number }; title: string }
   onClose: () => void
   onApply: (themeId: string, options: Partial<ThemeOptions>) => Promise<void>
 }) {
-  const [themes, setThemes] = useState<ResolvedTheme[]>([])
-  const [themeId, setThemeId] = useState(current?.id || 'aula')
+  const [catalog, setCatalog] = useState<ResolvedTheme[]>([])
+  const [mine, setMine] = useState<UserTheme[]>([])
+  const [shared, setShared] = useState<UserTheme[]>([])
+  const initialKey = current?.id === 'custom' ? (current.saved_id ? `user:${current.saved_id}` : 'custom') : current?.id || 'aula'
+  const [themeId, setThemeId] = useState(initialKey)
   const [options, setOptions] = useState<ThemeOptions>({ ...DEFAULT_THEME_OPTIONS, ...(current?.options || {}) })
   const [applying, setApplying] = useState(false)
+  const [studio, setStudio] = useState<{ theme: UserTheme | null } | null>(null)
 
+  const loadUserThemes = () => themesApi.list().then(({ data }) => { setMine(data.mine); setShared(data.shared) }).catch(() => undefined)
   useEffect(() => {
-    presentationStudioApi.templates().then(response => setThemes(response.data.themes)).catch(() => setThemes([]))
+    presentationStudioApi.templates().then(response => setCatalog(response.data.themes)).catch(() => setCatalog([]))
+    void loadUserThemes()
   }, [])
 
+  const fromUser = (item: UserTheme): ThemeChoice => ({
+    key: item.theme_id, name: item.name, description: '', colors: item.resolved.colors, fonts: item.resolved.fonts,
+    logo: item.spec.logo, owner: item.mine ? null : item.owner_name, user: item,
+  })
+  const deckOwn = current?.id === 'custom' && !current.saved_id && current.custom
+    ? { key: 'custom', name: String((current.custom as { name?: string }).name || tl("Stile di questa presentazione")), description: tl("Tema attuale"),
+        colors: ((current.custom as { colors?: Record<string, string> }).colors) || {}, fonts: { heading: 'Inter', body: 'Inter' } } as ThemeChoice
+    : null
+  const all: ThemeChoice[] = [
+    ...(deckOwn ? [deckOwn] : []), ...mine.map(fromUser), ...shared.map(fromUser),
+    ...catalog.map(theme => ({ key: theme.id, name: theme.name, description: theme.description, colors: theme.colors, fonts: theme.fonts })),
+  ]
+  const selected = all.find(choice => choice.key === themeId)
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-4 backdrop-blur-sm" role="dialog" aria-modal="true" aria-label={tl("Tema della presentazione")}
-      onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
-      <div className="flex max-h-[90vh] w-full max-w-3xl flex-col rounded-2xl border border-slate-200 bg-white shadow-2xl">
-        <div className="flex items-start gap-3 border-b border-slate-100 px-5 py-4">
+    <Dialog open onOpenChange={(next) => { if (!next) onClose() }}>
+      <DialogContent size="xl" className="max-h-[90vh] grid-rows-[auto_1fr_auto] overflow-hidden p-0" showClose={false}>
+        <div className="flex items-start gap-3 px-6 pt-5">
           <div>
-            <h3 className="text-lg font-semibold text-slate-900">{tl("Tema della presentazione")}</h3>
-            <p className="text-sm text-slate-500">{tl("Cambia colori e caratteri di tutte le slide. Contenuti e modifiche fatte a mano restano.")}</p>
+            <DialogTitle>{tl("Tema della presentazione")}</DialogTitle>
+            <DialogDescription>{tl("Cambia colori, caratteri e decorazioni di tutte le slide. Contenuti e modifiche fatte a mano restano.")}</DialogDescription>
           </div>
-          <button type="button" onClick={onClose} className="ml-auto rounded-lg p-1.5 text-slate-500 hover:bg-slate-100" aria-label={tl("Chiudi")}><X className="h-4 w-4" /></button>
+          <Button variant="ghost" size="icon" className="ml-auto shrink-0" aria-label={tl("Chiudi")} onClick={onClose}><X className="h-4 w-4" /></Button>
         </div>
-        <div className="grid flex-1 grid-cols-2 gap-3 overflow-y-auto p-5 sm:grid-cols-3">
-          {themes.length === 0 && <Loader2 className="h-5 w-5 animate-spin text-slate-400" />}
-          {themes.map(theme => (
-            <button key={theme.id} type="button" onClick={() => setThemeId(theme.id)}
-              className={`overflow-hidden rounded-xl border text-left ${themeId === theme.id ? 'border-indigo-500 ring-2 ring-indigo-200' : 'border-slate-200 hover:shadow-md'}`}>
-              <div className="flex aspect-video flex-col justify-center gap-1.5 px-4" style={{ background: theme.colors.background }}>
-                <span className="text-sm font-semibold" style={{ color: theme.colors.text, fontFamily: theme.fonts.heading }}>{tl("Titolo della slide")}</span>
-                <span className="h-1 w-8 rounded" style={{ background: theme.colors.accent }} />
-                <span className="text-[11px]" style={{ color: theme.colors.muted, fontFamily: theme.fonts.body }}>{tl("Testo del paragrafo")}</span>
-                <span className="mt-1 h-4 w-16 rounded" style={{ background: theme.colors.primary }} />
+        <div className="min-h-0 space-y-5 overflow-y-auto px-6 pb-2">
+          <section>
+            <div className="mb-2 flex items-center gap-2">
+              <h4 className="m-0 text-sm font-semibold text-[var(--text-primary)]">{tl("I tuoi temi")}</h4>
+              <Button size="sm" variant="ghost" className="ml-auto" onClick={() => setStudio({ theme: null })}><Plus className="mr-1.5 h-4 w-4" />{tl("Nuovo tema")}</Button>
+            </div>
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
+              {deckOwn && <ThemeSwatch choice={deckOwn} selected={themeId === deckOwn.key} onSelect={() => setThemeId(deckOwn.key)} />}
+              {mine.map(item => <ThemeSwatch key={item.id} choice={fromUser(item)} selected={themeId === item.theme_id} onSelect={() => setThemeId(item.theme_id)} onEdit={() => setStudio({ theme: item })} />)}
+              <button type="button" onClick={() => setStudio({ theme: null })}
+                className="flex aspect-[4/3] flex-col items-center justify-center gap-1.5 rounded-[14px] bg-[var(--ds-well)] p-3 text-center text-xs text-[var(--text-secondary)] hover:bg-[var(--ds-control-hover)]">
+                <Plus className="h-5 w-5" />
+                <span className="font-semibold text-[var(--text-primary)]">{tl("Crea un tema")}</span>
+                <span>{tl("da questa presentazione, un PowerPoint, un’immagine o un logo")}</span>
+              </button>
+            </div>
+          </section>
+          {shared.length > 0 && (
+            <section>
+              <h4 className="mb-2 mt-0 text-sm font-semibold text-[var(--text-primary)]">{tl("Condivisi con te")}</h4>
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
+                {shared.map(item => <ThemeSwatch key={item.id} choice={fromUser(item)} selected={themeId === item.theme_id} onSelect={() => setThemeId(item.theme_id)} />)}
               </div>
-              <div className="px-3 py-2">
-                <span className="block text-sm font-semibold text-slate-900">{theme.name}</span>
-                <span className="line-clamp-2 block text-[11px] text-slate-500">{theme.description}</span>
-              </div>
-            </button>
-          ))}
+            </section>
+          )}
+          <section>
+            <h4 className="mb-2 mt-0 text-sm font-semibold text-[var(--text-primary)]">{tl("Template della piattaforma")}</h4>
+            {catalog.length === 0 && <Loader2 className="h-5 w-5 animate-spin text-[var(--text-secondary)]" />}
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
+              {catalog.map(theme => {
+                const choice = all.find(item => item.key === theme.id)!
+                return <ThemeSwatch key={theme.id} choice={choice} selected={themeId === theme.id} onSelect={() => setThemeId(theme.id)} />
+              })}
+            </div>
+          </section>
         </div>
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-slate-100 px-5 py-3 text-xs font-semibold text-slate-700">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 px-6 pb-5 pt-3 text-xs text-[var(--text-primary)]">
           <label className="flex items-center gap-1.5">{tl("Caratteri")}
-            <select value={options.font} onChange={(event) => setOptions({ ...options, font: event.target.value as ThemeOptions['font'] })} className="rounded-md border border-slate-200 px-1.5 py-1 font-normal">
-              {(Object.keys(FONT_LABELS) as ThemeOptions['font'][]).map(key => <option key={key} value={key}>{FONT_LABELS[key]}</option>)}
-            </select>
+            <Select density="compact" className="w-48" value={options.font} onChange={(event) => setOptions({ ...options, font: event.target.value as ThemeOptions['font'] })}>
+              {(Object.keys(FONT_LABELS) as ThemeOptions['font'][]).map(key => <option key={key} value={key}>{key === 'theme' ? tl("Quelli del tema") : FONT_LABELS[key]}</option>)}
+            </Select>
           </label>
           <label className="flex items-center gap-1.5">{tl("Accento")}
-            <ColorPicker value={options.accent || themes.find(t => t.id === themeId)?.colors.accent || '#0891B2'} onChange={(color) => setOptions({ ...options, accent: color })} title={tl("Colore")} />
-            {options.accent && <button type="button" onClick={() => setOptions({ ...options, accent: null })} className="font-semibold text-indigo-600">reset</button>}
+            <ColorPicker value={options.accent || selected?.colors.accent || '#0891B2'} onChange={(color) => setOptions({ ...options, accent: color })} title={tl("Colore")} />
+            {options.accent && <button type="button" onClick={() => setOptions({ ...options, accent: null })} className="font-semibold text-[var(--ds-hl-ink)]">{tl("del tema")}</button>}
           </label>
-          <label className="flex items-center gap-1.5"><input type="checkbox" checked={options.large_text} onChange={(event) => setOptions({ ...options, large_text: event.target.checked })} className="accent-indigo-600" /> {tl("Testo più grande")}</label>
-          <label className="flex items-center gap-1.5"><input type="checkbox" checked={options.slide_numbers} onChange={(event) => setOptions({ ...options, slide_numbers: event.target.checked })} className="accent-indigo-600" /> {tl("Numeri di pagina")}</label>
-          <Button tone="accent" density="compact" className="ml-auto" disabled={applying} onClick={async () => { setApplying(true); try { await onApply(themeId, options) } finally { setApplying(false) } }}>
+          <label className="flex items-center gap-1.5"><input type="checkbox" checked={options.large_text} onChange={(event) => setOptions({ ...options, large_text: event.target.checked })} /> {tl("Testo più grande")}</label>
+          <label className="flex items-center gap-1.5"><input type="checkbox" checked={options.slide_numbers} onChange={(event) => setOptions({ ...options, slide_numbers: event.target.checked })} /> {tl("Numeri di pagina")}</label>
+          <Button className="ml-auto" disabled={applying || !selected} onClick={async () => { setApplying(true); try { await onApply(themeId, options) } finally { setApplying(false) } }}>
             {applying ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> : <Palette className="mr-1.5 h-4 w-4" />} {tl("Applica")}
           </Button>
         </div>
-      </div>
-    </div>
+      </DialogContent>
+      {studio && (
+        <ThemeStudioDialog open theme={studio.theme} deck={deck} onClose={() => setStudio(null)}
+          onSaved={(saved) => { setStudio(null); void loadUserThemes(); setThemeId(saved.theme_id) }}
+          onDeleted={(id) => { setStudio(null); void loadUserThemes(); if (themeId === `user:${id}`) setThemeId('aula') }} />
+      )}
+    </Dialog>
   )
 }

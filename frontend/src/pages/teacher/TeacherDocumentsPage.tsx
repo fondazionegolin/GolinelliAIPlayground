@@ -16,6 +16,7 @@ import { useToast } from '@/components/ui/use-toast'
 import { useQuery } from '@tanstack/react-query'
 import { SlideEditor, SlideBlock, SlideBlockType, SlideSnapOptions, DEFAULT_SLIDE_SNAP_OPTIONS } from '@/components/SlideEditor'
 import { createShapeBlock, applyStyleToBlocks, applyBlockGroupReplacement, blockGroupAssistTarget } from '@/lib/slideBlocks'
+import { arrangeBlocks, groupBlocks, ungroupBlocks, applyTextStyleToSimilar, type ArrangeOp } from '@/lib/slideShapes'
 import { RichTextEditor } from '@/components/RichTextEditor'
 import { UnifiedToolbar } from '@/components/UnifiedToolbar'
 import { DocumentEditorHeader, HeaderExportMenu, HeaderAssistantButton, HeaderIconButton, HeaderPageSetupMenu, HeaderToolDivider } from '@/components/documents/DocumentEditorHeader'
@@ -31,6 +32,8 @@ import { DEFAULT_HEADER_FOOTER, readHeaderFooter, type HeaderFooterConfig } from
 import { applyFormatOperations, type FormatOperation, type FormatRange } from '@/lib/documentFormatOps'
 import { applyWriteProposal, buildAnalysisText, buildPlanStats, buildWritingContext, type WriteProposal } from '@/lib/documentWriting'
 import { SlideLayersPanel } from '@/components/documents/SlideLayersPanel'
+import { SlideImageAdder, SlideLayoutPanel } from '@/components/presentation/SlideLayoutPanel'
+import { applyAgentPatch, type AgentPatch } from '@/lib/presentationStudio'
 import { collectDocumentColors } from '@/components/ui/ColorPicker'
 import PresentationStudio from '@/components/presentation/PresentationStudio'
 import PresentationDeckTools from '@/components/presentation/PresentationDeckTools'
@@ -317,6 +320,7 @@ export default function TeacherDocumentsPage() {
   const [snapOptions, setSnapOptions] = useState<SlideSnapOptions>(DEFAULT_SLIDE_SNAP_OPTIONS)
   const [activeBlockEditor, setActiveBlockEditor] = useState<Editor | null>(null)
   const [layersPanelOpen, setLayersPanelOpen] = useState(false)
+  const [layoutPanelOpen, setLayoutPanelOpen] = useState(false)
   const [slideStyleOpen, setSlideStyleOpen] = useState(false)
 
   // Refs
@@ -377,6 +381,12 @@ export default function TeacherDocumentsPage() {
   const documentFileInputRef = useRef<HTMLInputElement>(null)
 
   const currentSlide = document.slides?.[currentSlideIndex] || { id: 'fallback', title: 'Slide', blocks: [] }
+  /** Layout editor / «+» image: the server returns the whole re-rendered slide (new block ids). */
+  const replaceStudioSlide = (next: StudioSlide) => {
+    setDocument(current => ({ ...current, slides: current.slides.map(slide => slide.id === next.id ? { ...slide, ...next } as typeof slide : slide) }))
+    setSelectedBlockId(null)
+    setSelectedBlockIds([])
+  }
   const selectedBlock = currentSlide.blocks.find(b => b.id === selectedBlockId)
   const documentAssistContext: DocumentAssistContext | null = (() => {
     if (mode === 'document') {
@@ -506,6 +516,17 @@ export default function TeacherDocumentsPage() {
     const clientContext = proposal.client_context && typeof proposal.client_context === 'object'
       ? proposal.client_context as Record<string, unknown>
       : {}
+    // Slide agent: order + changed/new slides + deck theme/title, applied in place (the user stays on their slide).
+    if (proposal.kind === 'deck_patch' && proposal.patch && typeof proposal.patch === 'object') {
+      const patch = proposal.patch as AgentPatch
+      setDocument((current) => {
+        const slides = applyAgentPatch(current.slides, patch as AgentPatch)
+        return { ...current, slides, title: patch.title?.trim() ? patch.title : current.title, theme: patch.theme ?? current.theme }
+      })
+      setCurrentSlideIndex((index) => Math.max(0, Math.min(index, patch.order.length - 1)))
+      setSelectedBlockId(null)
+      return
+    }
     if (proposal.kind === 'write' && editor && typeof proposal.html === 'string') {
       applyWriteProposal(editor, proposal as unknown as WriteProposal)
       setDocumentSelection(null)
@@ -1745,6 +1766,17 @@ export default function TeacherDocumentsPage() {
     setDocument(prev => ({ ...prev, slides: newSlides }))
   }
 
+  const selectedIdsForArrange = () => selectedBlockIds.length ? selectedBlockIds : selectedBlockId ? [selectedBlockId] : []
+  const arrangeSelection = (op: ArrangeOp) =>
+    updateSlideBlocks(arrangeBlocks(currentSlide.blocks, selectedIdsForArrange(), op, FORMAT_DIMENSIONS[document.format]))
+  const groupSelection = () => updateSlideBlocks(groupBlocks(currentSlide.blocks, selectedIdsForArrange()))
+  const ungroupSelection = () => updateSlideBlocks(ungroupBlocks(currentSlide.blocks, selectedIdsForArrange()))
+  const applyStyleToSimilarSlides = (blockId: string, scope: 'layout' | 'deck') => {
+    const { slides, changed } = applyTextStyleToSimilar(document.slides, currentSlide.id, blockId, scope, withSlideBlocks)
+    if (changed) setDocument(prev => ({ ...prev, slides }))
+    toast({ title: changed ? `${tl("Stile applicato a")} ${changed} ${changed === 1 ? tl("testo") : tl("testi")}` : tl("Nessun testo simile da aggiornare") })
+  }
+
   const addSlideBlock = (type: SlideBlockType) => {
     const dims = FORMAT_DIMENSIONS[document.format]
     let newBlock: Block
@@ -2348,7 +2380,7 @@ export default function TeacherDocumentsPage() {
                   />
                 </>
               )}
-              {(mode === 'document' || mode === 'slides') && (
+              {mode === 'document' && (
                 <>
                   <HeaderToolDivider />
                   {!authenticatedMode && <HeaderAssistantButton open={documentAgentOpen} onClick={() => setDocumentAgentOpen(value => !value)} label={isEnglish ? 'Assistant' : 'Assistente'} />}
@@ -2422,7 +2454,13 @@ export default function TeacherDocumentsPage() {
             onAIAssistAnchorChange={setAiPanelAnchor}
             layersPanelOpen={layersPanelOpen}
             onToggleLayersPanel={() => setLayersPanelOpen(v => !v)}
+            layoutPanelOpen={layoutPanelOpen}
+            onToggleLayoutPanel={mode === 'slides' ? () => setLayoutPanelOpen(v => !v) : undefined}
+            trailing={mode === 'slides' && !authenticatedMode ? <HeaderAssistantButton open={documentAgentOpen} onClick={() => setDocumentAgentOpen(value => !value)} label={isEnglish ? 'Assistant' : 'Assistente'} /> : undefined}
             onOpenSlideStyle={mode === 'slides' ? () => setSlideStyleOpen(true) : undefined}
+            onArrangeBlocks={mode === 'slides' ? arrangeSelection : undefined}
+            onGroupBlocks={mode === 'slides' ? groupSelection : undefined}
+            onUngroupBlocks={mode === 'slides' ? ungroupSelection : undefined}
           />
         </div>
         )}
@@ -2737,6 +2775,7 @@ export default function TeacherDocumentsPage() {
                       blocks={currentSlide.blocks}
                       backgroundColor={currentSlide.backgroundColor}
                       onChange={updateSlideBlocks}
+                      onApplyStyleToSimilar={applyStyleToSimilarSlides}
                       selectedBlockId={selectedBlockId}
                       onSelectBlock={setSelectedBlockId}
                       selectedBlockIds={selectedBlockIds}
@@ -2757,6 +2796,17 @@ export default function TeacherDocumentsPage() {
                       }))}
                     />
                   </div>
+                  {mode === 'slides' && currentSlide.id !== 'fallback' && (
+                    <SlideImageAdder
+                      slide={currentSlide as StudioSlide}
+                      index={currentSlideIndex}
+                      theme={document.theme}
+                      dims={FORMAT_DIMENSIONS[document.format]}
+                      deckTitle={document.title}
+                      scale={scale}
+                      onApply={replaceStudioSlide}
+                    />
+                  )}
                </div>
              )}
 
@@ -2842,6 +2892,17 @@ export default function TeacherDocumentsPage() {
                 onInitialPromptSent={() => setAgentInitialPrompt(undefined)}
               />
             </>
+          )}
+          {layoutPanelOpen && mode === 'slides' && currentSlide.id !== 'fallback' && (
+            <SlideLayoutPanel
+              slide={currentSlide as StudioSlide}
+              index={currentSlideIndex}
+              theme={document.theme}
+              dims={FORMAT_DIMENSIONS[document.format]}
+              deckTitle={document.title}
+              onApply={replaceStudioSlide}
+              onClose={() => setLayoutPanelOpen(false)}
+            />
           )}
           {layersPanelOpen && mode === 'slides' && (
             <div className="flex w-[260px] shrink-0 flex-col border-l border-slate-200 bg-white">

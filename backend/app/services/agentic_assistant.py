@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from app.services import platform_actions
 from app.services.dataflow_forecast import TIME_NAME
-from app.services.agentic_runtime import FOR_EACH_NODE, NODE_REGISTRY, student_node_allowed, _edge_port, _forward_graph, _is_flow_type, _loop_groups, validate_graph
+from app.services.agentic_runtime import FOR_EACH_NODE, LOOP_NODE, LOOP_PORT, NODE_REGISTRY, REPEAT_FALSE_TEXT, student_node_allowed, _edge_port, _forward_graph, _is_flow_type, _loop_groups, validate_graph
 
 MAX_NODES = 40
 NODE_GAP = 110
@@ -823,8 +823,22 @@ def lint_graph(graph: dict[str, Any]) -> list[dict[str, Any]]:
     except ValueError as exc:
         return [_issue("error", None, str(exc))]
     issues: list[dict[str, Any]] = []
+    node_by_id = {node["instanceId"]: node for node in graph["nodes"]}
     connected = {(edge["to"], _edge_port(edge, "target")) for edge in graph["edges"]}
+    repeat_nodes = {edge["from"] for edge in graph["edges"] if _edge_port(edge, "source") == LOOP_PORT}
     used_sources = {edge["from"] for edge in graph["edges"]}
+    for edge in graph["edges"]:
+        source, target = node_by_id[edge["from"]], node_by_id[edge["to"]]
+        if (source["id"] == "platform.images" and target["id"] == "chatbot.say"
+                and _edge_port(edge, "source") in {"data_uri", "image_data"} and _edge_port(edge, "target") == "value"):
+            issues.append(_issue("error", target["instanceId"], "La chat mostra già l'immagine generata. Collega l'uscita dell'immagine all'ingresso «In» del Messaggio, così il nodo prosegue senza copiare il testo base64 nell'output visibile."))
+        if (source["id"] == "chatbot.say" and _edge_port(edge, "source") == "next"
+                and target["id"] == LOOP_NODE and target["instanceId"] in repeat_nodes
+                and (target.get("config") or {}).get("mode") == "vero_falso"
+                and (source["instanceId"], "value") not in connected):
+            message = str((source.get("config") or {}).get("message", "")).strip()
+            if "$" not in message and message.lower() not in REPEAT_FALSE_TEXT:
+                issues.append(_issue("error", target["instanceId"], "Il messaggio fisso fa scattare sempre «Condizione ok». Collega alla condizione la risposta dell'utente o il risultato di un controllo, così il flusso può imboccare «Ripeti»."))
     for node in graph["nodes"]:
         config = node.get("config") or {}
         title = node.get("label") or NODE_REGISTRY[node["id"]]["label"]
@@ -895,6 +909,8 @@ COMPOSITION_RULES = [
     "Un ingresso dati accetta UN solo arco; le porte di uscita possono alimentare più nodi dati.",
     "Tipi: un'uscita si collega a un ingresso dello stesso tipo, oppure se uno dei due è ANY. TABLE→TABLE, MODEL→MODEL, ecc.",
     "Il grafo è aciclico. L'unico arco all'indietro è la porta «repeat» di control.repeat_until (solo nei dialoghi chatbot).",
+    "Per un dialogo che ripete un'azione finché l'utente decide di uscire, dopo l'azione usa chatbot.ask per chiedere se continuare e collega la sua risposta a control.repeat_until.value (mode uguale, expected con la parola di uscita). Collega repeat alla prima domanda e ok/exhausted a messaggi finali senza uscite. Un messaggio di conferma non è una condizione: in vero_falso un normale testo non vuoto esce subito da ok.",
+    "La chat mostra le immagini di platform.images a ogni visita allo stesso nodo. Per proseguire dopo la generazione collega data_uri alla porta trigger del passo successivo. Non collegare data_uri o image_data a chatbot.say.value.",
     "Per ripetere un'azione su ogni riga di una tabella: tabella → loop.for_each → nodi del corpo → loop.collect. Un solo loop.collect per ogni loop.for_each, niente cicli annidati.",
     "I nodi del corpo di un ciclo leggono loop.for_each.value (cella della colonna scelta), .row (riga intera) o .index.",
     "I risultati di un ciclo si leggono da loop.collect.results (lista) o .table; i nodi a valle di loop.collect partono a ciclo concluso.",

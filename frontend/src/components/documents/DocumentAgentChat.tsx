@@ -3,7 +3,7 @@ import { usePromptHistory } from '@/hooks/usePromptHistory'
 import { useAutoGrow } from '@/hooks/useAutoGrow'
 import { Bot, Check, ImageIcon, Loader2, MousePointer2, Sparkles, Undo2 } from '@/components/icons'
 import { VoiceRecorder } from '@/components/VoiceRecorder'
-import { generateDeckImages, pendingImageSlots, presentationStudioApi, type DeckTheme, type SlideStyleSpec, type StudioSlide } from '@/lib/presentationStudio'
+import { generateDeckImages, pendingImageSlots, presentationStudioApi, streamSlideAgent, type AgentEvent, type AgentPatch, type DeckTheme, type SlideStyleSpec, type StudioSlide } from '@/lib/presentationStudio'
 import { llmApi } from '@/lib/api'
 import { useServerHealth } from '@/components/ServerHealthIndicator'
 import type { FormatOperation } from '@/lib/documentFormatOps'
@@ -47,6 +47,9 @@ type ChatMessage = {
   content: string
   kind?: 'message' | 'agent_step'
   agentName?: string
+  /** Slide agent: what «Occhio» saw (contact sheet of the rendered slides) and the problems the reviewer found. */
+  previewImage?: string
+  issues?: string[]
   proposal?: Proposal
   beforePreview?: string
   /** The slides this proposal would change, before and after, captured when it arrived. */
@@ -102,6 +105,7 @@ type Props = {
 
 /** Slides of a slide/presentation proposal, to find the image slots it asks to generate. */
 function proposalSlides(proposal: Proposal): StudioSlide[] {
+  if (proposal.kind === 'deck_patch' && proposal.patch && typeof proposal.patch === 'object') return (proposal.patch as AgentPatch).slides
   if (proposal.replacement_slide && typeof proposal.replacement_slide === 'object') return [proposal.replacement_slide as StudioSlide]
   const deck = proposal.replacement_presentation as { slides?: StudioSlide[] } | undefined
   return Array.isArray(deck?.slides) ? deck.slides : []
@@ -229,6 +233,65 @@ export default function DocumentAgentChat({ context, selectionContext, presentat
       }
     }
     throw new Error('No response')
+  }
+
+  const agentAbortRef = useRef<AbortController | null>(null)
+  useEffect(() => () => agentAbortRef.current?.abort(), [])
+
+  /**
+   * Slides and whole decks go to the slide agent: it plans structural operations (layouts, split/merge, images,
+   * theme), applies them, renders the slides, looks at them and fixes what it sees (up to 3 rounds), streaming each
+   * step. The result is one reviewable proposal (a deck patch) with before/after previews.
+   */
+  const runSlideAgent = async (prompt: string, target: DocumentAssistContext) => {
+    if (!currentSlides?.length) return generate(prompt, target)
+    setLoading(true)
+    const selectedIds = Array.isArray(target.target.selected_slide_ids)
+      ? (target.target.selected_slide_ids as unknown[]).filter((id): id is string => typeof id === 'string') : []
+    const scope = target.kind === 'slide' ? 'slide' : selectedIds.length > 1 ? 'selection' : 'deck'
+    const history = messages.filter(m => !m.kind || m.kind === 'message').slice(-6).map(m => ({ role: m.role, content: m.content.slice(0, 600) }))
+    const controller = new AbortController()
+    agentAbortRef.current = controller
+    let done = false
+    try {
+      await streamSlideAgent({
+        prompt, title: String(documentContext.title || ''), slides: currentSlides, theme: deckTheme ?? null,
+        dims: dims || { width: 960, height: 540 }, scope,
+        current_slide_id: currentSlides[Math.max(0, Math.min(currentSlides.length - 1, currentSlideIndex ?? 0))]?.id ?? null,
+        selected_slide_ids: selectedIds, history, rounds: 3,
+      }, (event: AgentEvent) => {
+        if (event.type === 'step') setRetryNotice(event.label)
+        else if (event.type === 'plan') {
+          pushAssistant(event.text || tl("Piano pronto"), { kind: 'agent_step', agentName: tl("Regista · giro {0}", event.round) })
+        } else if (event.type === 'applied' && event.steps.length) {
+          pushAssistant(event.steps.join('\n'), { kind: 'agent_step', agentName: tl("Modifiche · giro {0}", event.round) })
+        } else if (event.type === 'review') {
+          pushAssistant(event.summary || (event.verdict === 'ok' ? tl("Le slide si leggono bene.") : tl("Qualcosa va sistemato.")), {
+            kind: 'agent_step', agentName: tl("Revisore · giro {0}", event.round),
+            previewImage: event.preview || undefined,
+            issues: event.issues.map(issue => `${issue.slide_index + 1}. ${issue.message}`),
+          })
+        } else if (event.type === 'done') {
+          done = true
+          const patch = event.patch
+          const proposal: Proposal | undefined = patch && (patch.slides.length || patch.deleted.length || patch.theme || patch.title)
+            ? { kind: 'deck_patch', patch, client_context: {} } : undefined
+          pushAssistant(event.message || (proposal ? tl("Ecco la proposta.") : tl("Non c’era nulla da cambiare.")), {
+            proposal,
+            beforePreview: target.beforePreview,
+            slidePairs: proposal ? slideProposalPairs(proposal, currentSlides, currentSlideIndex) ?? undefined : undefined,
+            status: 'pending',
+          })
+        }
+      }, controller.signal)
+    } catch (error: any) {
+      if (error?.name !== 'AbortError') pushAssistant(error?.message || tl("Non riesco a preparare la modifica in questo momento."))
+    } finally {
+      if (!done && controller.signal.aborted) pushAssistant(tl("Interrotto: la presentazione non è stata modificata."))
+      agentAbortRef.current = null
+      setRetryNotice('')
+      setLoading(false)
+    }
   }
 
   const pushAssistant = (content: string, extra: Partial<ChatMessage> = {}) =>
@@ -479,6 +542,7 @@ export default function DocumentAgentChat({ context, selectionContext, presentat
     setInput('')
     setMessages((current) => [...current, { id: crypto.randomUUID(), role: 'user', content: prompt }])
     if (isDocument && (activeContext.kind === 'document' || activeContext.kind === 'selected_text')) await interpret(prompt, activeContext)
+    else if (!isDocument && (activeContext.kind === 'slide' || activeContext.kind === 'presentation')) await runSlideAgent(prompt, activeContext)
     else await generate(prompt, activeContext)
   }
 
@@ -562,7 +626,15 @@ export default function DocumentAgentChat({ context, selectionContext, presentat
           if (message.kind === 'agent_step') return (
             <div key={message.id} className="rounded-xl border border-sky-200 bg-sky-50 px-3 py-2.5">
               <p className="mb-1 text-[10px] font-semibold text-sky-700">{message.agentName || tl("Agente")}</p>
-              <p className="text-xs leading-5 text-slate-700">{message.content}</p>
+              <p className="whitespace-pre-wrap text-xs leading-5 text-slate-700">{message.content}</p>
+              {message.issues && message.issues.length > 0 && (
+                <ul className="mt-1.5 list-disc space-y-0.5 pl-4 text-[11px] leading-4 text-slate-600">{message.issues.slice(0, 6).map(issue => <li key={issue}>{issue}</li>)}</ul>
+              )}
+              {message.previewImage && (
+                <a href={message.previewImage} target="_blank" rel="noreferrer" className="mt-2 block overflow-hidden rounded-lg bg-white" title={tl("Le slide come le ha viste il revisore")}>
+                  <img src={message.previewImage} alt={tl("Anteprima delle slide renderizzate")} className="w-full" />
+                </a>
+              )}
             </div>
           )
           const isUser = message.role === 'user'
@@ -684,7 +756,7 @@ export default function DocumentAgentChat({ context, selectionContext, presentat
             </AssistantBubble>
           )
         })}
-        {loading && <div className="flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs font-medium text-amber-900"><Loader2 className="h-4 w-4 animate-spin" />{retryNotice || (isDocument ? tl("Sto lavorando sul documento… i testi lunghi richiedono un po’ di tempo") : activeContext && isImageBlockTarget(activeContext) ? tl("Sto preparando l’immagine… può richiedere fino a un minuto") : tl("Gli agenti stanno preparando la proposta…"))}</div>}
+        {loading && <div className="flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs font-medium text-amber-900"><Loader2 className="h-4 w-4 animate-spin" />{agentAbortRef.current && <button type="button" onClick={() => agentAbortRef.current?.abort()} className="order-last ml-auto shrink-0 rounded-lg px-2 py-0.5 text-[11px] font-semibold hover:bg-amber-100">{tl("Interrompi")}</button>}{retryNotice || (isDocument ? tl("Sto lavorando sul documento… i testi lunghi richiedono un po’ di tempo") : activeContext && isImageBlockTarget(activeContext) ? tl("Sto preparando l’immagine… può richiedere fino a un minuto") : tl("Gli agenti stanno preparando la proposta…"))}</div>}
         <div ref={bottomRef} />
       </AssistantLog>
 

@@ -25,6 +25,7 @@ class TaskType(str, enum.Enum):
     PRESENTATION = "presentation"
     STUDENT_SUBMISSION = "student_submission"  # Document submitted by student
     UDA = "uda"  # Unità Didattica — class-level container task
+    WRITING = "writing"  # Tema written in «Scrittura autenticata»: handed in by sealing the draft
 
 
 class Task(Base):

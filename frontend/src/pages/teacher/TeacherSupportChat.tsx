@@ -39,7 +39,7 @@ import { Button } from '@/components/ui/button'
 import {
   Send, Paperclip, X, Trash2, Plus, File, Image as ImageIcon, Loader2,
   Headphones, Database, Download, ChevronDown, ChevronRight, Edit3, Check, MessageCircle,
-  FileText, CheckSquare, MessageSquare, Settings, RotateCcw, BarChart2, Layout,
+  FileText, CheckSquare, PencilLine, MessageSquare, Settings, RotateCcw, BarChart2, Layout,
   Video, ScanText, Youtube, PanelRightClose, Square, History, Brain, Globe, Bot
 } from '@/components/icons'
 import TeacherMemoryModal from '@/components/teacher/TeacherMemoryModal'
@@ -82,6 +82,9 @@ import { PASTEL_SURFACES } from '@/design/themes/pastelSurfaces'
 import { useUiThemeStore } from '@/stores/uiTheme'
 import { SidebarCollapseButton, SidebarRail } from '@/components/SidebarRail'
 import { tl } from '@/i18n/tl'
+import { WritingTaskChatCard, type WritingTaskDraft } from '@/components/tasks/WritingTaskChatCard'
+import { authenticatedWritingApi } from '@/lib/authenticatedWriting'
+import { parseWordLimit } from '@/lib/writingTask'
 import { imagesPromptHint } from '@/lib/docMarkdown'
 
 // Constants
@@ -93,6 +96,7 @@ const AGENT_MODES = [
   // { id: 'web_search', label: 'Web Search' },  // Hidden - not mature yet
   { id: 'report', label: 'Report' },
   { id: 'quiz', label: tl("Quiz") },
+  { id: 'tema', label: tl("Tema") },
   { id: 'image', label: tl("Immagine") },
   { id: 'ocr', label: 'OCR' },
   { id: 'dataset', label: 'Dataset' },
@@ -105,7 +109,7 @@ const AGENT_MODES = [
 
 // Explicitly include hidden modes in type even though they're hidden from UI
 type AgentMode = typeof AGENT_MODES[number]['id'] | 'web_search' | 'brochure' | 'dispensa'
-type PublishContentType = 'quiz' | 'dataset' | 'lesson'
+type PublishContentType = 'quiz' | 'dataset' | 'lesson' | 'writing'
 type EditableContentType = 'quiz' | 'lesson'
 // Width below which the chat history sidebar auto-collapses.
 // Increase this value if you want earlier collapse.
@@ -170,6 +174,8 @@ interface Message {
   protocol?: ProtocolState
   calendar?: CalendarAgentState
   handoff?: PlatformHandoff
+  /** «Tema» mode: the prompt as it stands after this answer. */
+  writingTask?: WritingTaskDraft
   timestamp: Date
   provider?: string
   model?: string
@@ -477,6 +483,19 @@ function isCalendarRequest(text: string) {
     || /\b(?:calendarizza\w*|ripianifica\w*)\b/i.test(text)
 }
 
+/**
+ * Asking for a «tema» (writing assignment) enters the «Tema» mode right away: «crea tema», «crea un tema
+ * argomentativo», «compito di scrittura», «prepara una traccia per un tema», «modalità tema». «Il tema della
+ * presentazione» / «sul tema di…» (topic, slide theme) does not.
+ */
+function isWritingTaskRequest(text: string) {
+  const t = text.toLowerCase()
+  if (/\bmodalit[àa]\s+tema\b/.test(t)) return true
+  if (/\bcompit[oi]\s+(?:di\s+)?(?:scrittura|produzione\s+scritta)\b/.test(t)) return true
+  if (/\btracci[ae]\s+(?:per|di)\s+(?:un\s+)?tema\b/.test(t)) return true
+  return /\b(?:crea\w*|prepar\w*|gener\w*|assegn\w*|fammi|fai|propon\w*|scrivi(?:mi)?|imposta)\s+(?:(?:un|una|il|nuovo|breve|altro|piccolo)\s+){0,2}tem[ai]\b(?!\s+(?:del|dell|della|dello|dei|degli|delle|di)\b)/.test(t)
+}
+
 function ConversationHistoryCard({ conversation, selected, hasDocument, locale, onOpen, onDelete }: {
   conversation: Conversation
   selected: boolean
@@ -551,7 +570,8 @@ function TeacherSupportChatBase({ onMinimize, onClose, sidebarMode = false, dock
   const [pendingUserMessage, setPendingUserMessage] = useState<Message | null>(null)
   const submissionRef = useRef<ChatSubmission | null>(null)
   const isBusy = isLoading || isSubmitting
-  const visibleMessages = messages.filter(message => message.role !== 'assistant' || message.content.trim() || message.attachments?.length || message.podcast || message.protocol || message.calendar || message.handoff)
+  const latestWritingTaskId = [...messages].reverse().find(message => message.writingTask)?.id
+  const visibleMessages = messages.filter(message => message.role !== 'assistant' || message.content.trim() || message.attachments?.length || message.podcast || message.protocol || message.calendar || message.handoff || message.writingTask)
   const displayedMessages = pendingUserMessage ? [...visibleMessages, pendingUserMessage] : visibleMessages
   const activeGenerationAbortRef = useRef<AbortController | null>(null)
   const lastEscapeKeyAtRef = useRef(0)
@@ -1027,6 +1047,7 @@ function TeacherSupportChatBase({ onMinimize, onClose, sidebarMode = false, dock
             protocol: m.protocol,
             calendar: m.calendar || undefined,
             handoff: m.handoff || undefined,
+            writingTask: m.writing_task || undefined,
             attachments: attachmentsFromContentJson(m.attachments_json),
           }))
           const localMessageCount = cachedMessages?.length || 0
@@ -1104,6 +1125,7 @@ function TeacherSupportChatBase({ onMinimize, onClose, sidebarMode = false, dock
           protocol: m.protocol,
           calendar: m.calendar || undefined,
           handoff: m.handoff || undefined,
+          writingTask: m.writing_task || undefined,
           attachments: attachmentsFromContentJson(m.attachments_json),
         }))
         setMessages(prev => [...older, ...prev])
@@ -2197,6 +2219,7 @@ function TeacherSupportChatBase({ onMinimize, onClose, sidebarMode = false, dock
       if (/\*\*Brochure (generata|aggiornata)/.test(m.content)) push('brochure', `${doc?.type === 'brochure' ? `${doc.title} · ` : ''}${when}`)
       if (/\*\*Dispensa (generata|aggiornata)/.test(m.content)) push('dispensa', `${doc?.type === 'dispensa' ? `${doc.title} · ` : ''}${when}`)
       if (m.content.includes('```quiz')) push('quiz', when)
+      if (m.writingTask) push('writing_task', `v${m.writingTask.version ?? 1} · ${m.writingTask.title} · ${when}`)
     })
     return found
   }
@@ -2308,6 +2331,38 @@ function TeacherSupportChatBase({ onMinimize, onClose, sidebarMode = false, dock
     } finally { if (submissionRef.current === request) { setIsLoading(false); setStreamingStatus(null) } }
   }
 
+  // «Tema» mode: every message refines the prompt of a writing task (saved in the conversation); the card assigns it.
+  const startWritingTask = async (prompt: string, request: ChatSubmission) => {
+    request.controller.signal.throwIfAborted()
+    setIsLoading(true)
+    setStreamingStatus(tl('Preparo la traccia del tema…'))
+    if (agentMode !== 'tema') setAgentMode('tema')
+    try {
+      const convId = await ensureConversation(prompt, request.controller.signal)
+      if (!convId) throw new Error(tl('Non riesco ad aprire la conversazione. Riprova.'))
+      const { data } = await authenticatedWritingApi.promptChat({ request: prompt, conversation_id: convId, session_id: activeTeacherSessionId() }, request.controller.signal)
+      request.controller.signal.throwIfAborted()
+      const now = new Date()
+      const newMessages: Message[] = [
+        data.user_message
+          ? { id: data.user_message.id, role: 'user', content: data.user_message.content, timestamp: new Date(data.user_message.created_at) }
+          : { id: request.message.id, role: 'user', content: prompt, timestamp: request.message.timestamp },
+        data.assistant_message
+          ? { id: data.assistant_message.id, role: 'assistant', content: data.assistant_message.content, writingTask: data.assistant_message.writing_task, timestamp: new Date(data.assistant_message.created_at) }
+          : { id: `tema-a-${now.getTime()}`, role: 'assistant', content: data.content, writingTask: data.writing_task, timestamp: now },
+      ]
+      request.committed = true
+      setPendingUserMessage(null)
+      if (currentConversationId_ref.current === convId) setMessages(prev => [...prev, ...newMessages])
+      conversationCacheRef.current = { ...conversationCacheRef.current, [convId]: [...(conversationCacheRef.current[convId] || []), ...newMessages] }
+      setConversationCache(conversationCacheRef.current)
+    } catch (error: any) {
+      if (request.controller.signal.aborted) return
+      const detail = error?.response?.data?.detail
+      toast({ title: tl('Tema'), description: typeof detail === 'string' ? detail : tl('Non sono riuscito a preparare la traccia. Riprova.'), variant: 'destructive' })
+    } finally { if (submissionRef.current === request) { setIsLoading(false); setStreamingStatus(null) } }
+  }
+
   // Agentic hand-off: the request belongs to a platform section (Presentation Studio, Vibe Lab, ML Lab, notebooks...).
   // The chat shows a first reading of it with an "open" card instead of improvising the artifact in the conversation.
   const activeTeacherSessionId = () => {
@@ -2398,6 +2453,7 @@ function TeacherSupportChatBase({ onMinimize, onClose, sidebarMode = false, dock
         return await startPodcast(text || tl('Crea un podcast dai documenti allegati'), request)
       }
       if (agentMode === 'default' && text && isCalendarRequest(text)) return await startCalendarAgent(text, request)
+      if (text && (agentMode === 'tema' || agentMode === 'default' && isWritingTaskRequest(text))) return await startWritingTask(text, request)
       if (agentMode === 'default' && isDeepResearchRequest(text)) {
         return await send('deep_research', false, { tool: 'deep_research', action: 'create', top: 'deep_research', confidence: 1, alternatives: [], routed: true })
       }
@@ -2409,7 +2465,7 @@ function TeacherSupportChatBase({ onMinimize, onClose, sidebarMode = false, dock
         try {
           const response = await llmApi.decideTool(
             attachedFiles.length ? `${text}\nDocumenti allegati: ${attachedFiles.map(f => f.file.name).join(', ')}` : text,
-            ['image', 'presentation', 'brochure', 'dispensa', 'html_page', 'quiz', 'dataset', 'podcast', 'deep_research', 'teaching_protocol', 'calendar', ...HANDOFF_TARGETS, ...TEACHER_ONLY_TARGETS],
+            ['image', 'presentation', 'brochure', 'dispensa', 'html_page', 'quiz', 'dataset', 'podcast', 'deep_research', 'teaching_protocol', 'calendar', 'writing_task', ...HANDOFF_TARGETS, ...TEACHER_ONLY_TARGETS],
             collectRoutingArtifacts(),
             messages.slice(-4).map(m => ({ role: m.role, content: m.content })),
             request.controller.signal,
@@ -2428,6 +2484,7 @@ function TeacherSupportChatBase({ onMinimize, onClose, sidebarMode = false, dock
           }
           setStreamingStatus(tl('Preparo la risposta…'))
           if (data.tool === 'calendar') return await startCalendarAgent(text, request)
+          if (data.tool === 'writing_task' && data.action !== 'ask_about') return await startWritingTask(text, request)
           // New deck/document/lab project -> the section that does it. A deck built from attached files stays in the chat.
           if (isHandoffTarget(data.tool) && data.action === 'create' && !(data.tool === 'presentation' && attachedFiles.length > 0)) {
             return await startHandoff(data.tool, text, request)
@@ -3348,6 +3405,9 @@ REGOLE IMPORTANTI:
     if (mode === 'quiz') {
       return tl("Sei in modalità **Quiz**. Descrivi il quiz che vuoi generare: argomento, numero di domande, quante a risposta multipla e quante a risposta aperta, livello di difficoltà.")
     }
+    if (mode === 'tema') {
+      return tl("Sei in modalità **Tema**. Descrivi il tema da assegnare: argomento, classe, tipo di testo (narrativo, argomentativo…) ed eventuale lunghezza, per esempio «entro 300 parole». Preparo la traccia, la puoi modificare continuando a scrivere e poi assegnarla alla classe: gli studenti la svolgono in Scrittura autenticata.")
+    }
     if (mode === 'ocr') {
       return tl("Sei in modalità **OCR**. Allega una foto nitida dell elaborato a mano: genererò una trascrizione automatica locale, pronta da copiare o usare come base per correzione e feedback.")
     }
@@ -3442,6 +3502,12 @@ REGOLE IMPORTANTI:
         taskType = 'quiz'
         title = publishModal.data.title || tl("Nuovo Quiz")
         description = publishModal.data.description || description
+      } else if (publishModal.type === 'writing') {
+        const prompt = String(publishModal.data?.prompt || '').trim()
+        contentJson = JSON.stringify({ type: 'writing', text: prompt, word_limit: parseWordLimit(prompt) })
+        taskType = 'writing'
+        title = publishModal.data?.title || tl("Tema")
+        description = ''
       } else if (publishModal.type === 'lesson') {
         contentJson = JSON.stringify({
           type: 'lesson',
@@ -4040,6 +4106,14 @@ REGOLE IMPORTANTI:
                               )}
                               {msg.podcast && <PodcastPanel messageId={msg.id} state={msg.podcast} onUpdate={message => updatePodcastMessage(message)} />}
                               {msg.calendar && <CalendarAgentCard state={msg.calendar} />}
+                              {msg.writingTask && (
+                                <WritingTaskChatCard
+                                  task={msg.writingTask}
+                                  latest={msg.id === latestWritingTaskId}
+                                  onAssign={() => { setPublishMode('published'); setPublishModal({ isOpen: true, type: 'writing', data: msg.writingTask }) }}
+                                  onSaveDraft={() => { setPublishMode('draft'); setPublishModal({ isOpen: true, type: 'writing', data: msg.writingTask }) }}
+                                />
+                              )}
                               {msg.handoff && <PlatformHandoffCard handoff={msg.handoff} onOpen={openHandoff} disabledReason={handoffBlocker(msg.handoff)} />}
                               {msg.protocol && <TeachingProtocolPanel messageId={msg.id} state={msg.protocol}
                                 onUpdate={message => updateProtocolMessage(message)}
@@ -4479,6 +4553,8 @@ REGOLE IMPORTANTI:
                                       ? <FileText className="h-3.5 w-3.5" />
                                       : m.id === 'quiz'
                                         ? <CheckSquare className="h-3.5 w-3.5" />
+                                      : m.id === 'tema'
+                                        ? <PencilLine className="h-3.5 w-3.5" />
                                           : m.id === 'image'
                                             ? <ImageIcon className="h-3.5 w-3.5" />
                                             : m.id === 'ocr'
@@ -4556,6 +4632,8 @@ REGOLE IMPORTANTI:
                                       ? <FileText className="h-3.5 w-3.5" />
                                       : m.id === 'quiz'
                                         ? <CheckSquare className="h-3.5 w-3.5" />
+                                      : m.id === 'tema'
+                                        ? <PencilLine className="h-3.5 w-3.5" />
                                           : m.id === 'image'
                                             ? <ImageIcon className="h-3.5 w-3.5" />
                                             : m.id === 'ocr'
@@ -4778,7 +4856,7 @@ REGOLE IMPORTANTI:
               </div>
 
               <p className="text-sm text-slate-600 mb-6">
-                {tl("Scegli la sessione e la modalita di pubblicazione per")} {publishModal.type === 'quiz' ? tl("questo quiz") : publishModal.type === 'lesson' ? tl("questa lezione") : tl("questo dataset")}.
+                {tl("Scegli la sessione e la modalita di pubblicazione per")} {publishModal.type === 'quiz' ? tl("questo quiz") : publishModal.type === 'writing' ? tl("questo tema") : publishModal.type === 'lesson' ? tl("questa lezione") : tl("questo dataset")}.
               </p>
 
               <div className="mb-5 rounded-lg border border-slate-200 p-3">

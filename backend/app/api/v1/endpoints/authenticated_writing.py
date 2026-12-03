@@ -18,9 +18,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import get_current_student, get_current_teacher, get_db
 from app.core.permissions import teacher_can_access_session
 from app.models.document_draft import AuthenticatedWritingBatch, DocumentDraft
-from app.models.session import SessionStudent
+from app.models.session import Session, SessionStudent
+from app.models.task import Task, TaskStatus, TaskSubmission, TaskType
 from app.models.user import User
+from app.realtime.gateway import notify_session_teacher, sio
 from app.services import authenticated_writing as aw
+from app.services.credit_service import credit_service
+from app.services.llm_service import llm_service
 
 router = APIRouter()
 Db = Annotated[AsyncSession, Depends(get_db)]
@@ -47,6 +51,7 @@ def draft_out(draft: DocumentDraft) -> dict:
         "session_id": str(draft.session_id) if draft.session_id else None,
         "created_at": draft.created_at.isoformat(), "updated_at": draft.updated_at.isoformat(),
         "authenticated": True, "sealed_at": draft.sealed_at.isoformat() if draft.sealed_at else None,
+        "task_id": str(draft.task_id) if draft.task_id else None,
     }
 
 
@@ -115,7 +120,40 @@ async def _seal(db: AsyncSession, draft: DocumentDraft) -> dict:
     draft.seal_json = json.dumps(payload, ensure_ascii=False)
     await db.commit()
     await db.refresh(draft)
+    if draft.task_id and draft.owner_student_id:
+        await _hand_in(db, draft, payload.get("code"))
     return await _report(db, draft)
+
+
+async def _hand_in(db: AsyncSession, draft: DocumentDraft, seal_code: str | None) -> None:
+    """Sealing the draft of a writing task is the hand-in: the sealed text becomes the task submission."""
+    task = (await db.execute(select(Task).where(Task.id == draft.task_id))).scalar_one_or_none()
+    student = (await db.execute(select(SessionStudent).where(SessionStudent.id == draft.owner_student_id))).scalar_one_or_none()
+    if not task or not student or task.task_type != TaskType.WRITING:
+        return
+    text = aw.document_text_blocks(draft.content_json)
+    content_json = json.dumps({"type": "authenticated_writing", "draft_id": str(draft.id), "seal_code": seal_code,
+                               "words": aw.document_words(draft.content_json), "html": aw.document_html(draft.content_json)},
+                              ensure_ascii=False)
+    existing = (await db.execute(select(TaskSubmission).where(
+        TaskSubmission.task_id == task.id, TaskSubmission.student_id == student.id))).scalars().first()
+    if existing:  # a sealed draft cannot change: only a leftover of an earlier flow could be here
+        existing.content, existing.content_json, existing.submitted_at = text, content_json, datetime.utcnow()
+        submission = existing
+    else:
+        submission = TaskSubmission(task_id=task.id, student_id=student.id, content=text, content_json=content_json)
+        db.add(submission)
+    await db.commit()
+    await db.refresh(submission)
+    await sio.emit("task_submission", {
+        "task_id": str(task.id), "task_title": task.title, "student_id": str(student.id),
+        "student_name": student.nickname, "submission_id": str(submission.id),
+    }, room=f"session:{student.session_id}")
+    await notify_session_teacher(str(student.session_id), {
+        "type": "task_submitted", "session_id": str(student.session_id), "student_id": str(student.id),
+        "nickname": student.nickname, "task_id": str(task.id), "task_title": task.title,
+        "message": f"{student.nickname} ha consegnato il tema \"{task.title}\"", "timestamp": datetime.utcnow().isoformat(),
+    })
 
 
 # ---------------------------------------------------------------- student
@@ -136,6 +174,29 @@ async def student_create(body: CreateBody, db: Db, student: Student):
     db.add(draft)
     await db.commit()
     await db.refresh(draft)
+    return draft_out(draft)
+
+
+@router.post("/student/authenticated-writing/tasks/{task_id}/draft")
+async def student_task_draft(task_id: UUID, db: Db, student: Student):
+    """The student's authenticated draft for a writing task, created on first open (one per student and task)."""
+    task = (await db.execute(select(Task).where(
+        Task.id == task_id, Task.session_id == student.session_id, Task.status != TaskStatus.DRAFT,
+        Task.task_type == TaskType.WRITING))).scalar_one_or_none()
+    if not task:
+        raise HTTPException(404, "Compito non trovato")
+    draft = (await db.execute(select(DocumentDraft).where(
+        DocumentDraft.task_id == task.id, DocumentDraft.owner_student_id == student.id, DocumentDraft.authenticated.is_(True),
+    ).order_by(DocumentDraft.created_at))).scalars().first()
+    if not draft:
+        if task.status == TaskStatus.CLOSED:
+            raise HTTPException(409, "Il compito è chiuso: non si possono più iniziare nuovi testi.")
+        title = task.title[:200]
+        draft = DocumentDraft(tenant_id=student.tenant_id, session_id=student.session_id, owner_student_id=student.id,
+                              title=title, doc_type="document", content_json=_empty_content(title), authenticated=True, task_id=task.id)
+        db.add(draft)
+        await db.commit()
+        await db.refresh(draft)
     return draft_out(draft)
 
 
@@ -190,6 +251,133 @@ async def teacher_report(draft_id: UUID, db: Db, teacher: Teacher):
 @router.post("/teacher/authenticated-writing/drafts/{draft_id}/seal")
 async def teacher_seal(draft_id: UUID, db: Db, teacher: Teacher):
     return await _seal(db, await _teacher_draft(db, teacher, draft_id))
+
+
+# ---------------------------------------------------------------- teacher: writing task prompt assistant
+
+class PromptTurn(BaseModel):
+    role: str = Field(pattern="^(teacher|assistant)$")
+    text: str = Field(max_length=4000)
+
+
+class PromptAssistBody(BaseModel):
+    request: str = Field(min_length=1, max_length=2000)
+    prompt: str = Field(default="", max_length=6000)
+    title: str = Field(default="", max_length=200)
+    history: list[PromptTurn] = Field(default_factory=list, max_length=20)
+    session_id: UUID | None = None
+
+
+PROMPT_SYSTEM = """Sei l'assistente di un docente della scuola italiana che prepara la TRACCIA di un tema da far svolgere
+agli studenti in classe, scritto solo da tastiera e senza AI. Il docente ti chiede di proporre, modificare o migliorare
+la traccia. Scrivi tracce chiare, adatte all'età indicata, con la consegna in seconda persona («Scrivi…», «Racconta…»).
+Se il docente indica una lunghezza, riportala nella traccia con parole esplicite (es. «entro 80 parole», «almeno 300
+parole», «tra 200 e 300 parole»): il sistema la usa per mostrare il conteggio delle parole allo studente.
+La traccia è testo semplice: niente markdown, niente elenchi puntati, al massimo 120 parole.
+
+Rispondi SOLO con un oggetto JSON valido:
+{"title": "titolo breve del compito (max 8 parole)", "prompt": "la traccia completa", "reply": "una frase al docente su cosa hai fatto o una domanda se manca qualcosa di essenziale"}"""
+
+
+@router.post("/teacher/authenticated-writing/prompt-assist")
+async def prompt_assist(body: PromptAssistBody, db: Db, teacher: Teacher):
+    """Chat-style help to write the prompt of a writing task: every turn returns the whole updated prompt."""
+    return await _assist(db, teacher, request=body.request, prompt=body.prompt, title=body.title,
+                         history=[(turn.role, turn.text) for turn in body.history], session_id=body.session_id)
+
+
+async def _assist(db: AsyncSession, teacher: User, *, request: str, prompt: str, title: str,
+                  history: list[tuple[str, str]], session_id: UUID | None) -> dict:
+    session = None
+    if session_id:
+        if not await teacher_can_access_session(db, teacher, session_id):
+            raise HTTPException(404, "Sessione non trovata")
+        session = (await db.execute(select(Session).where(Session.id == session_id))).scalar_one_or_none()
+    class_id = session.class_id if session else None
+    if not await credit_service.check_availability(db, teacher.tenant_id, estimated_cost=0.0001, teacher_id=teacher.id,
+                                                   class_id=class_id, session_id=session_id):
+        raise HTTPException(402, "Crediti AI docente esauriti. Attendi il rinnovo del plafond o contatta l'amministratore.")
+
+    messages: list[dict] = []
+    for role, text in history[-10:]:
+        messages.append({"role": "user" if role in ("teacher", "user") else "assistant", "content": text[:4000]})
+    current = f"Titolo attuale: {title or '(nessuno)'}\nTraccia attuale: {prompt or '(vuota)'}\n\nRichiesta del docente: {request}"
+    if messages and messages[-1]["role"] == "user":
+        messages.append({"role": "assistant", "content": "Ok."})
+    messages.append({"role": "user", "content": current})
+
+    response = await llm_service.generate(messages=messages, system_prompt=PROMPT_SYSTEM, temperature=0.6, max_tokens=900,
+                                          allow_web_search=False)
+    try:
+        from app.api.v1.endpoints.llm import safe_track_usage
+        cost = credit_service.calculate_cost_for_model(response.provider, response.model, response.prompt_tokens, response.completion_tokens)
+        await safe_track_usage(db, teacher.tenant_id, response.provider, response.model, cost, {"type": "writing_prompt_assist"},
+                               teacher_id=teacher.id, class_id=class_id, session_id=session_id, context="writing_prompt_assist")
+    except Exception:
+        pass
+
+    raw = (response.content or "").strip()
+    start, end = raw.find("{"), raw.rfind("}")
+    try:
+        data = json.loads(raw[start:end + 1]) if start >= 0 and end > start else {}
+    except ValueError:
+        data = {}
+    prompt = str(data.get("prompt") or "").strip()
+    if not prompt:
+        raise HTTPException(502, "L'assistente non ha restituito una traccia: riprova.")
+    return {"title": str(data.get("title") or title or "").strip()[:200], "prompt": prompt[:6000],
+            "reply": str(data.get("reply") or "").strip()[:600]}
+
+
+class PromptChatBody(BaseModel):
+    request: str = Field(min_length=1, max_length=4000)
+    conversation_id: UUID | None = None
+    session_id: UUID | None = None
+
+
+@router.post("/teacher/authenticated-writing/prompt-chat")
+async def prompt_chat(body: PromptChatBody, db: Db, teacher: Teacher):
+    """«Tema» mode of the support chat: each message refines the prompt kept in the conversation (latest
+    ``writing_task`` attachment) and both turns are saved there, so the card comes back with the conversation."""
+    from app.models.llm import TeacherConversation, TeacherConversationMessage
+
+    conversation = None
+    state: dict = {}
+    history: list[tuple[str, str]] = []
+    if body.conversation_id:
+        conversation = (await db.execute(select(TeacherConversation).where(
+            TeacherConversation.id == body.conversation_id, TeacherConversation.teacher_id == teacher.id,
+            TeacherConversation.tenant_id == teacher.tenant_id))).scalar_one_or_none()
+        if not conversation:
+            raise HTTPException(404, "Conversazione non trovata.")
+        recent = list((await db.execute(select(TeacherConversationMessage).where(
+            TeacherConversationMessage.conversation_id == conversation.id)
+            .order_by(TeacherConversationMessage.created_at.desc()).limit(12))).scalars().all())
+        for message in reversed(recent):
+            history.append((message.role, message.content or ""))
+            task = (message.attachments_json or {}).get("writing_task") if message.role == "assistant" else None
+            if isinstance(task, dict) and task.get("prompt"):
+                state = task
+    result = await _assist(db, teacher, request=body.request, prompt=str(state.get("prompt") or ""),
+                           title=str(state.get("title") or ""), history=history, session_id=body.session_id)
+    task = {"title": result["title"] or "Tema", "prompt": result["prompt"], "version": int(state.get("version") or 0) + 1}
+    content = result["reply"] or "Ecco la traccia aggiornata."
+    payload: dict = {"content": content, "writing_task": task}
+    if conversation:
+        user = TeacherConversationMessage(tenant_id=teacher.tenant_id, conversation_id=conversation.id, role="user", content=body.request)
+        db.add(user)
+        await db.flush()
+        assistant = TeacherConversationMessage(tenant_id=teacher.tenant_id, conversation_id=conversation.id, role="assistant",
+                                               content=content, attachments_json={"writing_task": task})
+        db.add(assistant)
+        conversation.agent_mode = "tema"
+        conversation.updated_at = datetime.now(timezone.utc)
+        await db.commit()
+        await db.refresh(user)
+        await db.refresh(assistant)
+        payload["user_message"] = {"id": str(user.id), "content": user.content, "created_at": user.created_at.isoformat()}
+        payload["assistant_message"] = {"id": str(assistant.id), "content": content, "created_at": assistant.created_at.isoformat(), "writing_task": task}
+    return payload
 
 
 # ---------------------------------------------------------------- teacher: the session's students

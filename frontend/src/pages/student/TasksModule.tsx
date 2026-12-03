@@ -95,8 +95,14 @@ const blockPaste = (event: React.ClipboardEvent) => event.preventDefault()
 
 const TYPE_LABEL: Record<string, string> = {
   quiz: tl("Quiz"), exercise: tl("Esercizio"), lesson: tl("Documento"), presentation: tl("Presentazione"),
-  discussion: tl("Discussione"), reading: tl("Lettura"), project: tl("Progetto"),
+  discussion: tl("Discussione"), reading: tl("Lettura"), project: tl("Progetto"), writing: tl("Tema"),
 }
+
+/** Label on cards and rows: the content kind, except a «Tema» that keeps its own name. */
+const kindLabel = (task: TaskData) => (task.task_type === 'writing' ? tl("Tema") : CONTENT_KIND_LABEL[contentKindOf(task.task_type)])
+
+/** Documents, presentations and temi open in the Documents editor (a tema in Scrittura autenticata). */
+const opensInEditor = (task: TaskData) => ['lesson', 'presentation', 'writing'].includes(task.task_type)
 
 const shortDate = (value: string) => new Date(value).toLocaleString('it-IT', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
 
@@ -208,9 +214,17 @@ export default function TasksModule({ openTaskId, studentId = 'anonymous', onOpe
   const progress = useMemo(() => new Map((tasks || []).map(task => [task.id, taskProgress(task, studentId)])), [tasks, studentId, drafts, selectedId])
 
   const open = (task: TaskData) => {
-    if ((task.task_type === 'lesson' || task.task_type === 'presentation') && onOpenDocument) onOpenDocument(task.id)
+    if (opensInEditor(task) && onOpenDocument && !readOnly) onOpenDocument(task.id)
     else setSelectedId(task.id)
   }
+
+  // A notification that opens a tema goes straight to its editor too.
+  useEffect(() => {
+    if (selected?.task_type === 'writing' && onOpenDocument && !readOnly) {
+      setSelectedId(null)
+      onOpenDocument(selected.id)
+    }
+  }, [selected, onOpenDocument, readOnly])
 
   if (isLoading) {
     return <div className="flex h-full items-center justify-center p-12"><Loader2 className="h-6 w-6 animate-spin text-[var(--text-secondary)]" /></div>
@@ -292,7 +306,7 @@ function TaskCard({ task, hasDraft, progress, onOpen }: { task: TaskData; hasDra
       className="ui-card ui-card-interactive flex aspect-square min-h-0 w-full flex-col gap-2 overflow-hidden p-3.5 text-left outline-none focus-visible:shadow-[var(--ds-shadow-focus)]">
       <span className="flex items-start justify-between gap-2">
         <ContentKindIcon kind={kind} />
-        <span className="truncate text-[11px] font-semibold" style={{ color: `var(--ds-kind-${kind}-ink)` }}>{CONTENT_KIND_LABEL[kind]}</span>
+        <span className="truncate text-[11px] font-semibold" style={{ color: `var(--ds-kind-${kind}-ink)` }}>{kindLabel(task)}</span>
       </span>
       <span className="line-clamp-3 text-sm font-semibold leading-5 text-[var(--text-primary)]">{task.title}</span>
       <span className="mt-auto space-y-2">
@@ -314,7 +328,7 @@ function TaskRow({ task, hasDraft, progress, onOpen }: { task: TaskData; hasDraf
       <span className="min-w-0 flex-1">
         <span className="block truncate text-sm font-semibold text-[var(--text-primary)]">{task.title}</span>
         <span className="mt-0.5 block truncate text-xs text-[var(--text-secondary)]">
-          <span style={{ color: `var(--ds-kind-${kind}-ink)` }} className="font-semibold">{CONTENT_KIND_LABEL[kind]}</span>
+          <span style={{ color: `var(--ds-kind-${kind}-ink)` }} className="font-semibold">{kindLabel(task)}</span>
           {task.uda_folder ? ` · ${task.uda_folder}` : ''}{status.detail ? ` · ${status.detail}` : ''}
         </span>
       </span>
@@ -368,6 +382,14 @@ function TaskDialog({ task, studentId, readOnly, onClose, onChanged, onDraftChan
     submitted ? tl("consegnato il {0}", shortDate(task.submission!.submitted_at)) : due?.text].filter(Boolean).join(' · ')
 
   const body = (() => {
+    if (task.task_type === 'writing') {
+      return (
+        <div className="space-y-3">
+          <TaskContentView task={task} audience="student" />
+          <p className="text-sm text-[var(--text-secondary)]">{tl("Il tema si scrive e si consegna in Documenti, con Scrittura autenticata.")}</p>
+        </div>
+      )
+    }
     if (submitted) return <Review task={task} />
     if (readOnly) return <TaskContentView task={task} audience="student" />
     const intro = task.description ? <Instructions text={task.description} /> : null

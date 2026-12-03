@@ -58,6 +58,7 @@ def _edge_port(edge: dict[str, Any], side: str) -> str:
 
 LOOP_NODE = "control.repeat_until"
 LOOP_PORT = "repeat"
+REPEAT_FALSE_TEXT = frozenset({"", "false", "falso", "no", "0", "none"})
 FOR_EACH_NODE = "loop.for_each"
 COLLECT_NODE = "loop.collect"
 MAX_LOOP_ITERATIONS = 200
@@ -397,7 +398,7 @@ async def _repeat_until(inputs: dict[str, Any], config: dict[str, Any], state: d
         provider, model = response.provider, response.model
         prompt_tokens, completion_tokens = response.prompt_tokens, response.completion_tokens
     elif mode == "vero_falso":
-        ok = bool(value) and text.lower() not in {"", "false", "falso", "no", "0", "none"}
+        ok = bool(value) and text.lower() not in REPEAT_FALSE_TEXT
     else:
         ok = any(option in text.lower() for option in options)
     counts = state.setdefault("loop_counts", {})

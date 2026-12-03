@@ -97,7 +97,7 @@ function Row({ item, onOpen }: { item: AuthenticatedSessionItem; onOpen: () => v
   )
 }
 
-function DraftDialog({ sessionId, draftId, onClose }: { sessionId: string; draftId: string; onClose: () => void }) {
+export function DraftDialog({ sessionId, draftId, onClose }: { sessionId: string; draftId: string; onClose: () => void }) {
   const [view, setView] = useState<'metrics' | 'text'>('metrics')
   const { data } = useQuery({
     queryKey: ['authenticated-writing', sessionId, draftId],

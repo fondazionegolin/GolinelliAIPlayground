@@ -34,6 +34,12 @@
   --ds-well: #e4e8ed;
   --ds-well-tile: #ffffff;
   --ds-well-tile-hover: #f5f6f8;
+  /* Inverse surface: high-contrast strip that must stand out from the page (pinned «Tema» prompt). */
+  --ds-inverse-bg: #1c1f24;
+  --ds-inverse-ink: #ffffff;
+  --ds-inverse-muted: rgba(255, 255, 255, 0.72);
+  --ds-inverse-warn: #f5a524;
+  --ds-inverse-danger: #ff7a7a;
   --ds-cal-today: #e5484d;
   /* Session join code pill in the navbar: yellow with black ink in both themes. */
   /* Session join code: yellow outline + bold yellow digits on a transparent tag (no fill: less distracting). */
@@ -153,6 +159,11 @@
   --ds-well: #14161a;
   --ds-well-tile: #24272d;
   --ds-well-tile-hover: #2b2f36;
+  --ds-inverse-bg: #f4f5f7;
+  --ds-inverse-ink: #111317;
+  --ds-inverse-muted: rgba(17, 19, 23, 0.68);
+  --ds-inverse-warn: #a15c00;
+  --ds-inverse-danger: #c62828;
   --ds-cal-day: #22252a;
   --ds-cal-day-muted: #1a1c20;
   --ds-cal-hour-line: rgba(255, 255, 255, 0.07);

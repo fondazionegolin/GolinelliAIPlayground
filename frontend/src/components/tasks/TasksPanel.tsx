@@ -11,6 +11,8 @@ import { CodingToolbarMenu, type ToolbarMenuItem } from '@/components/coding/Cod
 import { TaskContentView, splitPoints } from './TaskContentView'
 import { PlatformPage, PlatformRow, type PlatformSummary } from './PlatformResults'
 import { tl } from '@/i18n/tl'
+import { DraftDialog } from '@/components/session/AuthenticatedWritingPanel'
+import { readWritingTask, wordLimitLabel, wordCountState } from '@/lib/writingTask'
 import {
   ExerciseCorrectionPanel,
   FORMATIVE_FLAG_LABEL,
@@ -60,7 +62,7 @@ interface TaskInsights { analysis: TaskAnalysisData | null; submission_count: nu
 
 const TYPE_LABEL: Record<string, string> = {
   quiz: tl("Quiz"), exercise: tl("Esercizio"), reading: tl("Lettura"), discussion: tl("Discussione"),
-  project: tl("Progetto"), lesson: tl("Lezione"), presentation: tl("Presentazione"),
+  project: tl("Progetto"), lesson: tl("Lezione"), presentation: tl("Presentazione"), writing: tl("Tema"),
 }
 
 const dateTime = (value: string | null | undefined) =>
@@ -176,7 +178,7 @@ export default function TasksPanel({ sessionId, tasks, studentCount }: { session
         )}
       </div>
 
-      {creating && <TaskBuilder onSubmit={data => createTask.mutate(data)} onCancel={() => setCreating(false)} isLoading={createTask.isPending} />}
+      {creating && <TaskBuilder sessionId={sessionId} onSubmit={data => createTask.mutate(data)} onCancel={() => setCreating(false)} isLoading={createTask.isPending} />}
 
       {total + (platforms?.length ?? 0) > 4 && <SearchPill value={search} onValueChange={setSearch} placeholder={tl("Cerca compiti...")} className="max-w-sm" />}
 
@@ -355,6 +357,7 @@ function TaskPage({ task, sessionId, onBack }: { task: TaskData; sessionId: stri
           <TaskBuilder
             mode="edit"
             initialData={task}
+            sessionId={sessionId}
             onSubmit={data => update.mutate({ title: data.title, description: data.description, due_at: data.due_at, content_json: data.content_json })}
             onCancel={() => setEditing(false)}
             isLoading={update.isPending}
@@ -661,12 +664,42 @@ function SubmissionDetail({ task, sessionId, row, results }: { task: TaskData; s
     )
   }
 
+  if (task.task_type === 'writing') return <WritingSubmissionDetail task={task} sessionId={sessionId} row={row} submission={submission} />
+
   return (
     <div className="space-y-3 px-4 pb-4">
       <p className="whitespace-pre-wrap text-sm leading-6 text-[var(--text-primary)]">
         {(submission ? submissionText(submission) : row.text) || tl("Risposta vuota.")}
       </p>
       {submission && task.task_type === 'exercise' && <ExerciseCorrectionPanel submission={submission} taskId={task.id} sessionId={sessionId} />}
+    </div>
+  )
+}
+
+/** A tema handed in from Scrittura autenticata: sealed text, words against the limit, the writing metrics. */
+function WritingSubmissionDetail({ task, sessionId, row, submission }: { task: TaskData; sessionId: string; row: ResultRow; submission?: SubmissionData }) {
+  const [metricsOpen, setMetricsOpen] = useState(false)
+  const meta = useMemo(() => {
+    try { return JSON.parse(submission?.content_json || '{}') as { draft_id?: string; seal_code?: string; words?: number } } catch { return {} }
+  }, [submission?.content_json])
+  const { limit } = readWritingTask(task.content_json, task.description)
+  const words = typeof meta.words === 'number' ? meta.words : null
+  const state = words != null && limit ? wordCountState(words, limit) : null
+  return (
+    <div className="space-y-3 px-4 pb-4">
+      <p className="flex flex-wrap items-center gap-2 text-xs text-[var(--text-secondary)]">
+        {words != null && <span>{tl("{0} parole", words)}{limit ? ` · ${wordLimitLabel(limit)}` : ''}</span>}
+        {state === 'over' && <StatusPill tone="late">{tl("Oltre il limite")}</StatusPill>}
+        {state === 'under' && <StatusPill tone="attention">{tl("Sotto il minimo")}</StatusPill>}
+        {meta.seal_code && <span>· {tl("sigillo {0}", meta.seal_code)}</span>}
+      </p>
+      <p className="whitespace-pre-wrap text-sm leading-6 text-[var(--text-primary)]">
+        {(submission ? submission.content : row.text) || tl("Risposta vuota.")}
+      </p>
+      {meta.draft_id && (
+        <Button size="sm" tone="neutral" surface="soft" onClick={() => setMetricsOpen(true)}>{tl("Metriche di scrittura")}</Button>
+      )}
+      {metricsOpen && meta.draft_id && <DraftDialog sessionId={sessionId} draftId={meta.draft_id} onClose={() => setMetricsOpen(false)} />}
     </div>
   )
 }

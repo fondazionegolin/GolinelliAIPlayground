@@ -46,6 +46,7 @@ ARTIFACTS = [
     {"value": "dispensa", "description": "A structured handout / study-notes pack / course booklet (dispensa)."},
     {"value": "html_page", "description": "A single self-contained interactive HTML page generated inside the chat: simulation, small mini-app, game or interactive visualization. Simple and quick; NOT a multi-part website or software project (that is vibe_lab)."},
     {"value": "quiz", "description": "A quiz or test with questions."},
+    {"value": "writing_task", "description": "A «tema»: a writing assignment / composition / essay prompt (traccia) that students write themselves, keyboard only and without AI, in «Scrittura autenticata». Requests like 'crea un tema', 'crea un compito di scrittura', 'prepara una traccia', 'assegna un tema alla classe' concern this artifact, not a text document."},
     {"value": "dataset", "description": "A tabular dataset."},
 ]
 
@@ -65,6 +66,7 @@ ARTIFACT_INSTRUCTIONS = (
     "For create pick the kind to produce. Choose teaching_protocol when the user asks to execute a teaching/activity protocol, "
     "create a teacherbot, or produce multiple coordinated kinds of materials (such as quiz AND slides AND teacherbot). "
     "Writing a protocol document or discussing agentic behavior without asking to execute it is plain conversation. "
+    "Choose writing_task when the user wants a tema / writing assignment / essay prompt (traccia) for students to write, not a document the teacher writes. "
     "Choose calendar whenever the user wants events added, moved, repeated or removed in the calendar, a free slot found, "
     "or the dates of an attached document put in the calendar. Use none for plain conversation. "
     "When the user wants to START a project that is made in a dedicated platform section (a software project or website with several parts = vibe_lab; "
@@ -108,6 +110,7 @@ def fallback_tool_decision(text: str, allowed: Optional[list[str]], artifacts: l
         "presentation": r"\b(?:presentazion[ei]|slides?|diapositive|deck)\b",
         "image": r"\b(?:immagin[ei]|illustrazion[ei]|foto|image|picture)\b",
         "quiz": r"\b(?:quiz|verifica|questionario)\b",
+        "writing_task": r"\b(?:tem[ai](?!\s+(?:del|dell|della|dello|dei|degli|delle|di)\b)|compit[oi]\s+di\s+(?:scrittura|produzione\s+scritta)|tracci[ae]\s+(?:per|di)\s+(?:un\s+)?tema)\b",
         "dataset": r"\b(?:dataset|csv)\b",
         "p5js_project": r"\bp5(?:\.?js)?\b",
         "spreadsheet": r"\b(?:excel|fogli[oa]\s+di\s+calcolo|spreadsheet|tabella\s+excel)\b",

@@ -7,6 +7,7 @@ import { InteractiveHtmlFrame } from '@/components/documents/InteractiveHtmlFram
 import { markdownCodeComponents } from '@/components/CodeBlock'
 import { Check, Lightbulb, X } from '@/components/icons'
 import { tl } from '@/i18n/tl'
+import { readWritingTask, wordLimitLabel } from '@/lib/writingTask'
 
 /**
  * One way to show the content of a task (quiz, exercise, document), for the teacher and for the student's review.
@@ -112,7 +113,17 @@ export function TaskContentView({ task, audience, answers }: {
 
       {html && <InteractiveHtmlFrame srcDoc={html} title={task.title} className="h-[65dvh] min-h-80 w-full rounded-[var(--card-radius)] border-0 bg-white" />}
 
-      {exerciseText && !questions.length && (
+      {task.task_type === 'writing' ? (() => {
+        const { prompt, limit } = readWritingTask(task.content_json, null)
+        return (
+          <section className="rounded-[var(--card-radius)] bg-[var(--ds-well-tile)] p-4">
+            <p className="mb-2 text-xs font-semibold text-[var(--text-secondary)]">
+              {tl("Traccia del tema")}{limit ? ` · ${wordLimitLabel(limit)}` : ''} · {tl("in Scrittura autenticata")}
+            </p>
+            <p className="whitespace-pre-wrap text-sm italic leading-6 text-[var(--text-primary)]">{prompt}</p>
+          </section>
+        )
+      })() : exerciseText && !questions.length && (
         <section className="rounded-[var(--card-radius)] bg-[var(--ds-well-tile)] p-4">
           {content?.title && <p className="mb-2 text-sm font-semibold text-[var(--text-primary)]">{content.title}</p>}
           <Markdown>{String(exerciseText).replace(/\[([^\]]*)\]\(#blank-[^)]+\)/g, (_m, label) => `\`${label || '________'}\``)}</Markdown>

@@ -1112,10 +1112,10 @@ export default function StudentCodingLabModule({ sessionId, sharedProject, isTea
 
         if (data.action === 'generateImage') {
           const payload = data.payload || {}
-          // Vibe Lab always uses the OpenAI gpt-image model (same as the platform chatbots),
+          // Vibe Lab always uses the platform image model (Admin → Modelli),
           // ignoring any provider the generated mini-app may pass.
           setImageJobStatus({ status: 'generating', message: tl("Genero l’immagine sul server…") })
-          const response = await llmApi.generateImage(String(payload.prompt || ''), 'gpt-image-2-2026-04-21')
+          const response = await llmApi.generateImage(String(payload.prompt || ''))
           const result = response.data
           // The backend returns a path relative to the platform's own origin (e.g.
           // /uploads/generated/xxx.png). That resolves fine in the main app, but the sandboxed
@@ -4709,8 +4709,8 @@ function injectPreviewRuntime(html: string, htmlFiles: Record<string, string>, c
       callHost('chat', { content, history, profileKey, provider, model }),
     generateImage: (args = {}) => {
       const payload = typeof args === 'string'
-        ? { prompt: args, provider: 'gpt-image-2-2026-04-21' }
-        : { prompt: args.prompt, provider: args.provider || 'gpt-image-2-2026-04-21' };
+        ? { prompt: args }
+        : { prompt: args.prompt };
       const notify = (status, message, result) => {
         if (typeof args === 'object' && typeof args.onStatus === 'function') args.onStatus({ status, message, result });
         window.dispatchEvent(new CustomEvent('golinelli:image-status', { detail: { status, message, result } }));

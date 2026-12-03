@@ -37,6 +37,10 @@ type Edge = { id: string; from: string; to: string; sourcePort: string; targetPo
 type NodeRun = { node_instance_id: string; visit?: number; label: string; status: string; output?: Record<string, unknown>; error?: string | null; duration_ms?: number | null }
 type WorkflowRun = { id: string; status: string; output?: Record<string, unknown>; error?: string | null; nodes: NodeRun[] }
 type HistorySnapshot = { nodes: CanvasNode[]; edges: Edge[] }
+const workflowForSave = (title: string, nodes: CanvasNode[], edges: Edge[]) => ({
+  title: title.trim() || tl("Workflow senza titolo"),
+  graph: { nodes: nodes.map((node): CanvasNode => ({ ...node, status: 'idle' })), edges },
+})
 type TableEditorState = { chart: SheetChartConfig; styles: SheetCellStyles; dimensions: SheetDimensions }
 // `detached` tables (e.g. data behind a chart) open in the spreadsheet for exploration only: nothing is written back.
 type TableModalState = { nodeId: string; outputPort: string; nodeLabel: string; table: TableValue; editor?: Partial<TableEditorState>; detached?: boolean }
@@ -437,12 +441,16 @@ export default function AgenticWorkflowStudioPage({ sessionId, embedded }: { ses
         const response = await agenticApi.getWorkflow(routeWorkflowId)
         if (cancelled) return
         const workflow = response.data
-        const loadedNodes = Array.isArray(workflow.graph?.nodes) ? workflow.graph.nodes : []
-        const loadedEdges = Array.isArray(workflow.graph?.edges) ? workflow.graph.edges : []
+        const saved = workflowForSave(
+          workflow.title,
+          Array.isArray(workflow.graph?.nodes) ? workflow.graph.nodes : [],
+          Array.isArray(workflow.graph?.edges) ? workflow.graph.edges : [],
+        )
+        const { nodes: loadedNodes, edges: loadedEdges } = saved.graph
         historyRef.current.reset = true
         setNodes(loadedNodes); setEdges(loadedEdges); setTitle(workflow.title); setWorkflowId(workflow.id)
         setSelectedId(loadedNodes[0]?.instanceId || '')
-        lastSavedRef.current = JSON.stringify({ title: workflow.title, nodes: loadedNodes, edges: loadedEdges })
+        lastSavedRef.current = JSON.stringify(saved)
         dirtyRef.current = false; hydratedRef.current = true; setSaveState('saved')
       } catch (reason: any) {
         if (!cancelled) { setError(reason?.response?.data?.detail || tl("Workflow non trovato")); setSaveState('error') }
@@ -455,7 +463,7 @@ export default function AgenticWorkflowStudioPage({ sessionId, embedded }: { ses
   useEffect(() => {
     snapshotRef.current = { title, nodes, edges, workflowId }
     if (!hydratedRef.current) return
-    const signature = JSON.stringify({ title, nodes, edges })
+    const signature = JSON.stringify(workflowForSave(title, nodes, edges))
     dirtyRef.current = signature !== lastSavedRef.current
     if (dirtyRef.current) setSaveState('dirty')
   }, [title, nodes, edges, workflowId])
@@ -464,13 +472,15 @@ export default function AgenticWorkflowStudioPage({ sessionId, embedded }: { ses
     if (!hydratedRef.current || savingRef.current || !dirtyRef.current || assistantBusyRef.current) return snapshotRef.current.workflowId
     savingRef.current = true; setSaveState('saving')
     const snapshot = snapshotRef.current
-    const payload = { title: snapshot.title.trim() || tl("Workflow senza titolo"), graph: { nodes: snapshot.nodes, edges: snapshot.edges } }
+    const payload = workflowForSave(snapshot.title, snapshot.nodes, snapshot.edges)
     try {
       const response = snapshot.workflowId ? await agenticApi.updateWorkflow(snapshot.workflowId, payload) : await agenticApi.createWorkflow(payload)
       const id = String(response.data.id)
       if (!snapshot.workflowId) { setWorkflowId(id); if (!embedded) navigate(`/teacher/agentic/${id}`, { replace: true }) }
-      lastSavedRef.current = JSON.stringify({ title: snapshot.title, nodes: snapshot.nodes, edges: snapshot.edges })
-      dirtyRef.current = false; setSaveState('saved')
+      lastSavedRef.current = JSON.stringify(payload)
+      const latest = snapshotRef.current
+      dirtyRef.current = JSON.stringify(workflowForSave(latest.title, latest.nodes, latest.edges)) !== lastSavedRef.current
+      setSaveState(dirtyRef.current ? 'dirty' : 'saved')
       return id
     } catch (reason: any) {
       setError(reason?.response?.data?.detail || tl("Salvataggio non riuscito")); setSaveState('error'); return null
@@ -840,9 +850,29 @@ export default function AgenticWorkflowStudioPage({ sessionId, embedded }: { ses
     if (!viewportRef.current) return
     const rect = viewportRef.current.getBoundingClientRect()
     const cx = rect.width / 2; const cy = rect.height / 2
-    const newZoom = Math.min(2.5, Math.max(.15, zoom * factor))
+    const newZoom = Math.min(2.5, Math.max(Math.min(.15, zoom), zoom * factor))
     const worldX = (cx - pan.x) / zoom; const worldY = (cy - pan.y) / zoom
     setPan({ x: cx - worldX * newZoom, y: cy - worldY * newZoom }); setZoom(newZoom)
+  }
+  const fitCanvas = () => {
+    const viewport = viewportRef.current
+    const cards = Array.from(canvasRef.current?.querySelectorAll<HTMLElement>('[data-node]') ?? [])
+    if (!viewport || !cards.length) return
+    stopGlide()
+    const left = Math.min(...cards.map((card) => card.offsetLeft))
+    const top = Math.min(...cards.map((card) => card.offsetTop))
+    const right = Math.max(...cards.map((card) => card.offsetLeft + card.offsetWidth))
+    const bottom = Math.max(...cards.map((card) => card.offsetTop + card.offsetHeight))
+    const horizontalMargin = Math.min(32, viewport.clientWidth * .1)
+    const verticalMargin = Math.min(64, viewport.clientHeight * .15)
+    const nextZoom = Math.min(1, (viewport.clientWidth - 2 * horizontalMargin) / Math.max(1, right - left),
+      (viewport.clientHeight - 2 * verticalMargin) / Math.max(1, bottom - top))
+    if (nextZoom <= 0) return
+    setZoom(nextZoom)
+    setPan({
+      x: (viewport.clientWidth - (left + right) * nextZoom) / 2,
+      y: (viewport.clientHeight - (top + bottom) * nextZoom) / 2,
+    })
   }
   const wheelZoom = (event: React.WheelEvent<HTMLDivElement>) => {
     event.preventDefault()
@@ -850,7 +880,7 @@ export default function AgenticWorkflowStudioPage({ sessionId, embedded }: { ses
     stopGlide()
     const rect = viewportRef.current.getBoundingClientRect()
     const mouseX = event.clientX - rect.left; const mouseY = event.clientY - rect.top
-    const newZoom = Math.min(2.5, Math.max(.15, zoom * (event.deltaY < 0 ? 1.08 : 1 / 1.08)))
+    const newZoom = Math.min(2.5, Math.max(Math.min(.15, zoom), zoom * (event.deltaY < 0 ? 1.08 : 1 / 1.08)))
     const worldX = (mouseX - pan.x) / zoom; const worldY = (mouseY - pan.y) / zoom
     setPan({ x: mouseX - worldX * newZoom, y: mouseY - worldY * newZoom }); setZoom(newZoom)
   }
@@ -992,6 +1022,7 @@ export default function AgenticWorkflowStudioPage({ sessionId, embedded }: { ses
   // edge it came from animates. Across chatbot turns only nodes not yet shown are replayed.
   const applyRun = async (run: WorkflowRun) => {
     setActiveRun(run)
+    if (run.status === 'failed' && run.error) setError(tlDyn(run.error))
     setOutputs((current) => ({ ...current, ...Object.fromEntries(run.nodes.filter((item) => item.output).map((item) => [item.node_instance_id, item.output!])) }))
     if (replayedRef.current.runId !== run.id) {
       replayedRef.current = { runId: run.id, seen: new Set() }
@@ -1092,8 +1123,8 @@ export default function AgenticWorkflowStudioPage({ sessionId, embedded }: { ses
   }
   const answer = async (value?: string) => {
     const content = (value ?? chatInput).trim()
-    if (!activeRun || !content) return
-    setRunning(true); stoppedRef.current = false
+    if (activeRun?.status !== 'waiting' || abortRef.current || !content) return
+    setRunning(true); setError(''); stoppedRef.current = false
     const controller = new AbortController(); abortRef.current = controller
     const waitingFor = String(activeRun.output?.waiting_for || '')
     // The answer is taken by the waiting node right away: it is done, the flow moves on to the next node.
@@ -1261,10 +1292,10 @@ export default function AgenticWorkflowStudioPage({ sessionId, embedded }: { ses
         <div className="min-h-0 flex-1 overflow-y-auto p-2">{grouped.map(({ category, items }) => { const style = CATEGORY_STYLE[category]; const Icon = style.icon; const shut = collapsed.has(category); return <section key={category}><button onClick={() => setCollapsed((current) => { const next = new Set(current); next.has(category) ? next.delete(category) : next.add(category); return next })} className="flex h-9 w-full items-center gap-2 rounded-lg px-2 text-[11px] font-semibold text-slate-500 hover:bg-slate-50"><span className="h-2 w-2 rounded-full" style={{ background: style.dot }} /><span className="flex-1 text-left">{tl(category)}</span><span>{items.length}</span>{shut ? <ChevronRight className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}</button>{!shut && <div className="space-y-1 pb-2">{items.map((item) => <button key={item.id} draggable onDragStart={(event) => event.dataTransfer.setData('application/x-dataflow-node', item.id)} onDoubleClick={() => addNode(item.id, undefined, undefined, true)} title={tl("Trascina sul canvas, oppure doppio clic per aggiungerlo e collegarlo al nodo selezionato")} className="group flex w-full items-start gap-2.5 rounded-xl border border-transparent px-2 py-2.5 text-left hover:border-slate-200 hover:bg-slate-50"><span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full" style={{ background: tint(style.dot, 13), color: style.dot }}><Icon className="h-4 w-4" /></span><span className="min-w-0 flex-1"><span className="block truncate text-xs font-semibold text-slate-700">{item.label}</span><span className="block line-clamp-2 text-[10px] leading-4 text-slate-400">{item.description}</span><span className="mt-1 block truncate text-[8px] font-semibold text-slate-400">{item.inputs.map((port) => port.type).join(' + ') || 'SOURCE'} → {item.outputs.map((port) => port.type).join(' + ')}</span></span><GripVertical className="mt-1 h-3.5 w-3.5 text-slate-200" /></button>)}</div>}</section> })}</div>
       </aside>
 
-      <main ref={mainRef} className="relative min-w-0 flex-1 overflow-hidden bg-[var(--ds-canvas)]">
+      <main ref={mainRef} className="relative isolate min-w-0 flex-1 overflow-clip bg-[var(--ds-canvas)]">
         <style>{DATAFLOW_CSS}</style>
         <div className="absolute left-3 top-3 z-30 flex flex-wrap items-center gap-2">
-          <div className="flex rounded-full p-1 text-slate-600" style={PILL_STYLE}><button onClick={() => zoomBy(1 / 1.2)} className="p-2" title={tl("Riduci")}><ZoomOut className="h-4 w-4" /></button><span className="w-11 py-2 text-center text-[10px] font-semibold">{Math.round(zoom * 100)}%</span><button onClick={() => zoomBy(1.2)} className="p-2" title={tl("Ingrandisci")}><ZoomIn className="h-4 w-4" /></button><button onClick={() => { setZoom(.75); setPan({ x: 60, y: 60 }) }} className="p-2" title={tl("Vista iniziale")}><Maximize2 className="h-4 w-4" /></button></div>
+          <div className="flex rounded-full p-1 text-slate-600" style={PILL_STYLE}><button onClick={() => zoomBy(1 / 1.2)} className="p-2" title={tl("Riduci")}><ZoomOut className="h-4 w-4" /></button><span className="w-11 py-2 text-center text-[10px] font-semibold">{Math.round(zoom * 100)}%</span><button onClick={() => zoomBy(1.2)} className="p-2" title={tl("Ingrandisci")}><ZoomIn className="h-4 w-4" /></button><button onClick={fitCanvas} className="p-2" title={tl("Inquadra tutti i nodi")} aria-label={tl("Inquadra tutti i nodi")}><Maximize2 className="h-4 w-4" /></button></div>
           <div className="flex items-center gap-0.5 rounded-full p-1" style={PILL_STYLE} role="radiogroup" aria-label={tl("Passo della griglia magnetica")}><Grid3x3 className="ml-2 mr-1 h-4 w-4 text-slate-400" aria-hidden />{SNAP_STEPS.map((step) => <button key={step} role="radio" aria-checked={snapDots === step} onClick={() => { setSnapDots(step); writeStored('dataflow-snap', String(step)) }} title={step ? tl("Sposta i nodi a passi di {0}", step === .5 ? tl("mezzo pallino") : step === 1 ? tl("1 pallino") : tl("{0} pallini", step)) : tl("Movimento libero")} className={`h-8 min-w-8 rounded-full px-2.5 text-[10px] font-semibold transition-colors ${snapDots === step ? 'bg-[var(--ds-choice-surface)] text-[var(--ds-choice-ink)]' : 'text-slate-500 hover:bg-slate-100/70'}`}>{step === 0 ? 'Off' : step === .5 ? '½' : step}</button>)}</div>
           <button onClick={() => { const next = !followRun; setFollowRun(next); writeStored('dataflow-follow', next ? '1' : '0') }} aria-pressed={followRun} title={tl("Durante l'esecuzione la vista segue il nodo attivo")} style={PILL_STYLE} className="flex h-10 items-center gap-2 rounded-full pl-3.5 pr-1.5 text-[11px] font-semibold text-slate-700"><Crosshair className={`h-4 w-4 ${followRun ? 'text-violet-700' : 'text-slate-400'}`} /> {tl("Segui esecuzione")}<span className={`relative ml-1 h-6 w-10 rounded-full transition-colors ${followRun ? 'bg-violet-700' : 'bg-slate-200'}`}><span className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition ${followRun ? 'left-[18px]' : 'left-0.5'}`} /></span></button>
         </div>
@@ -1289,7 +1320,7 @@ export default function AgenticWorkflowStudioPage({ sessionId, embedded }: { ses
             addNode(event.dataTransfer.getData('application/x-dataflow-node'), worldX, worldY)
           }}
         >
-          <div ref={canvasRef} data-canvas-background className="absolute left-0 top-0 origin-top-left select-none" style={{ transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`, transition: cameraGlide ? 'transform .55s cubic-bezier(.2,.8,.2,1)' : undefined }}>
+          <div ref={canvasRef} data-canvas-background className="absolute inset-0 origin-top-left select-none" style={{ transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`, transition: cameraGlide ? 'transform .55s cubic-bezier(.2,.8,.2,1)' : undefined }}>
             <svg className="absolute left-0 top-0 overflow-visible" style={{ width: 1, height: 1 }}>{edges.map((edge) => {
               const from = nodes.find((node) => node.instanceId === edge.from); const to = nodes.find((node) => node.instanceId === edge.to)
               if (!from || !to || edge.id === rewiringId) return null
@@ -1627,23 +1658,36 @@ function FloatingChatWindow({ chatLog, waitingInfo, chatInput, setChatInput, onS
   const dragRef = useRef<{ startX: number; startY: number; posX: number; posY: number } | null>(null)
   const resizeRef = useRef<{ startX: number; startY: number; w: number; h: number } | null>(null)
   const logRef = useRef<HTMLDivElement>(null)
+  const panelRef = useRef<HTMLDivElement>(null)
   useEffect(() => { logRef.current?.scrollTo({ top: logRef.current.scrollHeight }) }, [chatLog.length])
-  const onHeaderDown = (event: ReactPointerEvent) => { dragRef.current = { startX: event.clientX, startY: event.clientY, posX: pos.x, posY: pos.y }; (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId) }
-  const onResizeDown = (event: ReactPointerEvent) => { event.stopPropagation(); resizeRef.current = { startX: event.clientX, startY: event.clientY, w: size.w, h: size.h }; (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId) }
+  const onHeaderDown = (event: ReactPointerEvent) => {
+    const panel = panelRef.current
+    if (!panel) return
+    dragRef.current = { startX: event.clientX, startY: event.clientY, posX: panel.offsetLeft, posY: panel.offsetTop }
+    event.currentTarget.setPointerCapture(event.pointerId)
+  }
+  const onResizeDown = (event: ReactPointerEvent) => {
+    event.stopPropagation()
+    const panel = panelRef.current
+    if (!panel) return
+    resizeRef.current = { startX: event.clientX, startY: event.clientY, w: panel.offsetWidth, h: panel.offsetHeight }
+    event.currentTarget.setPointerCapture(event.pointerId)
+  }
   const onMove = (event: ReactPointerEvent) => {
     if (dragRef.current) { const drag = dragRef.current; setPos({ x: drag.posX + (event.clientX - drag.startX), y: drag.posY + (event.clientY - drag.startY) }) }
     if (resizeRef.current) { const resize = resizeRef.current; setSize({ w: Math.max(280, resize.w + (event.clientX - resize.startX)), h: Math.max(320, resize.h + (event.clientY - resize.startY)) }) }
   }
   const onUp = () => { dragRef.current = null; resizeRef.current = null }
-  if (minimized) return <button onClick={() => setMinimized(false)} className="absolute z-50 flex h-14 w-14 items-center justify-center rounded-full bg-violet-600 text-white shadow-2xl" style={{ left: pos.x, top: pos.y }} title={tl("Riapri test chatbot")}>
+  const limitPosition = (value: number, panelSize: number) => `clamp(0px, ${value}px, calc(100% - ${panelSize}px))`
+  if (minimized) return <button onClick={() => setMinimized(false)} className="absolute z-50 flex h-14 w-14 items-center justify-center rounded-full bg-violet-600 text-white shadow-2xl" style={{ left: limitPosition(pos.x, 56), top: limitPosition(pos.y, 56) }} title={tl("Riapri test chatbot")}>
     <MessageSquareText className="h-6 w-6" />
     {waitingInfo && <span className="absolute -right-0.5 -top-0.5 h-3.5 w-3.5 rounded-full border-2 border-white bg-amber-400" />}
   </button>
-  return <div className="absolute z-50 flex flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl" style={{ left: pos.x, top: pos.y, width: size.w, height: size.h }} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp}>
+  return <div ref={panelRef} className="absolute z-50 flex max-h-full max-w-full flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl" style={{ left: limitPosition(pos.x, size.w), top: limitPosition(pos.y, size.h), width: size.w, height: size.h }} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp}>
     <div onPointerDown={onHeaderDown} className="flex shrink-0 cursor-grab items-center gap-2 bg-violet-600 px-3 py-2.5 text-white active:cursor-grabbing">
       <MessageSquareText className="h-4 w-4" /><p className="flex-1 text-xs font-semibold">Test chatbot</p><button onPointerDown={(event) => event.stopPropagation()} onClick={() => setMinimized(true)} title={tl("Riduci a icona")}><Minus className="h-4 w-4" /></button><button onPointerDown={(event) => event.stopPropagation()} onClick={onClose}><X className="h-4 w-4" /></button>
     </div>
-    <div ref={logRef} className="min-h-0 flex-1 space-y-2 overflow-y-auto p-3">
+    <div ref={logRef} className="min-h-0 flex-1 space-y-2 overflow-y-auto break-words p-3">
       {chatLog.length === 0 && <p className="text-xs text-slate-400">{tl("In attesa dell'esecuzione del workflow…")}</p>}
       {chatLog.map((entry, index) => <div key={index} className={`flex ${entry.role === 'user' ? 'justify-end' : 'justify-start'}`}><div className={`${entry.artifacts ? 'w-[80%]' : 'max-w-[80%]'} rounded-2xl px-3 py-2 text-xs ${entry.role === 'user' ? 'bg-violet-600 text-white' : 'bg-slate-100 text-slate-800'}`}>{entry.label && <p className="mb-1 text-[9px] font-semibold text-slate-400">{entry.label}</p>}{entry.artifacts && <div className="-m-2"><ArtifactPreviews artifacts={entry.artifacts} nodeLabel={entry.label || tl("Risultato")} /></div>}{entry.role === 'bot' ? entry.text && <ReactMarkdown remarkPlugins={[remarkGfm]} className="chat-markdown prose prose-xs max-w-none prose-p:my-1 prose-headings:my-1.5 prose-ul:my-1 prose-ol:my-1" components={markdownCodeComponents()}>{entry.text}</ReactMarkdown> : entry.text}</div></div>)}
     </div>

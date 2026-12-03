@@ -62,6 +62,8 @@ def _painted_background(blocks: list[dict], index: int, slide_bg: str) -> str:
             fill = style.get("fill") if inside else None
         elif kind == "text":
             fill = style.get("backgroundColor")
+        elif kind == "image" and block.get("assetRole") == "shape":
+            fill = style.get("fill")  # solid theme shape drawn as a picture (chevron, arrow, pyramid tip)
         else:
             fill = None  # images/lines: unknown or negligible paint
         if parse_color(fill):

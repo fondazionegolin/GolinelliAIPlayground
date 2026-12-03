@@ -1,13 +1,14 @@
 import { useState, useRef, useEffect, useCallback, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import type { Editor } from '@tiptap/react'
-import { BringToFront, Video, Copy, Download, Image as ImageIcon, Layers, Lock, MoveDown, MoveUp, RefreshCw, RotateCw, Sparkles, Trash2, Type, Unlock, EyeOff } from '@/components/icons'
+import { BringToFront, Video, Copy, Download, Group, Image as ImageIcon, Layers, Lock, MoveDown, MoveUp, Paintbrush, RefreshCw, RotateCw, Sparkles, Trash2, Type, Ungroup, Unlock, EyeOff } from '@/components/icons'
 import { SlideTextBlock } from './SlideTextBlock'
 import { SlideVideo } from './SlideVideo'
 import { isVideoUrl } from '@/lib/slideVideo'
 import { computeSnap, type GuideLine } from '@/lib/slideSnap'
 import { applyStyleToBlocks, boundsOf, cloneBlocks, moveBlockLayer, normalizeLayerOrder, textBoxPadding, toggleBlockHidden, toggleBlockLocked, type LayerMoveAction } from '@/lib/slideBlocks'
 import { ensureSlideFonts } from '@/lib/slideFonts'
+import { canPasteStyle, clipPathFor, copyBlockStyle, groupBlocks, groupMemberIds, pasteBlockStyle, ungroupBlocks } from '@/lib/slideShapes'
 import { tl } from '@/i18n/tl'
 import { presentationStudioApi, type DeckTheme } from '@/lib/presentationStudio'
 import { GeneratedBadge, SlideImagePlaceholder } from './presentation/SlideImagePlaceholder'
@@ -104,6 +105,8 @@ interface BaseSlideBlock {
   locked?: boolean
   /** When true, block is excluded from canvas paint but stays listed (dimmed) in the layers panel. */
   hidden?: boolean
+  /** Blocks sharing a group id are selected and moved together («Raggruppa»). */
+  groupId?: string
 }
 
 export interface TextSlideBlock extends BaseSlideBlock {
@@ -139,10 +142,16 @@ export interface ImageSlideBlock extends BaseSlideBlock {
   fitToImage?: boolean
   /** What the picture should show: a slot with a prompt and no real picture yet is a placeholder to generate. */
   imagePrompt?: string
+  /** Placeholder created by the layout editor or the agent: generate it as soon as the editor shows it. */
+  autoGenerate?: boolean
   style: {
     borderRadius?: number
     padding?: number
     backgroundColor?: string
+    /** Mask (see lib/slideShapes CLIP_SHAPES). */
+    clipShape?: string
+    /** 'contain' shows the whole picture (logos); default 'cover' fills the box. */
+    objectFit?: 'cover' | 'contain'
   }
 }
 
@@ -156,6 +165,8 @@ export interface ShapeSlideBlock extends BaseSlideBlock {
     strokeWidth?: number
     /** Rectangle only; ignored for ellipse/line. */
     cornerRadius?: number
+    /** Rectangle drawn as another shape (triangle, arrow, star… see lib/slideShapes CLIP_SHAPES). */
+    clipShape?: string
   }
 }
 
@@ -205,6 +216,8 @@ interface SlideEditorProps {
   imageGeneration?: { deckTitle: string; slideTitle?: string; theme?: DeckTheme | null }
   /** Patches one block wherever it lives in the deck (a picture may arrive after the user moved to another slide). */
   onPatchBlock?: (blockId: string, patch: Partial<ImageSlideBlock>) => void
+  /** «Applica a slide simili»: this text block's style onto the same role on similar slides / the whole deck. */
+  onApplyStyleToSimilar?: (blockId: string, scope: 'layout' | 'deck') => void
 }
 
 export function SlideEditor({
@@ -226,6 +239,7 @@ export function SlideEditor({
   backgroundColor,
   imageGeneration,
   onPatchBlock,
+  onApplyStyleToSimilar,
 }: SlideEditorProps) {
   // Generation outlives re-renders: patch the latest blocks, not the ones captured when the click happened.
   const latestBlocksRef = useRef(blocks)
@@ -253,6 +267,17 @@ export function SlideEditor({
       setImageStatus(s => ({ ...s, [blockId]: { state: 'error', error: detail } }))
     }
   }, [imageGeneration, patchBlock])
+  // Placeholders flagged autoGenerate (the «+» image adder, the slide agent) start generating on sight, once.
+  const autoStartedRef = useRef(new Set<string>())
+  useEffect(() => {
+    if (readOnly || !imageGeneration) return
+    for (const block of blocks) {
+      if (block.type !== 'image' || !block.autoGenerate || autoStartedRef.current.has(block.id)) continue
+      autoStartedRef.current.add(block.id)
+      patchBlock(block.id, { autoGenerate: false })
+      if (isPendingImage(block)) void generateImage(block.id, block.imagePrompt || '')
+    }
+  }, [blocks, readOnly, imageGeneration, patchBlock, generateImage])
   const [dragState, setDragState] = useState<{
     isDragging: boolean
     isResizing: boolean
@@ -880,12 +905,15 @@ export function SlideEditor({
                   backgroundColor: block.style.backgroundColor || 'transparent',
                   borderRadius: block.style.borderRadius,
                   ...textBoxPadding(block.style),
+                  ...(block.type === 'image' && clipPathFor(block) ? { clipPath: clipPathFor(block) } : {}),
                 }
               : block.type === 'rectangle' || block.type === 'ellipse'
                 ? {
                     backgroundColor: block.style.fill || 'transparent',
-                    border: `${block.style.strokeWidth ?? 1}px solid ${block.style.stroke || '#262626'}`,
+                    // A clipped shape's border would be cut at odd places: the shape is its fill.
+                    border: clipPathFor(block) ? 'none' : `${block.style.strokeWidth ?? 1}px solid ${block.style.stroke || '#262626'}`,
                     borderRadius: block.type === 'ellipse' ? '50%' : (block.style.cornerRadius ?? 0),
+                    clipPath: clipPathFor(block),
                   }
                 : {}),
           }}
@@ -913,10 +941,12 @@ export function SlideEditor({
               return
             }
             const inGroup = selection.length > 1 && selection.includes(block.id)
-            if (!inGroup) select([block.id])
+            // A grouped block brings its whole group along (selection and drag).
+            const members = groupMemberIds(blocks, block)
+            if (!inGroup) select(members)
             e.preventDefault()
             e.currentTarget.setPointerCapture(e.pointerId)
-            const groupIds = inGroup ? selection : [block.id]
+            const groupIds = inGroup ? selection : members
             dragMovedRef.current = false
             if (e.altKey) {
               // Alt + drag duplicates: the copies are what follows the pointer, the originals stay put.
@@ -992,7 +1022,8 @@ export function SlideEditor({
             <img
               src={block.content}
               alt="Block"
-              className="w-full h-full object-cover pointer-events-none select-none"
+              className="w-full h-full pointer-events-none select-none"
+              style={{ objectFit: block.style.objectFit === 'contain' ? 'contain' : 'cover' }}
               onLoad={block.fitToImage && !readOnly ? (event) => fitImageBlock(block.id, event.currentTarget) : undefined}
             />
             </>
@@ -1191,6 +1222,23 @@ export function SlideEditor({
                 </>
               })()}
               <ContextMenuButton icon={<Copy className="h-4 w-4" />} label={tl("Duplica oggetto")} onClick={() => runContextAction(() => duplicateBlock(contextMenu.blockId!))} />
+              {(() => {
+                const target = blocks.find(b => b.id === contextMenu.blockId)
+                if (!target) return null
+                const ids = selection.includes(target.id) ? selection : [target.id]
+                const grouped = blocks.some(b => ids.includes(b.id) && b.groupId)
+                return <>
+                  <div className="my-1 border-t border-slate-100" />
+                  <ContextMenuButton icon={<Paintbrush className="h-4 w-4" />} label={tl("Copia stile")} onClick={() => runContextAction(() => { copyBlockStyle(target) })} />
+                  {canPasteStyle(target) && <ContextMenuButton icon={<Paintbrush className="h-4 w-4" />} label={ids.length > 1 ? tl("Incolla stile ({0})", ids.length) : tl("Incolla stile")} onClick={() => runContextAction(() => onChange(pasteBlockStyle(blocks, ids)))} />}
+                  {target.type === 'text' && onApplyStyleToSimilar && <>
+                    <ContextMenuButton icon={<Type className="h-4 w-4" />} label={tl("Stesso stile nelle slide simili")} onClick={() => runContextAction(() => onApplyStyleToSimilar(target.id, 'layout'))} />
+                    <ContextMenuButton icon={<Type className="h-4 w-4" />} label={tl("Stesso stile in tutta la presentazione")} onClick={() => runContextAction(() => onApplyStyleToSimilar(target.id, 'deck'))} />
+                  </>}
+                  {ids.length > 1 && !grouped && <ContextMenuButton icon={<Group className="h-4 w-4" />} label={tl("Raggruppa")} onClick={() => runContextAction(() => onChange(groupBlocks(blocks, ids)))} />}
+                  {grouped && <ContextMenuButton icon={<Ungroup className="h-4 w-4" />} label={tl("Separa il gruppo")} onClick={() => runContextAction(() => onChange(ungroupBlocks(blocks, ids)))} />}
+                </>
+              })()}
               <ContextMenuButton icon={<BringToFront className="h-4 w-4" />} label={tl("Porta davanti")} onClick={() => runContextAction(() => moveLayer(contextMenu.blockId!, 'front'))} />
               <ContextMenuButton icon={<Layers className="h-4 w-4" />} label={tl("Porta dietro")} onClick={() => runContextAction(() => moveLayer(contextMenu.blockId!, 'back'))} />
               <ContextMenuButton icon={<MoveUp className="h-4 w-4" />} label={tl("Avanza livello")} onClick={() => runContextAction(() => moveLayer(contextMenu.blockId!, 'forward'))} />

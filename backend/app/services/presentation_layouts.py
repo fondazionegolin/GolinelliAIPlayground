@@ -15,13 +15,16 @@ Used by the Presentation Studio (outline → template → render), by the one-sh
 (POST /llm/presentations/agent) and by its fallback, so there is one source of truth.
 """
 import html
+import logging
 import math
 import uuid
 from typing import Optional
 from urllib.parse import quote_plus
 
-from app.services.presentation_themes import resolve_theme
-from app.services.presentation_assets import ICON_NAMES, icon_for, icon_image, paper_image
+from app.services.presentation_themes import CORNER_STYLES, resolve_theme
+
+logger = logging.getLogger(__name__)
+from app.services.presentation_assets import ICON_NAMES, SHAPE_NAMES, icon_for, icon_image, paper_image, shape_image
 
 # ---------------------------------------------------------------------------
 # Text fitting: estimates wrapped line count from content length / box width / font size using a
@@ -81,7 +84,49 @@ def fit_font_size(
 # Content normalisation: accepts both the Studio outline fields and the older composer fields.
 # ---------------------------------------------------------------------------
 
-def _clean_list(value, limit: int = 6) -> list[str]:
+MAX_POINTS = 8
+MAX_IMAGES = 4
+
+
+def _clean_url(value) -> str:
+    """A picture the slide can show: http(s), the platform's own uploads or an inline data image. Placeholders
+    are not pictures (their slot shows the prompt instead)."""
+    url = str(value or "").strip()
+    if not url or "placehold.co" in url:
+        return ""
+    if url.startswith("data:image/") and len(url) <= 12_000_000:
+        return url
+    if url.startswith(("https://", "http://", "/uploads/", "/api/")) and len(url) <= 2000:
+        return url
+    return ""
+
+
+def _clean_urls(value) -> list[str]:
+    items = value if isinstance(value, list) else [value]
+    urls: list[str] = []
+    for item in items:
+        url = _clean_url(item)
+        if url and url not in urls:
+            urls.append(url)
+    return urls[:MAX_IMAGES]
+
+
+def _clean_table(value) -> list[list[str]]:
+    if not isinstance(value, list):
+        return []
+    rows = []
+    for row in value[:7]:
+        if isinstance(row, str):
+            row = [cell for cell in row.split("|")]
+        if isinstance(row, list):
+            cells = [str(cell).strip()[:80] for cell in row[:5]]
+            if any(cells):
+                rows.append(cells)
+    width = max((len(row) for row in rows), default=0)
+    return [row + [""] * (width - len(row)) for row in rows]
+
+
+def _clean_list(value, limit: int = MAX_POINTS) -> list[str]:
     if isinstance(value, str):
         value = [line for line in value.split("\n")]
     if not isinstance(value, list):
@@ -104,9 +149,11 @@ def normalize_content(content: Optional[dict]) -> dict:
         "stat_label": str(content.get("stat_label") or "").strip()[:120],
         "quote": str(content.get("quote") or content.get("quote_text") or "").strip()[:360],
         "attribution": str(content.get("attribution") or "").strip()[:80],
-        "image_prompt": str(content.get("image_prompt") or "").strip()[:200],
+        "image_prompt": str(content.get("image_prompt") or "").strip()[:400],
+        "image_urls": _clean_urls([content.get("image_url"), *(content.get("image_urls") if isinstance(content.get("image_urls"), list) else [])]),
+        "table": _clean_table(content.get("table")),
         "icons": [name if isinstance(name, str) and name in ICON_NAMES else "" for name in
-                  (content.get("icons") if isinstance(content.get("icons"), list) else [])[:4]],
+                  (content.get("icons") if isinstance(content.get("icons"), list) else [])[:MAX_POINTS]],
     }
 
 
@@ -122,11 +169,22 @@ class _Kit:
         self.c = theme["colors"]
         self.fonts = theme["fonts"]
         self.scale = 1.15 if theme.get("options", {}).get("large_text") else 1.0
+        look = theme.get("style") if isinstance(theme.get("style"), dict) else {}
+        self.corner = CORNER_STYLES.get(look.get("corners"), 1.0)
+        type_scale = look.get("type_scale") if isinstance(look.get("type_scale"), dict) else {}
+        self.type_scale = {"heading": float(type_scale.get("heading") or 1.0), "body": float(type_scale.get("body") or 1.0)}
         self.mx = width * 0.07
         self.blocks: list[dict] = []
+        self.image_urls: list[str] = []
+        self._image_slot = 0
 
-    def size(self, base: float) -> float:
-        return base * self.scale
+    def size(self, base: float, font: str = "body") -> float:
+        """Base size × «large text» × the theme's type scale for the role (heading / body)."""
+        return base * self.scale * self.type_scale.get("heading" if font == "heading" else "body", 1.0)
+
+    def radius(self, value: float, w: float, h: float) -> float:
+        """Corner rounding of the theme (square / soft / round), never more than half the shorter side."""
+        return round(min(value * self.corner, max(0.0, min(w, h) / 2)), 1)
 
     def _add(self, block: dict) -> dict:
         block["id"] = str(uuid.uuid4())
@@ -142,7 +200,7 @@ class _Kit:
         return self._add({
             "type": "rectangle", "content": "", "x": round(x, 1), "y": round(y, 1), "width": round(w, 1), "height": round(h, 1),
             "style": {"fill": self.c[fill_role], "stroke": self.c[stroke_role] if stroke_role else self.c[fill_role],
-                      "strokeWidth": stroke_width, "cornerRadius": radius},
+                      "strokeWidth": stroke_width, "cornerRadius": self.radius(radius, w, h)},
             "themeRole": role,
         })
 
@@ -162,12 +220,12 @@ class _Kit:
 
     def text(self, x, y, w, h, text: str, *, color_role: str, font: str = "body", base: float = 20,
              minimum: float = 12, weight: str = "normal", align: str = "left", line_height: float = 1.3,
-             italic: bool = False, fixed_size: Optional[float] = None):
+             italic: bool = False, fixed_size: Optional[float] = None, valign: Optional[str] = None):
         text = (text or "").strip()
         if not text:
             return None
         family = self.fonts[font]
-        size = fixed_size or fit_font_size(text, w, h, self.size(base), min_font_size=minimum, line_height=line_height,
+        size = fixed_size or fit_font_size(text, w, h, self.size(base, font), min_font_size=minimum, line_height=line_height,
                                            char_width_em=_char_width_for(family))
         style = {
             "fontFamily": family, "fontSize": round(size), "color": self.c[color_role], "backgroundColor": "transparent",
@@ -175,23 +233,48 @@ class _Kit:
         }
         if italic:
             style["fontStyle"] = "italic"
+        if valign in {"middle", "bottom"}:
+            style["verticalAlign"] = valign
         return self._add({
             "type": "text", "content": f"<p>{html.escape(text, quote=False)}</p>",
             "x": round(x, 1), "y": round(y, 1), "width": round(w, 1), "height": round(h, 1),
             "style": style, "themeRole": {"color": color_role, "font": font},
         })
 
-    def image(self, x, y, w, h, prompt: str):
-        label = quote_plus(("Immagine: " + (prompt or "da scegliere"))[:60])
-        bg = self.c["surface"].lstrip("#")
-        fg = self.c["muted"].lstrip("#")
+    def image(self, x, y, w, h, prompt: str, radius: float = 14):
+        """An image slot: the slide's own picture for this slot when it has one (re-layouts keep pictures),
+        otherwise a placeholder carrying the prompt to generate it from."""
+        slot = self._image_slot
+        self._image_slot += 1
+        url = self.image_urls[slot] if slot < len(self.image_urls) else ""
+        if not url:
+            label = quote_plus(("Immagine: " + (prompt or "da scegliere"))[:60])
+            bg = self.c["surface"].lstrip("#")
+            fg = self.c["muted"].lstrip("#")
+            url = f"https://placehold.co/{max(int(w), 1)}x{max(int(h), 1)}/{bg}/{fg}/png?text={label}&font=inter"
         return self._add({
             "type": "image",
-            "content": f"https://placehold.co/{int(w)}x{int(h)}/{bg}/{fg}/png?text={label}&font=inter",
+            "content": url,
             "x": round(x, 1), "y": round(y, 1), "width": round(w, 1), "height": round(h, 1),
-            "style": {"borderRadius": 14, "padding": 0, "backgroundColor": "transparent"},
+            "style": {"borderRadius": self.radius(radius, w, h), "padding": 0, "backgroundColor": "transparent"},
             "imagePrompt": prompt,
         })
+
+    def shape(self, x, y, w, h, name: str, fill_role: str):
+        """Filled shape with no native block (chevron, arrow, triangle): a theme-coloured picture, recoloured on
+        theme switch through ``shapeName`` + ``themeRole``."""
+        name = name if name in SHAPE_NAMES else "chevron"
+        block = self.asset(x, y, w, h, shape_image(name, self.c[fill_role], int(w), int(h)), "shape")
+        block["shapeName"] = name
+        block["style"]["fill"] = self.c[fill_role]  # what it paints, for the contrast check of text on top
+        block["themeRole"] = {"fill": fill_role}
+        return block
+
+    def icon(self, x, y, size, name: str, color_role: str = "primary_text"):
+        block = self.asset(x, y, size, size, icon_image(name, self.c[color_role]), "icon")
+        block["iconName"] = name
+        block["themeRole"] = {"color": color_role}
+        return block
 
     def asset(self, x, y, w, h, source: str, role: str):
         return self._add({
@@ -431,7 +514,7 @@ def layout_timeline(k: _Kit, c: dict, number: Optional[int]):
 def layout_quote(k: _Kit, c: dict, number: Optional[int]):
     k.background()
     k.motif()
-    k.text(k.mx, k.h * 0.08, 120, 120, "“", color_role="accent_text", font="heading", fixed_size=120,
+    k.text(k.mx, k.h * 0.04, 130, 150, "“", color_role="accent_text", font="heading", fixed_size=120,
            weight="bold", line_height=1.0)
     k.text(k.mx + k.w * 0.05, k.h * 0.3, k.w - 2 * k.mx - k.w * 0.1, k.h * 0.38, c["quote"] or c["title"],
            color_role="text", font="heading", base=32, minimum=18, line_height=1.3, italic=True)
@@ -531,42 +614,92 @@ def layout_editorial(k: _Kit, c: dict, number: Optional[int]):
 
 
 LAYOUTS: dict[str, dict] = {
-    "cover": {"render": layout_cover, "label": "Copertina", "fields": ["title", "subtitle"]},
-    "section": {"render": layout_section, "label": "Divisore di sezione", "fields": ["title", "subtitle"]},
-    "title_bullets": {"render": layout_title_bullets, "label": "Titolo ed elenco", "fields": ["title", "subtitle", "points"]},
-    "two_column": {"render": layout_two_column, "label": "Due colonne / confronto",
-                   "fields": ["title", "left_label", "points", "right_label", "points_right"]},
-    "cards": {"render": layout_cards, "label": "Schede (2–4 concetti)", "fields": ["title", "points"]},
-    "icon_cards": {"render": layout_icon_cards, "label": "Schede con icone", "fields": ["title", "points", "icons"]},
-    "image_full": {"render": layout_image_full, "label": "Immagine a piena pagina", "fields": ["title", "subtitle", "image_prompt"]},
-    "editorial": {"render": layout_editorial, "label": "Editoriale su carta", "fields": ["title", "subtitle", "points"]},
-    "image_split": {"render": layout_image_split, "label": "Testo e immagine", "fields": ["title", "points", "image_prompt"]},
-    "big_stat": {"render": layout_big_stat, "label": "Dato in evidenza", "fields": ["stat_value", "stat_label", "subtitle"]},
-    "timeline": {"render": layout_timeline, "label": "Sequenza / processo", "fields": ["title", "points"]},
-    "quote": {"render": layout_quote, "label": "Citazione", "fields": ["quote", "attribution"]},
-    "summary": {"render": layout_summary, "label": "Sintesi finale", "fields": ["title", "points"]},
+    "cover": {"render": layout_cover, "label": "Copertina", "category": "testo", "fields": ["title", "subtitle"],
+              "guide": "copertina (solo la prima slide). Campi: title, subtitle."},
+    "section": {"render": layout_section, "label": "Divisore di sezione", "category": "testo", "fields": ["title", "subtitle"],
+                "guide": "divisore che apre una nuova parte. Campi: title, subtitle (es. 'Parte 2')."},
+    "title_bullets": {"render": layout_title_bullets, "label": "Titolo ed elenco", "category": "testo",
+                      "fields": ["title", "subtitle", "points"], "points": (1, 7),
+                      "guide": "titolo + elenco puntato. Campi: title, subtitle (opzionale), points."},
+    "two_column": {"render": layout_two_column, "label": "Due colonne / confronto", "category": "testo",
+                   "fields": ["title", "left_label", "points", "right_label", "points_right"], "points": (2, 10),
+                   "guide": "confronto o due aspetti. Campi: title, left_label, points, right_label, points_right."},
+    "cards": {"render": layout_cards, "label": "Schede (2–4 concetti)", "category": "testo", "fields": ["title", "points"], "points": (2, 4),
+              "guide": "2-4 concetti affiancati. Campi: title, points nel formato 'Nome concetto: spiegazione breve'."},
+    "icon_cards": {"render": layout_icon_cards, "label": "Schede con icone", "category": "testo", "fields": ["title", "points", "icons"],
+                   "points": (2, 6),
+                   "guide": "2-6 concetti con pittogrammi funzionali in una griglia ariosa. Campi: title, points ('Concetto: spiegazione'), "
+                            "icons (un nome per punto, tra: " + ", ".join(ICON_NAMES) + "). Icone specifiche per il significato, mai riempitivo."},
+    "image_full": {"render": layout_image_full, "label": "Immagine a piena pagina", "category": "immagini",
+                   "fields": ["title", "subtitle", "image_prompt"], "image": True,
+                   "guide": "fotografia a piena pagina con titolo e breve sottotitolo su un pannello scuro. Campi: title, subtitle, "
+                            "image_prompt (soggetto concreto sulla destra). Per un luogo, un caso concreto, un'apertura di sezione."},
+    "editorial": {"render": layout_editorial, "label": "Editoriale su carta", "category": "testo", "fields": ["title", "subtitle", "points"],
+                  "points": (0, 3),
+                  "guide": "pagina analogica su carta, titolo serif corsivo e testo a due colonne. Campi: title, subtitle, points "
+                           "(max 3, 'Concetto: spiegazione'). Per riflessioni, narrazione, pause di lettura."},
+    "image_split": {"render": layout_image_split, "label": "Testo e immagine incorniciata", "category": "immagini",
+                    "fields": ["title", "points", "image_prompt"], "image": True, "points": (0, 5),
+                    "guide": "testo a sinistra, immagine illustrativa a destra. Campi: title, points (max 4), image_prompt."},
+    "big_stat": {"render": layout_big_stat, "label": "Dato in evidenza", "category": "dati", "fields": ["stat_value", "stat_label", "subtitle"],
+                 "requires": ["stat_value"],
+                 "guide": "un numero o dato chiave. Campi: stat_value (es. '70%'), stat_label, subtitle (contesto)."},
+    "timeline": {"render": layout_timeline, "label": "Linea del tempo", "category": "diagrammi", "fields": ["title", "points"], "points": (2, 5),
+                 "guide": "cronologia orizzontale di 2-5 tappe. Campi: title, points ('Data o fase: spiegazione breve'). Solo per un vero ordine temporale."},
+    "quote": {"render": layout_quote, "label": "Citazione", "category": "testo", "fields": ["quote", "attribution"], "requires": ["quote"],
+              "guide": "citazione significativa. Campi: quote, attribution."},
+    "summary": {"render": layout_summary, "label": "Sintesi finale", "category": "testo", "fields": ["title", "points"], "points": (1, 6),
+                "guide": "sintesi finale. Campi: title, points."},
 }
 
 DEFAULT_LAYOUT = "title_bullets"
+LAYOUT_CATEGORIES = {
+    "testo": "Testo", "immagini": "Immagini", "diagrammi": "Diagrammi", "dati": "Dati", "didattica": "Didattica",
+}
+
+
+def _content_size(key: str, content: dict) -> int:
+    points = len(content.get("points") or [])
+    if key in {"two_column", "pros_cons", "before_after", "qa"}:
+        points += len(content.get("points_right") or [])
+    return points
+
+
+def fit_problems(layout_key: str, content: dict) -> list[str]:
+    """What the content lacks or has too much of for this layout (an explicit choice is honoured anyway;
+    these are reasons to offer «Adatta con AI»)."""
+    spec = LAYOUTS.get(layout_key)
+    if not spec:
+        return ["Layout sconosciuto"]
+    problems = []
+    for field in spec.get("requires") or []:
+        if field == "table" and not content.get("table"):
+            problems.append("Serve una tabella")
+        elif field != "table" and not content.get(field):
+            problems.append({"stat_value": "Serve un numero da mettere in evidenza", "quote": "Serve una citazione"}.get(field, f"Manca {field}"))
+    if spec.get("points"):
+        low, high = spec["points"]
+        size = _content_size(layout_key, content)
+        if size < low:
+            problems.append(f"Servono almeno {low} elementi (ora {size})")
+        elif size > high:
+            problems.append(f"Al massimo {high} elementi (ora {size}): i restanti finiscono nelle note")
+    return problems
 
 
 def coerce_layout(layout_key: Optional[str], content: dict, *, images: bool = True) -> str:
     """Valid layout for this content: never a big-stat without a stat, a quote without a quote,
     an image slide when images are off, or a list layout with nothing to list."""
     key = layout_key if layout_key in LAYOUTS else DEFAULT_LAYOUT
-    points = content.get("points") or []
-    if key == "big_stat" and not content.get("stat_value"):
-        key = DEFAULT_LAYOUT
-    if key == "quote" and not content.get("quote"):
-        key = DEFAULT_LAYOUT
-    if key in {"image_split", "image_full"} and not images:
-        key = DEFAULT_LAYOUT
-    if key in {"cards", "icon_cards"} and not (2 <= len(points) <= 4):
-        key = DEFAULT_LAYOUT
-    if key == "timeline" and len(points) < 2:
-        key = DEFAULT_LAYOUT
-    if key == "two_column" and len(points) + len(content.get("points_right") or []) < 2:
-        key = DEFAULT_LAYOUT
+    spec = LAYOUTS[key]
+    if spec.get("image") and not images:
+        return DEFAULT_LAYOUT
+    if key in {"cover", "section"}:
+        return key
+    problems = fit_problems(key, content)
+    # Too many items only trims (rest to the notes); missing essentials falls back to a plain list.
+    if any(not p.startswith("Al massimo") for p in problems):
+        return DEFAULT_LAYOUT
     return key
 
 
@@ -607,36 +740,109 @@ def _theme_from_style(style: Optional[dict]) -> dict:
     return resolve_theme(theme_id)
 
 
+def trim_for_layout(layout_key: str, content: dict) -> tuple[dict, list[str]]:
+    """Content cut to what the layout can show; the cut items are returned so callers keep them (notes)."""
+    spec = LAYOUTS.get(layout_key) or {}
+    high = (spec.get("points") or (0, MAX_POINTS))[1]
+    content = dict(content)
+    extra: list[str] = []
+    if layout_key in {"two_column", "pros_cons", "before_after", "qa"}:
+        half = max(1, high // 2)
+        extra = content["points"][half:] + content["points_right"][half:]
+        content["points"], content["points_right"] = content["points"][:half], content["points_right"][:half]
+    else:
+        extra = content["points"][high:]
+        content["points"] = content["points"][:high]
+    return content, extra
+
+
 def render_slide_blocks(layout_key: str, width: float, height: float, content: dict, style: Optional[dict] = None,
-                        slide_number: Optional[int] = None) -> list:
+                        slide_number: Optional[int] = None, *, strict: bool = False) -> list:
     """Render one slide. `style` is a resolved theme (presentation_themes.resolve_theme); anything
-    else falls back to the default theme, so legacy callers keep working."""
+    else falls back to the default theme, so legacy callers keep working. ``strict`` renders exactly the
+    requested layout (an explicit user choice) instead of coercing it to one the content fits."""
     theme = _theme_from_style(style)
     normalized = normalize_content(content)
-    key = coerce_layout(layout_key, normalized, images=theme.get("options", {}).get("images", True))
+    if strict and layout_key in LAYOUTS:
+        key = layout_key
+    else:
+        key = coerce_layout(layout_key, normalized, images=theme.get("options", {}).get("images", True))
+    normalized, _ = trim_for_layout(key, normalized)
     kit = _Kit(width, height, theme)
+    kit.image_urls = list(normalized.get("image_urls") or [])
     try:
         LAYOUTS[key]["render"](kit, normalized, slide_number)
     except Exception:
+        logger.exception("Layout %s failed: falling back to a list", key)
         # A malformed content dict must degrade to *something* renderable, not a 500.
         kit = _Kit(width, height, theme)
+        kit.image_urls = list(normalized.get("image_urls") or [])
         layout_title_bullets(kit, normalized, slide_number)
+    add_logo(kit.blocks, theme, width, height, cover=key == "cover")
     return kit.blocks
 
 
-def render_outline_slide(slide: dict, index: int, width: float, height: float, theme: dict) -> dict:
+def add_logo(blocks: list[dict], theme: dict, width: float, height: float, *, cover: bool = False) -> None:
+    """The theme's logo in the top-right corner (bigger on the cover), above everything; replaces any previous one."""
+    blocks[:] = [b for b in blocks if not (isinstance(b, dict) and b.get("assetRole") == "logo")]
+    look = theme.get("style") if isinstance(theme.get("style"), dict) else {}
+    logo = look.get("logo")
+    if not logo:
+        return
+    box_h = height * (0.085 if cover else 0.05)
+    box_w = min(width * 0.22, box_h * float(look.get("logo_ratio") or 3.0))
+    box_h = box_w / float(look.get("logo_ratio") or 3.0)
+    margin = width * 0.035
+    top = max((b.get("zIndex") or 0) for b in blocks if isinstance(b, dict)) + 1 if blocks else 0
+    blocks.append({
+        "id": str(uuid.uuid4()), "type": "image", "content": logo, "assetRole": "logo", "rotation": 0, "zIndex": top,
+        "x": round(width - margin - box_w, 1), "y": round(height * 0.03, 1), "width": round(box_w, 1), "height": round(box_h, 1),
+        "style": {"padding": 0, "borderRadius": 0, "backgroundColor": "transparent", "objectFit": "contain"},
+    })
+
+
+def render_outline_slide(slide: dict, index: int, width: float, height: float, theme: dict, *, strict: bool = False) -> dict:
     """Studio outline slide → editor slide, keeping layout + content so it can be re-rendered."""
     content = normalize_content(slide)
-    key = coerce_layout(slide.get("layout"), content, images=theme.get("options", {}).get("images", True))
-    if index == 0 and slide.get("layout") in (None, "", "cover"):
-        key = "cover"
-    blocks = render_slide_blocks(key, width, height, content, theme, slide_number=index + 1 if key != "cover" else None)
+    if strict and slide.get("layout") in LAYOUTS:
+        key = slide["layout"]
+    else:
+        key = coerce_layout(slide.get("layout"), content, images=theme.get("options", {}).get("images", True))
+        if index == 0 and slide.get("layout") in (None, "", "cover"):
+            key = "cover"
+    content, extra = trim_for_layout(key, content)
+    notes = str(slide.get("notes") or slide.get("speaker_notes") or "").strip()
+    if extra:
+        notes = (notes + "\n" + "\n".join(f"• {item}" for item in extra if item not in notes)).strip()
+    blocks = render_slide_blocks(key, width, height, content, theme, slide_number=index + 1 if key != "cover" else None, strict=True)
     return {
         "id": str(slide.get("id") or uuid.uuid4()),
         "title": (content["title"] or content["stat_value"] or content["quote"][:60] or f"Slide {index + 1}")[:120],
-        "speakerNotes": str(slide.get("notes") or slide.get("speaker_notes") or "").strip()[:2000],
+        "speakerNotes": notes[:3000],
         "layout": key,
         "content": content,
         "blocks": blocks,
     }
+
+
+def layout_guide_lines() -> str:
+    """One line per layout for the LLM prompts (generated from the registry: one source of truth)."""
+    lines = []
+    for category in LAYOUT_CATEGORIES:
+        for key, spec in LAYOUTS.items():
+            if spec.get("category") == category:
+                lines.append(f"- {key}: {spec['guide']}")
+    return "\n".join(lines)
+
+
+def layout_catalog() -> list[dict]:
+    return [{"id": key, "label": spec["label"], "category": spec.get("category", "testo"), "fields": spec["fields"],
+             "image": bool(spec.get("image")), "points": list(spec["points"]) if spec.get("points") else None}
+            for key, spec in LAYOUTS.items()]
+
+
+# More layouts (image bands, diagrams, data, didactic): registered into LAYOUTS.
+from app.services import presentation_layout_library as _library  # noqa: E402
+
+LAYOUTS.update(_library.LIBRARY)
 

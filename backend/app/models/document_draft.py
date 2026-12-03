@@ -39,6 +39,8 @@ class DocumentDraft(Base):
     authenticated = Column(Boolean, nullable=False, default=False, server_default=false())
     sealed_at = Column(DateTime(timezone=True), nullable=True)
     seal_json = Column(Text, nullable=True)
+    # Writing task this authenticated draft answers: sealing it hands the task in (one draft per student and task).
+    task_id = Column(UUID(as_uuid=True), ForeignKey("tasks.id", ondelete="SET NULL"), nullable=True, index=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
 

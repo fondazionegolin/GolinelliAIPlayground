@@ -220,6 +220,9 @@ export function cloneBlocks(blocks: SlideBlock[], ids: string[], dx: number, dy:
     .filter(({ block }) => ids.includes(block.id) && !block.locked)
     .sort((a, b) => (a.block.zIndex ?? a.index) - (b.block.zIndex ?? b.index))
     .map(({ block }) => block)
-  const copies = sources.map(block => ({ ...JSON.parse(JSON.stringify(block)), id: crypto.randomUUID(), x: block.x + dx, y: block.y + dy }) as SlideBlock)
+  // Copies of a group form a new group of their own (never join the originals').
+  const regrouped = new Map<string, string>()
+  const groupFor = (id?: string) => id ? (regrouped.get(id) ?? regrouped.set(id, crypto.randomUUID()).get(id)) : undefined
+  const copies = sources.map(block => ({ ...JSON.parse(JSON.stringify(block)), id: crypto.randomUUID(), x: block.x + dx, y: block.y + dy, groupId: groupFor(block.groupId) }) as SlideBlock)
   return { blocks: normalizeLayerOrder([...blocks, ...copies]), ids: copies.map(c => c.id) }
 }

@@ -18,6 +18,7 @@ import { DocumentShareButton } from '@/components/documents/DocumentShareButton'
 import { useToast } from '@/components/ui/use-toast'
 import { SlideEditor, SlideBlock, SlideBlockType, SlideSnapOptions, DEFAULT_SLIDE_SNAP_OPTIONS } from '@/components/SlideEditor'
 import { createShapeBlock, applyStyleToBlocks, applyBlockGroupReplacement, blockGroupAssistTarget } from '@/lib/slideBlocks'
+import { arrangeBlocks, groupBlocks, ungroupBlocks, applyTextStyleToSimilar, type ArrangeOp } from '@/lib/slideShapes'
 import { RichTextEditor } from '@/components/RichTextEditor'
 import { UnifiedToolbar } from '@/components/UnifiedToolbar'
 import { SheetChartConfig, SheetCellStyles, SheetDimensions, SpreadsheetEditor } from '@/components/SpreadsheetEditor'
@@ -27,6 +28,8 @@ import { useTranslation } from 'react-i18next'
 import DocumentAgentChat, { type DocumentAssistContext } from '@/components/documents/DocumentAgentChat'
 import AuthenticatedWritingBar from '@/components/documents/AuthenticatedWritingBar'
 import { authenticatedWritingApi } from '@/lib/authenticatedWriting'
+import WritingTaskBanner from '@/components/documents/WritingTaskBanner'
+import { useQueryClient } from '@tanstack/react-query'
 import DocumentPageWidget from '@/components/documents/DocumentPageWidget'
 import DocumentOutline from '@/components/documents/DocumentOutline'
 import { DocumentRuler } from '@/components/documents/DocumentRuler'
@@ -36,6 +39,8 @@ import { DEFAULT_HEADER_FOOTER, readHeaderFooter, type HeaderFooterConfig } from
 import { applyFormatOperations, type FormatOperation, type FormatRange } from '@/lib/documentFormatOps'
 import { applyWriteProposal, buildAnalysisText, buildPlanStats, buildWritingContext, type WriteProposal } from '@/lib/documentWriting'
 import { SlideLayersPanel } from '@/components/documents/SlideLayersPanel'
+import { SlideImageAdder, SlideLayoutPanel } from '@/components/presentation/SlideLayoutPanel'
+import { applyAgentPatch, type AgentPatch } from '@/lib/presentationStudio'
 import DocumentThumbnail from '@/components/documents/DocumentThumbnail'
 import DocumentOpenModal, { type OpenableDocument } from '@/components/documents/DocumentOpenModal'
 import { DocumentEditorHeader, HeaderExportMenu, HeaderAssistantButton, HeaderIconButton, HeaderPageSetupMenu, HeaderToolDivider } from '@/components/documents/DocumentEditorHeader'
@@ -102,6 +107,8 @@ interface DraftDocument {
   /** «Scrittura autenticata»: keyboard-only, no AI, writing log on the server. */
   authenticated?: boolean
   sealedAt?: string | null
+  /** «Tema» task this authenticated draft answers: its prompt is pinned under the toolbar, sealing hands it in. */
+  taskId?: string | null
 }
 
 interface LessonDocument {
@@ -205,6 +212,7 @@ interface StudentDocumentsModuleProps {
 
 export default function StudentDocumentsModule({ sessionId, openLessonTaskId, readOnlyCatalog = false }: StudentDocumentsModuleProps) {
   const { toast } = useToast()
+  const queryClient = useQueryClient()
   const viewerId = useAuthStore(state => `student:${state.studentSession?.student_id || 'anonymous'}`)
   const reducedMotion = useReducedMotion()
   const { t, i18n } = useTranslation()
@@ -317,6 +325,7 @@ export default function StudentDocumentsModule({ sessionId, openLessonTaskId, re
   const [snapOptions, setSnapOptions] = useState<SlideSnapOptions>(DEFAULT_SLIDE_SNAP_OPTIONS)
   const [activeBlockEditor, setActiveBlockEditor] = useState<Editor | null>(null)
   const [layersPanelOpen, setLayersPanelOpen] = useState(false)
+  const [layoutPanelOpen, setLayoutPanelOpen] = useState(false)
   const [slideStyleOpen, setSlideStyleOpen] = useState(false)
 
   // Refs
@@ -354,6 +363,12 @@ export default function StudentDocumentsModule({ sessionId, openLessonTaskId, re
   const documentFileInputRef = useRef<HTMLInputElement>(null)
 
   const currentSlide = document.slides?.[currentSlideIndex] || { id: 'fallback', title: 'Slide', blocks: [] }
+  /** Layout editor / «+» image: the server returns the whole re-rendered slide (new block ids). */
+  const replaceStudioSlide = (next: StudioSlide) => {
+    setDocument(current => ({ ...current, slides: current.slides.map(slide => slide.id === next.id ? { ...slide, ...next } as typeof slide : slide) }))
+    setSelectedBlockId(null)
+    setSelectedBlockIds([])
+  }
   const selectedBlock = currentSlide.blocks.find(b => b.id === selectedBlockId)
   const documentAssistContext: DocumentAssistContext | null = (() => {
     if (mode === 'document') {
@@ -513,6 +528,17 @@ export default function StudentDocumentsModule({ sessionId, openLessonTaskId, re
     const clientContext = (proposal.client_context && typeof proposal.client_context === 'object')
       ? proposal.client_context as Record<string, unknown>
       : {}
+    // Slide agent: order + changed/new slides + deck theme/title, applied in place (the user stays on their slide).
+    if (proposal.kind === 'deck_patch' && proposal.patch && typeof proposal.patch === 'object') {
+      const patch = proposal.patch as AgentPatch
+      setDocument((current) => {
+        const slides = applyAgentPatch(current.slides, patch as AgentPatch)
+        return { ...current, slides, title: patch.title?.trim() ? patch.title : current.title, theme: patch.theme ?? current.theme }
+      })
+      setCurrentSlideIndex((index) => Math.max(0, Math.min(index, patch.order.length - 1)))
+      setSelectedBlockId(null)
+      return
+    }
     if (proposal.kind === 'write' && editor && typeof proposal.html === 'string') {
       applyWriteProposal(editor, proposal as unknown as WriteProposal)
       setDocumentSelection(null)
@@ -795,7 +821,8 @@ export default function StudentDocumentsModule({ sessionId, openLessonTaskId, re
           authenticated: Boolean(res.data.authenticated),
           sealedAt: res.data.sealed_at ?? null,
         }
-        setDraftDocuments(prev => [updated, ...prev.filter(d => d.id !== updated.id)])
+        // Keep what the PATCH does not echo (the «Tema» link): losing it would drop the pinned prompt.
+        setDraftDocuments(prev => [{ ...prev.find(d => d.id === updated.id), ...updated, taskId: res.data.task_id ?? prev.find(d => d.id === updated.id)?.taskId ?? null }, ...prev.filter(d => d.id !== updated.id)])
         return updated.id
       } else {
         const res = await studentApi.createDocumentDraft({
@@ -868,6 +895,7 @@ export default function StudentDocumentsModule({ sessionId, openLessonTaskId, re
           contentJson: d.content_json,
           authenticated: Boolean(d.authenticated),
           sealedAt: d.sealed_at ?? null,
+          taskId: d.task_id ?? null,
         }))
         setDraftDocuments(drafts)
 
@@ -1214,6 +1242,24 @@ export default function StudentDocumentsModule({ sessionId, openLessonTaskId, re
     }
   }
 
+  // A «Tema» task opens (or starts) the student's authenticated draft for it.
+  const openWritingTask = async (taskId: string): Promise<boolean> => {
+    try {
+      const { data } = await authenticatedWritingApi.forTask(taskId)
+      const draft: DraftDocument = { id: data.id, title: data.title, type: data.doc_type, updatedAt: data.updated_at, contentJson: data.content_json, authenticated: true, sealedAt: data.sealed_at ?? null, taskId: data.task_id ?? taskId }
+      setDraftDocuments(previous => [draft, ...previous.filter(item => item.id !== draft.id)])
+      setPresentationChatOpen(false)
+      loadDraft(draft)
+      return true
+    } catch (error: any) {
+      if (error?.response?.status !== 404) {
+        toast({ title: tl("Impossibile aprire il tema"), description: error?.response?.data?.detail || error?.message, variant: 'destructive' })
+        return true
+      }
+      return false
+    }
+  }
+
   useEffect(() => {
     if (!openLessonTaskId) return
     const target = lessonDocuments.find((doc) => doc.taskId === openLessonTaskId)
@@ -1221,10 +1267,13 @@ export default function StudentDocumentsModule({ sessionId, openLessonTaskId, re
       setShowSidebar(true)
       loadLesson(target)
     } else if (lessonsLoaded) {
-      toast({
-        title: isEnglishUi ? 'Document not available' : 'Documento non disponibile',
-        description: isEnglishUi ? 'This document is not available in the current session.' : 'Questo documento non è disponibile nella sessione corrente.',
-        variant: 'destructive',
+      void openWritingTask(openLessonTaskId).then((opened) => {
+        if (opened) return
+        toast({
+          title: isEnglishUi ? 'Document not available' : 'Documento non disponibile',
+          description: isEnglishUi ? 'This document is not available in the current session.' : 'Questo documento non è disponibile nella sessione corrente.',
+          variant: 'destructive',
+        })
       })
     }
   }, [openLessonTaskId, lessonDocuments, lessonsLoaded])
@@ -1398,6 +1447,17 @@ export default function StudentDocumentsModule({ sessionId, openLessonTaskId, re
     const newSlides = [...document.slides]
     newSlides[currentSlideIndex] = withSlideBlocks(newSlides[currentSlideIndex], blocks)
     setDocument(prev => ({ ...prev, slides: newSlides }))
+  }
+
+  const selectedIdsForArrange = () => selectedBlockIds.length ? selectedBlockIds : selectedBlockId ? [selectedBlockId] : []
+  const arrangeSelection = (op: ArrangeOp) =>
+    updateSlideBlocks(arrangeBlocks(currentSlide.blocks, selectedIdsForArrange(), op, FORMAT_DIMENSIONS[document.format]))
+  const groupSelection = () => updateSlideBlocks(groupBlocks(currentSlide.blocks, selectedIdsForArrange()))
+  const ungroupSelection = () => updateSlideBlocks(ungroupBlocks(currentSlide.blocks, selectedIdsForArrange()))
+  const applyStyleToSimilarSlides = (blockId: string, scope: 'layout' | 'deck') => {
+    const { slides, changed } = applyTextStyleToSimilar(document.slides, currentSlide.id, blockId, scope, withSlideBlocks)
+    if (changed) setDocument(prev => ({ ...prev, slides }))
+    toast({ title: changed ? `${tl("Stile applicato a")} ${changed} ${changed === 1 ? tl("testo") : tl("testi")}` : tl("Nessun testo simile da aggiornare") })
   }
 
   const addSlideBlock = (type: SlideBlockType, position?: { x: number; y: number }) => {
@@ -2107,7 +2167,7 @@ export default function StudentDocumentsModule({ sessionId, openLessonTaskId, re
                   />
                 </>
               )}
-              {(mode === 'slides' || mode === 'document') && !isEditorReadOnly && (
+              {mode === 'document' && !isEditorReadOnly && (
                 <>
                   <HeaderToolDivider />
                   {!authenticatedMode && <HeaderAssistantButton open={presentationChatOpen} onClick={() => setPresentationChatOpen(v => !v)} label={isEnglishUi ? 'Assistant' : 'Assistente'} />}
@@ -2122,7 +2182,13 @@ export default function StudentDocumentsModule({ sessionId, openLessonTaskId, re
               editor={editor}
               sealedAt={activeDraft?.sealedAt ?? null}
               onBeforeSeal={() => upsertDraft()}
-              onSealed={(sealedAt) => setDraftDocuments(previous => previous.map(item => item.id === draftId ? { ...item, sealedAt } : item))}
+              onSealed={(sealedAt) => {
+                setDraftDocuments(previous => previous.map(item => item.id === draftId ? { ...item, sealedAt } : item))
+                if (activeDraft?.taskId) {
+                  void queryClient.invalidateQueries({ queryKey: ['student-tasks'] })
+                  toast({ title: tl("Tema consegnato"), description: tl("Il testo sigillato è arrivato al docente.") })
+                }
+              }}
             />
           ) : isReadOnlyLesson || activeSubmittedDocument ? undefined : submitted ? (
             <Button tone="neutral" surface="solid" density="compact" className="rounded-full" onClick={resetDocument}>
@@ -2209,7 +2275,13 @@ export default function StudentDocumentsModule({ sessionId, openLessonTaskId, re
             onChangeSnapOptions={setSnapOptions}
             layersPanelOpen={layersPanelOpen}
             onToggleLayersPanel={() => setLayersPanelOpen(v => !v)}
+            layoutPanelOpen={layoutPanelOpen}
+            onToggleLayoutPanel={mode === 'slides' ? () => setLayoutPanelOpen(v => !v) : undefined}
+            trailing={mode === 'slides' && !authenticatedMode ? <HeaderAssistantButton open={presentationChatOpen} onClick={() => setPresentationChatOpen(v => !v)} label={isEnglishUi ? 'Assistant' : 'Assistente'} /> : undefined}
             onOpenSlideStyle={mode === 'slides' ? () => setSlideStyleOpen(true) : undefined}
+            onArrangeBlocks={mode === 'slides' ? arrangeSelection : undefined}
+            onGroupBlocks={mode === 'slides' ? groupSelection : undefined}
+            onUngroupBlocks={mode === 'slides' ? ungroupSelection : undefined}
             allowAI={!authenticatedMode}
             onOpenAIAssist={() => {
               if (!authenticatedMode) setPresentationChatOpen(true)
@@ -2224,6 +2296,10 @@ export default function StudentDocumentsModule({ sessionId, openLessonTaskId, re
             }}
           />
         </div>
+        )}
+
+        {mode === 'document' && activeDraft?.authenticated && activeDraft.taskId && (
+          <WritingTaskBanner taskId={activeDraft.taskId} editor={editor} />
         )}
 
         {mode === 'slides' && selectedBlock && !isEditorReadOnly && (
@@ -2733,6 +2809,7 @@ export default function StudentDocumentsModule({ sessionId, openLessonTaskId, re
                       blocks={currentSlide.blocks}
                       backgroundColor={currentSlide.backgroundColor}
                       onChange={updateSlideBlocks}
+                      onApplyStyleToSimilar={applyStyleToSimilarSlides}
                       selectedBlockId={selectedBlockId}
                       onSelectBlock={setSelectedBlockId}
                       selectedBlockIds={selectedBlockIds}
@@ -2755,6 +2832,17 @@ export default function StudentDocumentsModule({ sessionId, openLessonTaskId, re
                       }))}
                     />
                   </div>
+                  {mode === 'slides' && !isEditorReadOnly && currentSlide.id !== 'fallback' && (
+                    <SlideImageAdder
+                      slide={currentSlide as StudioSlide}
+                      index={currentSlideIndex}
+                      theme={document.theme}
+                      dims={FORMAT_DIMENSIONS[document.format]}
+                      deckTitle={document.title}
+                      scale={scale}
+                      onApply={replaceStudioSlide}
+                    />
+                  )}
                </div>
                </>
              )}
@@ -2835,6 +2923,17 @@ export default function StudentDocumentsModule({ sessionId, openLessonTaskId, re
               initialPrompt={agentInitialPrompt}
               onInitialPromptSent={() => setAgentInitialPrompt(undefined)}
               onClose={() => setPresentationChatOpen(false)}
+            />
+          )}
+          {layoutPanelOpen && mode === 'slides' && !isEditorReadOnly && currentSlide.id !== 'fallback' && (
+            <SlideLayoutPanel
+              slide={currentSlide as StudioSlide}
+              index={currentSlideIndex}
+              theme={document.theme}
+              dims={FORMAT_DIMENSIONS[document.format]}
+              deckTitle={document.title}
+              onApply={replaceStudioSlide}
+              onClose={() => setLayoutPanelOpen(false)}
             />
           )}
           {layersPanelOpen && mode === 'slides' && !isEditorReadOnly && (

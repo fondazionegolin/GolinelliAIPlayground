@@ -35,6 +35,7 @@ from app.models.changelog import PlatformChangelogRelease
 from app.models.live_interaction import LiveEscapeParticipant, LiveInteraction, LiveInteractionResponse
 from app.models.toy_lm import ToyLMJob, ToyLMJobPublication
 from app.models.presentation_style import PresentationStyle
+from app.models.presentation_theme import PresentationTheme
 from app.models.coding import CodingAgentRun, CodingBrief, CodingBuild, CodingCollaborator, CodingPullRequest, CodingDesignSystem, CodingFile, CodingMessage, CodingProject, CodingProjectData, CodingPublication, CodingReview, CodingVersion
 from app.models.vibe_platform import VibePlatform, VibePlatformAsset, VibePlatformEvent, VibePlatformMember, VibePlatformRecord, VibePlatformState
 from app.models.turing import TuringExperiment, TuringParticipant, TuringMessage, TuringPersona, TuringTeacherSettings
@@ -139,6 +140,7 @@ __all__ = [
     "CodingPullRequest",
     "CodingDesignSystem",
     "PresentationStyle",
+    "PresentationTheme",
     "CodingFile",
     "CodingMessage",
     "CodingProject",

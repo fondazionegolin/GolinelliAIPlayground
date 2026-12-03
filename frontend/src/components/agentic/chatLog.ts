@@ -17,7 +17,13 @@ export function buildChatLog(run: RunLike | null, nodes: NodeLike[]): ChatEntry[
     if (!node) continue
     const output = item.output || {}
     if (node.id === 'chatbot.start') { const welcome = String(node.config.welcome_message ?? '').trim(); if (welcome) log.push({ role: 'bot', text: welcome }) }
-    else if (node.id === 'chatbot.say') log.push({ role: 'bot', text: String(output.message ?? node.config.message ?? '') })
+    else if (node.id === 'chatbot.say') {
+      // Older graphs wired an image into «Valore da mostrare», appending its base64 on a separate line.
+      // The image already has a preview from its source node.
+      const text = String(output.message ?? node.config.message ?? '')
+        .split('\n').filter((line) => !line.trimStart().startsWith('data:image/')).join('\n').trim()
+      if (text) log.push({ role: 'bot', text })
+    }
     else if (node.id === 'llm_chatbot' && Array.isArray(output.history)) (output.history as Array<{ role: string; content: string }>).forEach((turn) => log.push({ role: turn.role === 'user' ? 'user' : 'bot', text: String(turn.content ?? '') }))
     else if (node.id === 'llm_chatbot') { const payload = output.response as { message?: string } | undefined; if (payload?.message) log.push({ role: 'bot', text: payload.message }) }
     else if (node.id === 'chatbot.end') log.push({ role: 'bot', text: String(node.config.message ?? output.result ?? '') })

@@ -179,7 +179,7 @@ export default function TuringTestPanel({ sessionId, userType, socket, onlineStu
     setAvatarGenerating(true); setError(null)
     try {
       const prompt = `Square friendly illustrated profile avatar icon for a chatbot persona named "${personaName.trim()}". Personality: ${settings.persona_prompt.trim()}. Single centered face, head and shoulders, simple clean background, recognizable at small size, polished educational app style, no text, no letters, no logos.`
-      const response = await llmApi.generateImage(prompt, 'gpt-image-2-2026-04-21')
+      const response = await llmApi.generateImage(prompt)
       setAvatarUrl(String(response.data.image_url))
     } catch (e) { setError(apiError(e)) } finally { setAvatarGenerating(false) }
   }

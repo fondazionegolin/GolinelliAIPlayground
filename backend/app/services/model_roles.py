@@ -68,6 +68,8 @@ ROLES: dict[str, Role] = {r.id: r for r in [
          ("anthropic", "claude-haiku-4-5-20251001"), where=("Dataflow Studio",)),
     Role("presentations.outline", "chat", "Presentation Studio · scaletta", "Scrive e rivede la scaletta slide per slide (contenuti e layout) prima dell'impaginazione.", "text",
          ("anthropic", "claude-sonnet-5-5"), where=("Documenti",)),
+    Role("presentations.critic", "vision", "Presentazioni · revisore visivo", "Guarda gli screenshot delle slide modificate dall'assistente (sovrapposizioni, testo che esce, gerarchia, coerenza di stile) e indica cosa correggere nel giro successivo. Serve un modello con visione.", "text",
+         ("anthropic", "claude-sonnet-5-5"), providers=("openai", "anthropic"), where=("Documenti",)),
     Role("vision", "vision", "Analisi di immagini e documenti", "Descrizione di immagini, lettura di pagine di PDF, revisione visiva delle anteprime.", "text",
          ("openai", "gpt-4o"), providers=("openai",), where=("Documenti", "Vibe Lab", "Chatbot docente")),
     Role("vision.tutor", "vision", "Comprensione visuale · tutor", "Dialogo del tutor visuale: capisce la richiesta, pianifica, scrive la risposta e i widget del Laboratorio.", "text",

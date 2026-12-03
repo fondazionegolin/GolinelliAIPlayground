@@ -436,6 +436,7 @@ async def list_document_drafts(
             "content_json": d.content_json,
             "session_id": str(d.session_id) if d.session_id else None,
             "authenticated": bool(d.authenticated), "sealed_at": d.sealed_at.isoformat() if d.sealed_at else None,
+            "task_id": str(d.task_id) if d.task_id else None,
             "created_at": d.created_at.isoformat(),
             "updated_at": d.updated_at.isoformat(),
         }
@@ -467,6 +468,7 @@ async def create_document_draft(
         "content_json": draft.content_json,
         "session_id": str(draft.session_id) if draft.session_id else None,
         "authenticated": bool(draft.authenticated), "sealed_at": draft.sealed_at.isoformat() if draft.sealed_at else None,
+        "task_id": str(draft.task_id) if draft.task_id else None,
         "created_at": draft.created_at.isoformat(),
         "updated_at": draft.updated_at.isoformat(),
     }
@@ -506,6 +508,7 @@ async def update_document_draft(
         "content_json": draft.content_json,
         "session_id": str(draft.session_id) if draft.session_id else None,
         "authenticated": bool(draft.authenticated), "sealed_at": draft.sealed_at.isoformat() if draft.sealed_at else None,
+        "task_id": str(draft.task_id) if draft.task_id else None,
         "created_at": draft.created_at.isoformat(),
         "updated_at": draft.updated_at.isoformat(),
     }
@@ -525,6 +528,9 @@ async def delete_document_draft(
     draft = result.scalar_one_or_none()
     if not draft:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Draft not found")
+    if draft.task_id and draft.authenticated:
+        # The writing log of an assigned tema is the evidence of how it was written: it stays.
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Il tema di un compito non si può eliminare.")
     await db.delete(draft)
     await db.commit()
     return {"status": "deleted"}
@@ -804,6 +810,9 @@ async def submit_task(
     task = result.scalar_one_or_none()
     if not task:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found")
+    if task.task_type == TaskType.WRITING:
+        # A tema is handed in only by sealing its authenticated draft, never with a text typed or pasted elsewhere.
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Il tema si consegna dall'editor di scrittura autenticata.")
     
     # Check if already submitted
     result = await db.execute(

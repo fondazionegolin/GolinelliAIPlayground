@@ -39,18 +39,33 @@ WRITER_CONCURRENCY = 5
 WRITER_EXCERPT_CHARS = 9_000
 CALL_TIMEOUT = 150.0
 MAX_IMAGE_SLIDES = 3
+
+
+def image_budget(visual: Optional[str], slide_count: int) -> int:
+    """How many slides may carry a picture: few for «essenziale», about half the deck for «visiva»."""
+    if visual == "essenziale":
+        return 1
+    if visual == "visiva":
+        return max(MAX_IMAGE_SLIDES, slide_count // 2)
+    return max(MAX_IMAGE_SLIDES, slide_count // 4)
 MAX_SAME_LAYOUT_RUN = 3
 
 # Layouts a repeated one may be swapped for, keeping the content type plausible.
 _VARIETY_SWAPS = {
-    "title_bullets": ["editorial", "icon_cards", "two_column"],
-    "cards": ["title_bullets", "two_column"],
-    "two_column": ["title_bullets", "cards"],
-    "timeline": ["title_bullets", "cards"],
-    "image_split": ["title_bullets", "cards"],
+    "title_bullets": ["icon_cards", "editorial", "two_column", "objectives"],
+    "cards": ["icon_cards", "title_bullets", "two_column"],
+    "two_column": ["title_bullets", "cards", "pros_cons"],
+    "timeline": ["timeline_vertical", "process_arrows", "title_bullets"],
+    "timeline_vertical": ["timeline", "process_arrows"],
+    "process_arrows": ["timeline_vertical", "exercise_steps"],
+    "image_split": ["image_left", "title_bullets", "cards"],
+    "image_left": ["image_right", "image_split", "title_bullets"],
+    "image_right": ["image_left", "image_split", "title_bullets"],
     "image_full": ["editorial", "title_bullets"],
-    "icon_cards": ["editorial", "two_column"],
+    "icon_cards": ["cards", "editorial", "two_column"],
     "editorial": ["two_column", "icon_cards"],
+    "glossary": ["two_column", "title_bullets"],
+    "key_numbers": ["bar_chart", "cards"],
 }
 
 READER_SYSTEM_PROMPT = (
@@ -153,7 +168,8 @@ def build_writer_prompt(brief: dict, deck: dict, spec: dict, index: int, excerpt
 
 # ── Deterministic coherence pass ─────────────────────────────────────────────
 
-def harmonize_plan(raw_slides: list[dict], title: str, subtitle: str, slide_cap: int = MAX_SLIDES) -> list[dict]:
+def harmonize_plan(raw_slides: list[dict], title: str, subtitle: str, slide_cap: int = MAX_SLIDES,
+                   visual: Optional[str] = None) -> list[dict]:
     """Validate layouts and enforce the deck rhythm. Pure function; one dict per slide with
     layout/title/brief/sources."""
     slides: list[dict] = []
@@ -187,10 +203,11 @@ def harmonize_plan(raw_slides: list[dict], title: str, subtitle: str, slide_cap:
 
     # Image budget: images are slow and costly, keep the few the architect found most useful (the first ones).
     seen_images = 0
+    budget = image_budget(visual, len(slides))
     for slide in slides:
-        if slide["layout"] in {"image_split", "image_full"}:
+        if LAYOUTS.get(slide["layout"], {}).get("image"):
             seen_images += 1
-            if seen_images > MAX_IMAGE_SLIDES:
+            if seen_images > budget:
                 slide["layout"] = "title_bullets"
 
     # Rhythm: no more than N identical layouts in a row.
@@ -386,7 +403,8 @@ async def run_create_pipeline(
     slide_cap = min(MAX_SLIDES, max(3, wanted + 2)) if wanted else MAX_SLIDES
 
     # 3. Harmonise ───────────────────────────────────────────────────────────
-    plan = harmonize_plan(raw_plan.get("slides") if isinstance(raw_plan.get("slides"), list) else [], title, subtitle, slide_cap)
+    plan = harmonize_plan(raw_plan.get("slides") if isinstance(raw_plan.get("slides"), list) else [], title, subtitle, slide_cap,
+                          visual=brief.get("visual"))
     assigned = {sid for spec in plan for sid in spec["sources"]}
     body = plan[1:-1] or plan
     for i, sid in enumerate(section_map):

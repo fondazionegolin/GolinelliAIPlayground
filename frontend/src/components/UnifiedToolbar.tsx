@@ -1,11 +1,13 @@
-import { useState, useEffect, useRef, useCallback } from 'react'
+import { useState, useEffect, useRef, useCallback, type ReactNode } from 'react'
 import { ColorPicker } from '@/components/ui/ColorPicker'
 import {
   Bold, Italic, Underline, Strikethrough,
   AlignLeft, AlignCenter, AlignRight, AlignJustify,
   List, ListOrdered, Undo, Redo, Image as ImageIcon, Link as LinkIcon,
   Pilcrow, Type, Plus, Minus, Video, ZoomIn, ZoomOut, Sparkles, Rows3,
-  Square, Circle, RotateCw, Magnet, Grid3x3, Layers, Paintbrush, ListTree, Eraser, Highlighter, Palette, Settings2
+  Square, Circle, RotateCw, Magnet, Grid3x3, Layers, LayoutTemplate, Paintbrush, ListTree, Eraser, Highlighter, Palette, Settings2,
+  AlignStartVertical, AlignCenterVertical, AlignEndVertical, AlignStartHorizontal, AlignCenterHorizontal, AlignEndHorizontal,
+  Columns3, Group, Ungroup, Shapes
 } from '@/components/icons'
 import { Button } from './ui/button'
 import { useEditorState, type Editor } from '@tiptap/react'
@@ -24,6 +26,7 @@ import {
   DEFAULT_DOC_FONT_PT, DOC_FONTS as FONTS, DOC_FONT_SIZES as FONT_SIZES, fontSizeToPoints, primaryFontFamily, setFontSize, stepFontSize,
 } from '@/lib/documentTextFormat'
 import { tl } from '@/i18n/tl'
+import { CLIP_SHAPE_LABELS, IMAGE_MASKS, SHAPE_KINDS, type ArrangeOp } from '@/lib/slideShapes'
 
 interface UnifiedToolbarProps {
   mode: 'document' | 'slides'
@@ -60,8 +63,17 @@ interface UnifiedToolbarProps {
   onChangeSnapOptions?: (options: SlideSnapOptions) => void
   layersPanelOpen?: boolean
   onToggleLayersPanel?: () => void
+  /** Slides: per-slide layout editor panel. */
+  layoutPanelOpen?: boolean
+  onToggleLayoutPanel?: () => void
+  /** Slides: actions pinned to the right end of the bar, before «Layout» (the assistant toggle), above their panels. */
+  trailing?: ReactNode
   /** Slide look editor (background, fonts, sizes, colours, saved styles). */
   onOpenSlideStyle?: () => void
+  /** Slides «Disponi»: align/distribute the selection, group/ungroup it. */
+  onArrangeBlocks?: (op: ArrangeOp) => void
+  onGroupBlocks?: () => void
+  onUngroupBlocks?: () => void
 }
 
 export function UnifiedToolbar({
@@ -90,7 +102,13 @@ export function UnifiedToolbar({
   onChangeSnapOptions,
   layersPanelOpen = false,
   onToggleLayersPanel,
-  onOpenSlideStyle
+  layoutPanelOpen = false,
+  onToggleLayoutPanel,
+  trailing,
+  onOpenSlideStyle,
+  onArrangeBlocks,
+  onGroupBlocks,
+  onUngroupBlocks,
 }: UnifiedToolbarProps) {
   const [showImageModal, setShowImageModal] = useState(false)
   const formatPainter = useFormatPainter(mode === 'document' ? editor : null)
@@ -477,6 +495,62 @@ export function UnifiedToolbar({
             </Button>
           </div>
 
+          {/* Arrange: align / distribute / group / masks */}
+          {selectedBlock && (onArrangeBlocks || onUpdateBlockStyle) && (() => {
+            const imageBlock = selectionList.find(block => block.type === 'image')
+            const maskTarget = imageBlock ?? rectBlock
+            const masks = imageBlock ? IMAGE_MASKS : SHAPE_KINDS
+            const currentMask = (maskTarget?.style as { clipShape?: string } | undefined)?.clipShape
+            const grouped = selectionList.some(block => block.groupId)
+            const arrange = (op: ArrangeOp) => { onArrangeBlocks?.(op) }
+            return (
+              <div className="flex items-center border-r pr-2 mr-1 border-slate-300">
+                <ToolbarSection label={tl("Disponi")} icon={Shapes} open={openSection === 'arrange'} onToggle={() => toggleSection('arrange')} onClose={closeSection} width={260}>
+                  {onArrangeBlocks && (
+                    <>
+                      <MenuLabel>{selectionCount > 1 ? tl("Allinea tra loro") : tl("Allinea alla slide")}</MenuLabel>
+                      <MenuIconRow items={[
+                        { icon: AlignStartVertical, label: tl("A sinistra"), onClick: () => arrange('left') },
+                        { icon: AlignCenterVertical, label: tl("Al centro"), onClick: () => arrange('center') },
+                        { icon: AlignEndVertical, label: tl("A destra"), onClick: () => arrange('right') },
+                        { icon: AlignStartHorizontal, label: tl("In alto"), onClick: () => arrange('top') },
+                        { icon: AlignCenterHorizontal, label: tl("Al centro in verticale"), onClick: () => arrange('middle') },
+                        { icon: AlignEndHorizontal, label: tl("In basso"), onClick: () => arrange('bottom') },
+                      ]} />
+                      {selectionCount >= 3 && (
+                        <>
+                          <MenuRow icon={Columns3} label={tl("Distribuisci in orizzontale")} onClick={() => arrange('distribute-h')} />
+                          <MenuRow icon={Rows3} label={tl("Distribuisci in verticale")} onClick={() => arrange('distribute-v')} />
+                        </>
+                      )}
+                    </>
+                  )}
+                  {(onGroupBlocks || onUngroupBlocks) && (
+                    <>
+                      <MenuDivider />
+                      {onGroupBlocks && <MenuRow icon={Group} label={tl("Raggruppa")} hint={tl("Si spostano e si selezionano insieme")} disabled={selectionCount < 2} onClick={() => { onGroupBlocks(); closeSection() }} />}
+                      {onUngroupBlocks && <MenuRow icon={Ungroup} label={tl("Separa il gruppo")} disabled={!grouped} onClick={() => { onUngroupBlocks(); closeSection() }} />}
+                    </>
+                  )}
+                  {maskTarget && onUpdateBlockStyle && (
+                    <>
+                      <MenuDivider />
+                      <MenuLabel>{imageBlock ? tl("Maschera dell'immagine") : tl("Forma")}</MenuLabel>
+                      <div className="px-1.5 pb-1.5">
+                        <Select density="compact" aria-label={imageBlock ? tl("Maschera dell'immagine") : tl("Forma")}
+                          value={currentMask && (masks as string[]).includes(currentMask) ? currentMask : ''}
+                          onChange={(event) => onUpdateBlockStyle('clipShape', event.target.value || undefined)}>
+                          <option value="">{imageBlock ? tl("Nessuna") : tl("Rettangolo")}</option>
+                          {masks.map(shape => <option key={shape} value={shape}>{CLIP_SHAPE_LABELS[shape]}</option>)}
+                        </Select>
+                      </div>
+                    </>
+                  )}
+                </ToolbarSection>
+              </div>
+            )
+          })()}
+
           {selectedBlock && selectionCount > 1 && (
             <span className="rounded-full bg-blue-50 px-2 py-1 text-[11px] font-semibold text-blue-700" title={tl("Le modifiche si applicano a tutti gli oggetti selezionati")}>
               {selectionCount} {tl("oggetti")}
@@ -662,6 +736,19 @@ export function UnifiedToolbar({
             )
           })()}
         </>
+      )}
+
+      {/* Right end (slides): assistant, then «Layout» — the same order as their panels below. */}
+      {mode === 'slides' && (trailing || onToggleLayoutPanel) && (
+        <div className="ml-auto flex shrink-0 items-center gap-1.5 pl-3">
+          {trailing}
+          {onToggleLayoutPanel && (
+            <Button variant="ghost" size="sm" className={`h-8 gap-1.5 rounded-full px-3 ${layoutPanelOpen ? 'ds-selected' : 'ds-toolbar-chip'}`}
+              title={tl("Layout della slide")} aria-pressed={layoutPanelOpen} onClick={onToggleLayoutPanel}>
+              <LayoutTemplate className="h-4 w-4" />{tl("Layout")}
+            </Button>
+          )}
+        </div>
       )}
 
       {/* AI Image Generator Modal */}

@@ -33,6 +33,33 @@ def test_image_loop_blueprint_compiles_to_a_valid_graph():
     assert result["ops"][-1]["type"] == "done"
 
 
+def test_image_dialogue_connects_to_message_trigger_without_copying_base64():
+    blueprint = {
+        "mode": "chatbot",
+        "steps": [
+            {"key": "ask", "node": "chatbot.ask", "inputs": {"trigger": "loop.repeat"}},
+            {"key": "img", "node": "platform.images", "config": {"function": "generate"}, "inputs": {"prompt": "ask.response"}},
+            {"key": "say", "node": "chatbot.say", "inputs": {"value": "img.data_uri"}},
+            {"key": "more", "node": "chatbot.ask", "inputs": {"trigger": "say.next"}},
+            {"key": "loop", "node": "control.repeat_until", "config": {"mode": "uguale", "expected": "fine"}, "inputs": {"value": "more.response"}},
+            {"key": "end", "node": "chatbot.say", "inputs": {"trigger": "loop.ok"}},
+            {"key": "cap", "node": "chatbot.say", "inputs": {"trigger": "loop.exhausted"}},
+        ],
+    }
+    bad = compile_blueprint(blueprint, stamp=1)
+    assert any(issue["severity"] == "error" and "base64" in issue["message"] for issue in bad["issues"])
+
+    blueprint["steps"][2]["inputs"] = {"trigger": "img.data_uri"}
+    good = compile_blueprint(blueprint, stamp=1)
+    assert good["issues"] == []
+
+    blueprint["steps"][4]["config"] = {"mode": "vero_falso"}
+    blueprint["steps"][4]["inputs"] = {"value": "say.next"}
+    blueprint["steps"].pop(3)
+    bad_loop = compile_blueprint(blueprint, stamp=1)
+    assert any(issue["severity"] == "error" and "fa scattare sempre" in issue["message"] for issue in bad_loop["issues"])
+
+
 def test_layout_flows_left_to_right():
     nodes = compile_blueprint(IMAGE_LOOP, stamp=1000)["graph"]["nodes"]
     xs = [node["x"] for node in nodes]

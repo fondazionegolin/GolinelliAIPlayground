@@ -1,6 +1,6 @@
 import type { SlideBlock } from '@/components/SlideEditor'
 import { applyBlockGroupReplacement } from '@/lib/slideBlocks'
-import type { StudioSlide } from '@/lib/presentationStudio'
+import { applyAgentPatch, type AgentPatch, type StudioSlide } from '@/lib/presentationStudio'
 
 type PreviewSlide = StudioSlide & { backgroundColor?: string }
 
@@ -45,6 +45,16 @@ export function slideProposalPairs(proposal: Record<string, unknown>, slides: Pr
     if (!slide) return null
     const after = { ...(proposal.replacement_slide as PreviewSlide), id: slide.id }
     return changed([{ position: slideIndex + 1, before: slide, after }])
+  }
+
+  if (proposal.kind === 'deck_patch' && proposal.patch && typeof proposal.patch === 'object') {
+    const after = applyAgentPatch(slides, proposal.patch as AgentPatch)
+    const byId = new Map(slides.map((slide, index) => [slide.id, { slide, index }]))
+    const pairs: SlidePair[] = after.map((next, index) => ({ position: index + 1, before: byId.get(next.id)?.slide ?? null, after: next }))
+    const kept = new Set(after.map(slide => slide.id))
+    slides.forEach((slide, index) => { if (!kept.has(slide.id)) pairs.push({ position: index + 1, before: slide, after: null }) })
+    // A moved slide is unchanged in content: show only what the agent really rewrote, added or removed.
+    return changed(pairs).sort((a, b) => a.position - b.position)
   }
 
   if (proposal.kind === 'presentation' && proposal.replacement_presentation && typeof proposal.replacement_presentation === 'object') {

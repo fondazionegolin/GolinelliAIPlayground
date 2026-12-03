@@ -3881,7 +3881,7 @@ async def generate_image(
 
     # Track Usage (non-blocking)
     openai_providers = {"dall-e", "gpt-image-1", "gpt-image-1.5", "gpt-image-2", settings.OPENAI_IMAGE_MODEL}
-    real_provider = "openai" if provider in openai_providers else "flux"
+    real_provider = image_billing_provider() if provider == settings.OPENAI_IMAGE_MODEL else "openai" if provider in openai_providers else "flux"
     model_map = {"dall-e": "dall-e-3", "gpt-image-1": "gpt-image-1", "gpt-image-1.5": "gpt-image-1.5", "gpt-image-2": "gpt-image-2", settings.OPENAI_IMAGE_MODEL: settings.OPENAI_IMAGE_MODEL}
     real_model = model_map.get(provider, "flux-schnell")
     cost = credit_service.calculate_cost_for_model(real_provider, real_model, 0, 0, image_count=1)

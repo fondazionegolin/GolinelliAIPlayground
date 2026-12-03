@@ -7,12 +7,14 @@ import {
   ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Check, Copy, Loader2, MonitorPlay, Upload, Plus, RotateCcw, Sparkles, Trash2, Wand2, X,
 } from '@/components/icons'
 import {
-  DEFAULT_THEME_OPTIONS, LAYOUT_FIELDS, LAYOUT_LABELS, STYLE_QUESTIONS, emptyOutlineSlide, generateDeckImages, optionsFromAnswers,
+  DEFAULT_THEME_OPTIONS, LAYOUT_CATEGORY, LAYOUT_CATEGORY_LABELS, LAYOUT_FIELDS, LAYOUT_LABELS, LAYOUT_POINTS, TWO_LIST_LAYOUTS, STYLE_QUESTIONS, emptyOutlineSlide, generateDeckImages, optionsFromAnswers,
   MAX_STUDIO_SOURCE_BYTES, MAX_STUDIO_SOURCE_CHARS, STUDIO_SOURCE_ACCEPT, appendStudioSources, pendingImageSlots, presentationStudioApi, rankThemes, streamOutline, withImage,
   type OutlineSlide, type OutlineStreamEvent, type RenderedDeck, type ResolvedTheme, type StudioBrief, type StudioLayout, type StudioOutline,
-  type StudioSlide, type StyleAnswers, type ThemeOptions,
+  IMAGE_POSITION_LABELS, type ImagePosition, type StudioSlide, type StudioVisual, type StyleAnswers, type ThemeOptions, type UserTheme, themesApi,
 } from '@/lib/presentationStudio'
 import { StudioSlidePreview } from './StudioSlidePreview'
+import { ThemeStudioDialog } from './ThemeStudioDialog'
+import { PositionGlyph } from './SlideLayoutPanel'
 import { cancelJob, findActiveJob } from '@/lib/backgroundJobs'
 import { tl } from '@/i18n/tl'
 
@@ -40,8 +42,19 @@ const FONT_OPTIONS: { value: ThemeOptions['font']; label: string }[] = [
 ]
 
 const EMPTY_BRIEF: StudioBrief = {
-  topic: '', audience: '', goal: '', tone: '', slide_count: 8, density: 'bilanciata', source_text: '',
+  topic: '', audience: '', goal: '', tone: '', slide_count: 8, density: 'bilanciata', visual: 'equilibrata', source_text: '',
 }
+
+const IMAGE_LAYOUT_FOR: Record<ImagePosition, StudioLayout> = { left: 'image_left', right: 'image_right', top: 'image_top', full: 'image_hero', frame: 'image_frame' }
+const POSITION_OF: Partial<Record<StudioLayout, ImagePosition>> = {
+  image_left: 'left', image_right: 'right', image_split: 'frame', image_top: 'top', image_hero: 'full', image_full: 'full', image_frame: 'frame',
+}
+
+const VISUALS: { value: StudioVisual; label: string; hint: string }[] = [
+  { value: 'essenziale', label: tl("Sobria"), hint: tl("Testo e schemi, quasi niente immagini") },
+  { value: 'equilibrata', label: tl("Equilibrata"), hint: tl("Una slide su quattro con immagine") },
+  { value: 'visiva', label: tl("Visiva"), hint: tl("Immagini e diagrammi in primo piano") },
+]
 
 /** Live state of the multi-agent outline generation (read → plan → write slides in parallel). */
 type GenProgress = { label: string; value: number; plan: { layout: StudioLayout; title: string }[]; written: Record<number, string> }
@@ -69,10 +82,13 @@ const slideProblems = (slide: OutlineSlide): string[] => {
   if (fields.includes('title') && !slide.title.trim() && slide.layout !== 'big_stat') problems.push(tl("Manca il titolo"))
   if (slide.layout === 'big_stat' && !slide.stat_value.trim()) problems.push(tl("Manca il dato"))
   if (slide.layout === 'quote' && !slide.quote.trim()) problems.push(tl("Manca la citazione"))
-  if (['cards', 'icon_cards'].includes(slide.layout) && (slide.points.length < 2 || slide.points.length > 4)) problems.push(tl("Le schede devono essere da 2 a 4"))
-  if (slide.layout === 'timeline' && slide.points.length < 2) problems.push(tl("Servono almeno 2 passaggi"))
-  if (['title_bullets', 'summary', 'image_split'].includes(slide.layout) && slide.points.length === 0) problems.push(tl("Elenco vuoto"))
-  if (slide.points.length > 6) problems.push(tl("Troppi punti: sposta i dettagli nelle note"))
+  if (slide.layout === 'table' && (slide.table?.length || 0) < 2) problems.push(tl("La tabella ha bisogno di intestazione e almeno una riga"))
+  const range = LAYOUT_POINTS[slide.layout]
+  if (range) {
+    const count = slide.points.length + (TWO_LIST_LAYOUTS.includes(slide.layout) ? slide.points_right.length : 0)
+    if (count < range[0]) problems.push(range[0] === 1 ? tl("Elenco vuoto") : tl("Servono almeno {0} elementi", range[0]))
+    else if (count > range[1]) problems.push(tl("Al massimo {0} elementi: sposta i dettagli nelle note", range[1]))
+  }
   return problems
 }
 
@@ -135,6 +151,8 @@ export default function PresentationStudio({ onClose, onCreate, onBlank, initial
 
   // Style step
   const [themes, setThemes] = useState<ResolvedTheme[]>([])
+  const [userThemes, setUserThemes] = useState<UserTheme[]>([])
+  const [themeStudioOpen, setThemeStudioOpen] = useState(false)
   const [answers, setAnswers] = useState<StyleAnswers>({ venue: null, mood: null, readability: 'standard' })
   const [themeId, setThemeId] = useState<string | null>(null)
   const [options, setOptions] = useState<ThemeOptions>(DEFAULT_THEME_OPTIONS)
@@ -333,8 +351,10 @@ export default function PresentationStudio({ onClose, onCreate, onBlank, initial
     try {
       const catalog = themes.length ? themes : (await presentationStudioApi.templates()).data.themes
       setThemes(catalog)
+      const own = await themesApi.list().then(({ data }) => [...data.mine, ...data.shared]).catch(() => [] as UserTheme[])
+      setUserThemes(own)
       const preview = await presentationStudioApi.preview({
-        outline, theme_ids: catalog.map(theme => theme.id), options: { ...DEFAULT_THEME_OPTIONS, dark: options.dark }, dims: DIMS[format], slide_indexes: previewIndexes,
+        outline, theme_ids: [...own.map(item => item.theme_id), ...catalog.map(theme => theme.id)], options: { ...DEFAULT_THEME_OPTIONS, dark: options.dark }, dims: DIMS[format], slide_indexes: previewIndexes,
       })
       setGalleryPreviews(preview.data.previews)
       if (!themeId) setThemeId(rankThemes(catalog, answers, outline.recommended_templates)[0]?.id || 'aula')
@@ -363,7 +383,7 @@ export default function PresentationStudio({ onClose, onCreate, onBlank, initial
     if (step !== 'style' || !outline || themes.length === 0) return
     let cancelled = false
     presentationStudioApi.preview({
-      outline, theme_ids: themes.map(theme => theme.id), options: { ...DEFAULT_THEME_OPTIONS, dark: options.dark }, dims: DIMS[format], slide_indexes: previewIndexes,
+      outline, theme_ids: [...userThemes.map(item => item.theme_id), ...themes.map(theme => theme.id)], options: { ...DEFAULT_THEME_OPTIONS, dark: options.dark }, dims: DIMS[format], slide_indexes: previewIndexes,
     }).then(response => { if (!cancelled) setGalleryPreviews(response.data.previews) }).catch(() => undefined)
     return () => { cancelled = true }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -409,7 +429,34 @@ export default function PresentationStudio({ onClose, onCreate, onBlank, initial
   }
 
   const selectedSlide = outline?.slides[selectedIndex]
+
+  // Live thumbnails of the outline (deterministic render with the chosen / recommended theme, debounced).
+  const [thumbs, setThumbs] = useState<Record<string, StudioSlide>>({})
+  const thumbTheme = themeId || outline?.recommended_templates[0]?.id || 'aula'
+  useEffect(() => {
+    if (step !== 'outline' || !outline) return
+    const timer = window.setTimeout(async () => {
+      try {
+        const { data } = await presentationStudioApi.render({ outline, theme_id: thumbTheme, options, format, dims: DIMS[format] })
+        setThumbs(Object.fromEntries(data.slides.map(slide => [slide.id, slide])))
+      } catch { /* thumbnails are a convenience */ }
+    }, 450)
+    return () => window.clearTimeout(timer)
+  }, [step, outline, thumbTheme, options, format])
+
+  const setImagePosition = (index: number, position: ImagePosition | 'none') => {
+    const slide = outline?.slides[index]
+    if (!slide) return
+    if (position === 'none') {
+      if (LAYOUT_CATEGORY[slide.layout] === 'immagini') updateSlide(index, { layout: 'title_bullets', image_prompt: '' })
+      else updateSlide(index, { image_prompt: '' })
+      return
+    }
+    updateSlide(index, { layout: IMAGE_LAYOUT_FOR[position], image_prompt: slide.image_prompt || slide.title })
+  }
   const problemsCount = outline ? outline.slides.filter(slide => slideProblems(slide).length > 0).length : 0
+  const asResolved = (item: UserTheme): ResolvedTheme => ({ ...item.resolved, id: item.theme_id, name: item.name, description: item.mine ? '' : tl("di {0}", item.owner_name || '') })
+  const allThemes = [...userThemes.map(asResolved), ...themes]
   const reasonFor = (id: string) => outline?.recommended_templates.find(item => item.id === id)?.reason
 
   // ── Render ────────────────────────────────────────────────────────────────
@@ -521,6 +568,17 @@ export default function PresentationStudio({ onClose, onCreate, onBlank, initial
               </div>
             </section>
             <section>
+              <span className="text-sm font-semibold text-slate-900">{tl("Quanto visiva")}</span>
+              <div className="mt-2 grid grid-cols-3 gap-1.5">
+                {VISUALS.map(item => (
+                  <button key={item.value} type="button" onClick={() => setBrief({ ...brief, visual: item.value })}
+                    className={`rounded-lg border px-2 py-1.5 text-left text-xs ${(brief.visual || 'equilibrata') === item.value ? 'border-indigo-400 bg-indigo-50 text-indigo-900' : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300'}`}>
+                    <span className="block font-semibold">{item.label}</span><span className="block text-[11px] text-slate-500">{item.hint}</span>
+                  </button>
+                ))}
+              </div>
+            </section>
+            <section>
               <label className="text-sm font-semibold text-slate-900" htmlFor="studio-tone">{tl("Tono")} <span className="font-normal text-slate-500">(facoltativo)</span></label>
               <input id="studio-tone" value={brief.tone} onChange={(event) => setBrief({ ...brief, tone: event.target.value })} placeholder={tl("Es. coinvolgente, con domande alla classe")}
                 className="mt-2 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm shadow-sm focus:border-indigo-400 focus:outline-none focus:ring-2 focus:ring-indigo-100" />
@@ -559,7 +617,7 @@ export default function PresentationStudio({ onClose, onCreate, onBlank, initial
             )}
           </div>
           <div className="flex min-h-0 flex-1">
-            <aside className="w-72 shrink-0 overflow-y-auto border-r border-slate-200 bg-white p-2">
+            <aside className="w-80 shrink-0 overflow-y-auto border-r border-slate-200 bg-white p-2">
               <ol className="space-y-1">
                 {outline.slides.map((slide, index) => {
                   const problems = slideProblems(slide)
@@ -568,6 +626,9 @@ export default function PresentationStudio({ onClose, onCreate, onBlank, initial
                       <button type="button" onClick={() => setSelectedIndex(index)}
                         className={`flex w-full items-start gap-2 rounded-lg px-2 py-2 text-left ${selectedIndex === index ? 'bg-indigo-50 ring-1 ring-indigo-200' : 'hover:bg-slate-50'}`}>
                         <span className="mt-0.5 w-5 shrink-0 text-right text-xs font-semibold text-slate-400">{index + 1}</span>
+                        <span className="w-24 shrink-0 overflow-hidden rounded-md bg-slate-100">
+                          {thumbs[slide.id] ? <StudioSlidePreview slide={thumbs[slide.id]} format={format} /> : <span className={`block ${format === '4:3' ? 'aspect-[4/3]' : 'aspect-video'}`} />}
+                        </span>
                         <span className="min-w-0 flex-1">
                           <span className="block truncate text-sm font-semibold text-slate-900">{slide.title || slide.stat_value || slide.quote || tl("Senza titolo")}</span>
                           <span className="block text-[11px] text-slate-500">{LAYOUT_LABELS[slide.layout]}</span>
@@ -589,7 +650,12 @@ export default function PresentationStudio({ onClose, onCreate, onBlank, initial
                     <span className="text-sm font-semibold text-slate-900">Slide {selectedIndex + 1}</span>
                     <select value={selectedSlide.layout} onChange={(event) => updateSlide(selectedIndex, { layout: event.target.value as StudioLayout })} aria-label="Layout"
                       className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs font-semibold text-slate-700">
-                      {(Object.keys(LAYOUT_LABELS) as StudioLayout[]).map(key => <option key={key} value={key}>{LAYOUT_LABELS[key]}</option>)}
+                      {(Object.keys(LAYOUT_CATEGORY_LABELS) as (keyof typeof LAYOUT_CATEGORY_LABELS)[]).map(category => (
+                        <optgroup key={category} label={LAYOUT_CATEGORY_LABELS[category]}>
+                          {(Object.keys(LAYOUT_LABELS) as StudioLayout[]).filter(key => LAYOUT_CATEGORY[key] === category)
+                            .map(key => <option key={key} value={key}>{LAYOUT_LABELS[key]}</option>)}
+                        </optgroup>
+                      ))}
                     </select>
                     <div className="ml-auto flex items-center gap-0.5">
                       <IconAction label={tl("Sposta su")} disabled={selectedIndex === 0} onClick={() => moveSlide(selectedIndex, -1)}><ArrowUp className="h-4 w-4" /></IconAction>
@@ -598,9 +664,31 @@ export default function PresentationStudio({ onClose, onCreate, onBlank, initial
                       <IconAction label={tl("Elimina")} disabled={outline.slides.length <= 1} onClick={() => deleteSlide(selectedIndex)}><Trash2 className="h-4 w-4" /></IconAction>
                     </div>
                   </div>
+                  {thumbs[selectedSlide.id] && (
+                    <div className="max-w-md overflow-hidden rounded-xl shadow-sm"><StudioSlidePreview slide={thumbs[selectedSlide.id]} format={format} /></div>
+                  )}
                   {slideProblems(selectedSlide).length > 0 && (
                     <p className="rounded-lg bg-amber-50 px-3 py-2 text-xs font-medium text-amber-800">{slideProblems(selectedSlide).join(' · ')}</p>
                   )}
+                  <div>
+                    <span className="text-xs font-semibold text-slate-500">{tl("Immagine")}</span>
+                    <div role="radiogroup" aria-label={tl("Immagine della slide")} className="mt-1 grid max-w-md grid-cols-6 gap-1.5">
+                      {(['none', 'left', 'right', 'top', 'full', 'frame'] as const).map(value => {
+                        const current = POSITION_OF[selectedSlide.layout] || 'none'
+                        const selected = current === value
+                        const name = value === 'none' ? tl("Nessuna") : IMAGE_POSITION_LABELS[value]
+                        return (
+                          <button key={value} type="button" role="radio" aria-checked={selected} title={name} aria-label={name}
+                            disabled={selectedSlide.layout === 'cover' && value !== 'none'} onClick={() => setImagePosition(selectedIndex, value)}
+                            className={`rounded-lg p-1.5 transition-colors disabled:opacity-30 ${selected ? 'bg-indigo-100' : 'bg-slate-100 hover:bg-slate-200'}`}>
+                            {value === 'none'
+                              ? <span className="flex aspect-[40/24] items-center justify-center text-[10px] font-semibold text-slate-500">{tl("Nessuna")}</span>
+                              : <PositionGlyph position={value} selected={selected} />}
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </div>
                   <OutlineSlideFields slide={selectedSlide} onChange={(patch) => updateSlide(selectedIndex, patch)} />
                   <label className="block">
                     <span className="text-xs font-semibold text-slate-500">{tl("Note per chi presenta")}</span>
@@ -653,6 +741,20 @@ export default function PresentationStudio({ onClose, onCreate, onBlank, initial
                   </div>
                 ))}
               </div>
+              <div className="mt-6 flex items-center gap-2">
+                <h3 className="m-0 text-sm font-semibold text-slate-900">{tl("I tuoi temi")}</h3>
+                <Button tone="neutral" surface="ghost" density="compact" className="ml-auto" onClick={() => setThemeStudioOpen(true)}><Plus className="mr-1.5 h-4 w-4" />{tl("Crea un tema")}</Button>
+              </div>
+              {userThemes.length > 0 ? (
+                <div className="mt-2 grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-4">
+                  {userThemes.map(item => (
+                    <ThemeCard key={item.id} theme={asResolved(item)} slides={galleryPreviews[item.theme_id] || []} format={format} selected={themeId === item.theme_id}
+                      reason={item.mine ? undefined : tl("di {0}", item.owner_name || '')} onSelect={() => setThemeId(item.theme_id)} />
+                  ))}
+                </div>
+              ) : (
+                <p className="mt-1 text-xs text-slate-500">{tl("Crea un tema con i colori e il logo della tua scuola, da un PowerPoint, un’immagine o un logo: lo ritrovi qui e nell’editor.")}</p>
+              )}
               <h3 className="mt-6 text-sm font-semibold text-slate-900">{tl("Template consigliati")}</h3>
               {previewLoading && <p className="mt-2 flex items-center gap-2 text-xs text-slate-500"><Loader2 className="h-3.5 w-3.5 animate-spin" /> {tl("Preparo le anteprime con le tue slide…")}</p>}
               <div className="mt-2 grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
@@ -683,13 +785,13 @@ export default function PresentationStudio({ onClose, onCreate, onBlank, initial
                 </label>
                 <div className="flex items-center gap-2 text-xs font-semibold text-slate-700">
                   {tl("Colore d'accento")}
-                  <ColorPicker value={options.accent || themes.find(t => t.id === themeId)?.colors.accent || '#0891B2'} onChange={(color) => setOptions({ ...options, accent: color })} title={tl("Colore d'accento")} />
+                  <ColorPicker value={options.accent || allThemes.find(t => t.id === themeId)?.colors.accent || '#0891B2'} onChange={(color) => setOptions({ ...options, accent: color })} title={tl("Colore d'accento")} />
                   {options.accent && <button type="button" onClick={() => setOptions({ ...options, accent: null })} className="text-[11px] font-semibold text-indigo-600">{tl("del template")}</button>}
                 </div>
                 <Toggle label={tl("Testo più grande")} checked={options.large_text} onChange={(large_text) => setOptions({ ...options, large_text })} />
                 <Toggle label={tl("Numeri di pagina")} checked={options.slide_numbers} onChange={(slide_numbers) => setOptions({ ...options, slide_numbers })} />
-                <Toggle label={tl("Versione scura (stesso sfondo scuro su tutte le slide)")} checked={options.dark || themes.find(t => t.id === themeId)?.brightness === 'dark'}
-                  onChange={(dark) => setOptions({ ...options, dark })} disabled={themes.find(t => t.id === themeId)?.brightness === 'dark'} />
+                <Toggle label={tl("Versione scura (stesso sfondo scuro su tutte le slide)")} checked={options.dark || allThemes.find(t => t.id === themeId)?.brightness === 'dark'}
+                  onChange={(dark) => setOptions({ ...options, dark })} disabled={allThemes.find(t => t.id === themeId)?.brightness === 'dark'} />
                 <Toggle label={tl("Slide con immagini")} checked={options.images} onChange={(images) => setOptions({ ...options, images })} />
                 <Toggle label={tl("Genera le immagini con l'IA")} checked={generateImages && options.images} disabled={!options.images} onChange={setGenerateImages} />
                 <div className="flex items-center gap-2 text-xs font-semibold text-slate-700">
@@ -719,6 +821,16 @@ export default function PresentationStudio({ onClose, onCreate, onBlank, initial
             </Button>
           </footer>
         </div>
+      )}
+      {themeStudioOpen && (
+        <ThemeStudioDialog open theme={null} deck={null} onClose={() => setThemeStudioOpen(false)}
+          onSaved={(saved) => {
+            setThemeStudioOpen(false)
+            setUserThemes(current => [saved, ...current])
+            setThemeId(saved.theme_id)
+            if (outline) presentationStudioApi.preview({ outline, theme_ids: [saved.theme_id], options: { ...DEFAULT_THEME_OPTIONS, dark: options.dark }, dims: DIMS[format], slide_indexes: previewIndexes })
+              .then(response => setGalleryPreviews(current => ({ ...current, ...response.data.previews }))).catch(() => undefined)
+          }} />
       )}
     </div>
   )
@@ -765,8 +877,17 @@ function OutlineSlideFields({ slide, onChange }: { slide: OutlineSlide; onChange
   const fields = LAYOUT_FIELDS[slide.layout]
   const input = 'mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm focus:border-indigo-400 focus:outline-none focus:ring-2 focus:ring-indigo-100'
   const label = 'text-xs font-semibold text-slate-500'
-  const pointsHint = ['cards', 'icon_cards', 'editorial'].includes(slide.layout) ? tl("una scheda per riga, nel formato «Concetto: spiegazione»")
-    : slide.layout === 'timeline' ? tl("un passaggio per riga, nel formato «Data o fase: spiegazione»") : tl("un punto per riga")
+  const pointsHint = ['cards', 'icon_cards', 'editorial', 'matrix_2x2', 'gallery', 'objectives'].includes(slide.layout) ? tl("una scheda per riga, nel formato «Concetto: spiegazione»")
+    : ['timeline', 'timeline_vertical', 'process_arrows', 'cycle', 'exercise_steps', 'agenda'].includes(slide.layout) ? tl("un passaggio per riga, nel formato «Fase: spiegazione»")
+    : slide.layout === 'glossary' ? tl("un termine per riga, nel formato «Termine: definizione»")
+    : ['key_numbers', 'bar_chart'].includes(slide.layout) ? tl("un dato per riga, nel formato «Valore: che cosa indica»")
+    : slide.layout === 'pyramid' ? tl("un livello per riga, dalla cima alla base")
+    : slide.layout === 'concept_map' ? tl("un concetto collegato per riga; il sottotitolo è il concetto centrale")
+    : tl("un punto per riga")
+  const twoLists = TWO_LIST_LAYOUTS.includes(slide.layout)
+  const columnNames = slide.layout === 'qa' ? [tl("Domande"), tl("Risposte")]
+    : slide.layout === 'pros_cons' ? [tl("Pro"), tl("Contro")]
+    : slide.layout === 'before_after' ? [tl("Prima"), tl("Dopo")] : [tl("Colonna sinistra"), tl("Colonna destra")]
   return (
     <div className="space-y-3">
       {fields.includes('stat_value') && (
@@ -788,12 +909,19 @@ function OutlineSlideFields({ slide, onChange }: { slide: OutlineSlide; onChange
           <label className="block"><span className={label}>{tl("Autore")}</span><input value={slide.attribution} onChange={(e) => onChange({ attribution: e.target.value })} className={input} /></label>
         </>
       )}
-      {slide.layout === 'two_column' ? (
+      {fields.includes('table') && (
+        <label className="block"><span className={label}>{tl("Tabella")} <span className="font-normal">· {tl("una riga per riga, celle separate da «|»; la prima riga è l’intestazione")}</span></span>
+          <textarea value={(slide.table || []).map(row => row.join(' | ')).join('\n')} rows={Math.max(4, (slide.table?.length || 0) + 1)} className={`${input} font-mono`}
+            onChange={(e) => onChange({ table: e.target.value.split('\n').filter(line => line.trim()).map(line => line.split('|').map(cell => cell.trim())) })} /></label>
+      )}
+      {twoLists ? (
         <div className="grid gap-3 sm:grid-cols-2">
           {([['left_label', 'points'], ['right_label', 'points_right']] as const).map(([labelKey, listKey], column) => (
             <div key={listKey} className="space-y-2 rounded-xl border border-slate-200 bg-white p-3">
-              <input value={slide[labelKey]} onChange={(e) => onChange({ [labelKey]: e.target.value })} placeholder={column === 0 ? tl("Colonna sinistra") : tl("Colonna destra")}
-                className="w-full rounded-md border border-slate-200 px-2 py-1 text-sm font-semibold" />
+              {fields.includes(labelKey) ? (
+                <input value={slide[labelKey]} onChange={(e) => onChange({ [labelKey]: e.target.value })} placeholder={columnNames[column]}
+                  className="w-full rounded-md border border-slate-200 px-2 py-1 text-sm font-semibold" />
+              ) : <span className="block px-1 text-xs font-semibold text-slate-500">{columnNames[column]}</span>}
               <textarea value={listText(slide[listKey])} onChange={(e) => onChange({ [listKey]: parseList(e.target.value) })} rows={5} className="w-full rounded-md border border-slate-200 px-2 py-1.5 text-sm" placeholder={tl("un punto per riga")} />
             </div>
           ))}
@@ -808,7 +936,7 @@ function OutlineSlideFields({ slide, onChange }: { slide: OutlineSlide; onChange
       )}
       {fields.includes('icons') && (
         <div className="grid gap-2 sm:grid-cols-2">
-          {slide.points.slice(0, 4).map((point, index) => (
+          {slide.points.slice(0, 6).map((point, index) => (
             <label key={index} className="block min-w-0">
               <span className={label}>{tl('Icona {0}', index + 1)} · {point.split(':')[0]}</span>
               <select className="ds-field mt-1 w-full" value={slide.icons?.[index] || ''} onChange={event => {

@@ -1436,8 +1436,9 @@ export const llmApi = {
       user_message?: { id: string; content: string; created_at: string }
       assistant_message?: { id: string; content: string; created_at: string; handoff?: import('./platformHandoff').PlatformHandoff }
     }>('/llm/handoff', { target, prompt, conversation_id: options.conversationId ?? null, recent: options.recent ?? [], materials: options.materials ?? [] }, { signal: options.signal }),
-  generateImage: (prompt: string, provider: string = 'gpt-image-2-2026-04-21', signal?: AbortSignal) =>
-    api.post('/llm/generate-image', { prompt, provider }, { signal }),
+  /** Without a provider the server uses the platform image model chosen in Admin → Modelli. */
+  generateImage: (prompt: string, provider?: string, signal?: AbortSignal) =>
+    api.post('/llm/generate-image', provider ? { prompt, provider } : { prompt }, { signal }),
   explain: (messageId: string) =>
     api.post('/llm/explain', { message_id: messageId }),
   filePreview: (file: File) => {
