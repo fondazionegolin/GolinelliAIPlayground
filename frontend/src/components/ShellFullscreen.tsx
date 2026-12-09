@@ -216,7 +216,7 @@ export function ShellFullscreenCorner() {
   return (
     <div
       ref={setHost}
-      className="fixed right-1.5 top-4 z-[96] hidden md:block"
+      className="shell-fullscreen-corner fixed right-1.5 top-4 z-[96] hidden md:block"
       style={covered ? { visibility: 'hidden', pointerEvents: 'none' } : undefined}
       aria-hidden={covered || undefined}
     >

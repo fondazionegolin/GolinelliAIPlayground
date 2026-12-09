@@ -939,19 +939,42 @@ export function sha256Hex(message: string): string {
   return [...H].map((x) => x.toString(16).padStart(8, '0')).join('')
 }
 
-/** Canonical form of an answer (the server uses the same rules): 0,5 = 1/2 = 2/4; text is lower-cased with single spaces. */
 /** Emoji never count in an answer (labels like «🍎 Mele» = «mele»); same ranges as _EMOJI in canvas_figures.py. */
 const EMOJI = /[\u{1F000}-\u{1FAFF}\u2190-\u21FF\u2300-\u23FF\u2600-\u27BF\u2B00-\u2BFF\uFE0F\u200D]/gu
+/** Yes/no answers in any of their usual spellings count as the same answer (same table as _YES_NO on the server). */
+const YES_NO: Record<string, string> = { si: 'si', vero: 'si', v: 'si', yes: 'si', true: 'si', esatto: 'si', certo: 'si', no: 'no', falso: 'no', f: 'no', false: 'no' }
+const fracOut = (n: number, d: number) => { const g = gcd(Math.abs(n), d); const nn = n / g, dd = d / g; return dd === 1 ? String(nn) : `${nn}/${dd}` }
 
+/** Text without accents, quotes and punctuation that never changes an answer (si = sì, «perche» = perché). */
+function plainAnswer(s: string): string {
+  const t = s.normalize('NFD').replace(/\p{Mn}/gu, '').replace(/["'`´‘’“”«»]/g, ' ').replace(/[!?;:.,]+(?=\s|$)/g, ' ')
+  return t.split(/\s+/).filter(Boolean).join(' ').replace(/^(il|lo|la|i|gli|le|l|un|uno|una) (?=\S)/, '')
+}
+
+/** Canonical form of an answer (the server uses the same rules): 0,5 = 1/2 = 2/4 = 50%; text is lower-cased, without accents,
+ *  quotes, final punctuation or a leading article, with single spaces; yes/no words collapse (sì = si = vero). */
 export function normAnswer(raw: string): string {
   const s = raw.replace(EMOJI, '').trim().toLowerCase().replace(/[−–]/g, '-')
-  const compact = s.replace(/\s+/g, '').replace(',', '.').replace(/^\+/, '')
-  const out = (n: number, d: number) => { const g = gcd(n, d); const nn = n / g, dd = d / g; return dd === 1 ? String(nn) : `${nn}/${dd}` }
+  const compact = s.replace(/\s+/g, '').replace(',', '.').replace(/^\+/, '').replace(/\.+$/, '')
   const frac = compact.match(/^(-?\d+)\/(\d+)$/)
-  if (frac && Number(frac[2]) > 0) return out(Number(frac[1]), Number(frac[2]))
+  if (frac && Number(frac[2]) > 0) return fracOut(Number(frac[1]), Number(frac[2]))
+  const dec = compact.match(/^(-?)(\d+)(?:\.(\d+))?(%?)$/)
+  if (dec) { const decimals = dec[3] || ''; return fracOut(Number(`${dec[1]}${dec[2]}${decimals}`), 10 ** decimals.length * (dec[4] ? 100 : 1)) }
+  const text = plainAnswer(s)
+  return YES_NO[text] ?? text
+}
+
+/** The rules boards created before 2026-12-04 were hashed with: cells keep accepting what they accepted then. */
+export function legacyNormAnswer(raw: string): string {
+  const s = raw.replace(EMOJI, '').trim().toLowerCase().replace(/[−–]/g, '-')
+  const compact = s.replace(/\s+/g, '').replace(',', '.').replace(/^\+/, '')
+  const frac = compact.match(/^(-?\d+)\/(\d+)$/)
+  if (frac && Number(frac[2]) > 0) return fracOut(Number(frac[1]), Number(frac[2]))
   const dec = compact.match(/^(-?)(\d+)(?:\.(\d+))?$/)
-  if (dec) { const decimals = dec[3] || ''; return out(Number(`${dec[1]}${dec[2]}${decimals}`), 10 ** decimals.length) }
+  if (dec) { const decimals = dec[3] || ''; return fracOut(Number(`${dec[1]}${dec[2]}${decimals}`), 10 ** decimals.length) }
   return s.split(/\s+/).join(' ').replace(/\.+$/, '')
 }
 
 export const answerHash = (salt: string, raw: string) => sha256Hex(`${salt}:${normAnswer(raw)}`)
+/** Whether a learner's text matches one of a cell's hashed keys (current rules, or the older ones the key may have been hashed with). */
+export const answerMatches = (salt: string, raw: string, keys: string[]) => keys.includes(answerHash(salt, raw)) || keys.includes(sha256Hex(`${salt}:${legacyNormAnswer(raw)}`))

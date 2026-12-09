@@ -222,3 +222,65 @@ async def test_teacher_can_be_the_creator_and_invite_session_students():
         listed_projects = await routes.list_projects(db, owner_actor, None)
         mine = next(p for p in listed_projects if p["id"] == tmain.id)
         assert mine["my_role"] == "owner" and mine["collaborator_count"] == 1
+
+
+async def test_teacher_sees_all_projects_and_copies_them_to_other_sessions():
+    async with isolated() as (db, main, students, stranger):
+        teacher = db.info['teacher']
+        actor = StudentOrTeacher(teacher=teacher)
+        own = CodingProject(id=uuid4(), tenant_id=main.tenant_id, session_id=main.session_id, owner_user_id=teacher.id, title="Quiz", slug="quiz", status="draft")
+        db.add(own); await db.flush()
+        own_version = CodingVersion(id=uuid4(), project_id=own.id, version_number=1, created_by_actor_type="teacher",
+                                    source_manifest_json={"files": [{"path": "src/App.js", "language": "javascript", "content": APP}]})
+        db.add(own_version); await db.flush()
+        own.current_version_id = own_version.id
+        await db.flush()
+
+        # students cannot copy across sessions
+        with pytest.raises(HTTPException):
+            await routes.copy_project_to_sessions(own.id, routes.CodingCopyToSessionsRequest(session_ids=[stranger.session_id]), db, me(students[0]))
+
+        copies = await routes.copy_project_to_sessions(own.id, routes.CodingCopyToSessionsRequest(session_ids=[stranger.session_id]), db, actor)
+        assert len(copies) == 1 and copies[0]["session_id"] == stranger.session_id and copies[0]["title"] == "Quiz"
+        copied = await db.get(CodingProject, copies[0]["id"])
+        copied_version = await db.get(CodingVersion, copied.current_version_id)
+        assert copied.owner_user_id == teacher.id and copied.visibility == "private"
+        assert copied_version.source_manifest_json["files"][0]["content"] == APP
+        assert copied_version.source_manifest_json["copied_from"]["project_id"] == str(own.id)
+
+        # «Tutti i miei»: only the teacher's own projects, from every session, with where they live
+        mine = await routes.list_projects(db, actor, None, "mine")
+        assert {p["id"] for p in mine} == {own.id, copied.id}
+        assert {p["session_title"] for p in mine} == {"S", "S2"} and {p["class_name"] for p in mine} == {"Class"}
+        # the session view still filters by session
+        here = await routes.list_projects(db, actor, stranger.session_id, None)
+        assert copied.id in {p["id"] for p in here} and own.id not in {p["id"] for p in here}
+
+
+async def test_library_menu_unpublish_hide_and_delete():
+    async with isolated() as (db, main, students, stranger):
+        owner, other, _ = students
+        from app.models.coding import CodingPublication
+        db.add(CodingPublication(project_id=main.id, version_id=main.current_version_id, tenant_id=main.tenant_id, session_id=main.session_id,
+                                 publication_slug=f"app-{uuid4().hex[:6]}", url_path="/students/app-x", status="published"))
+        main.visibility, main.status = "class_shared", "shared"
+        await db.flush()
+
+        listed = await routes.list_projects(db, me(owner), None)
+        assert listed[0]["publication_url"] == "/students/app-x"
+
+        # only the creator manages it from the library
+        for action in (routes.unpublish_project, routes.hide_project_from_class, routes.delete_project):
+            with pytest.raises(HTTPException):
+                await action(main.id, db, me(other))
+
+        result = await routes.unpublish_project(main.id, db, me(owner))
+        assert result["unpublished_sites"] == 1
+        assert (await routes.list_projects(db, me(owner), None))[0]["publication_url"] is None
+
+        hidden = await routes.hide_project_from_class(main.id, db, me(owner))
+        assert hidden["visibility"] == "private" and hidden["status"] == "generated"
+
+        await routes.delete_project(main.id, db, me(owner))
+        db.expunge_all()
+        assert await db.get(CodingProject, main.id) is None

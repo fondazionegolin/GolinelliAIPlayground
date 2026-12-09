@@ -843,6 +843,17 @@ body[data-shell-fullscreen][data-shell-peek] .shell-nav { transform: none; point
 body[data-shell-fullscreen] .shell-nav-spacer { height: 0 !important; }
 /* The fullscreen toggle floats top-right: keep the class-chat column's frame clear of it. */
 body[data-shell-fullscreen] .shell-chat-column { padding-top: 3.25rem; }
+/* «Tutta pagina» (FrameFullscreenToggle, every section): the page frame fills the window edge to edge, the
+   class-chat column and session rail step aside; the navbar still peeks from the top. Esc exits. */
+body[data-frame-fullscreen] { --ds-frame-gutter: 0px; }
+body[data-frame-fullscreen] .shell-chat-column,
+body[data-frame-fullscreen] .shell-session-rail { display: none !important; }
+/* The navbar arrow (ShellFullscreenCorner) stays visible: with the navbar hidden it gets a slim strip on the
+   right so it never covers the page's own controls. */
+body[data-frame-fullscreen][data-shell-fullscreen] .ds-page-frame-cap { padding-right: 2.75rem; }
+body[data-frame-fullscreen] .shell-main { max-width: none !important; margin-left: 0 !important; }
+body[data-frame-fullscreen] .ds-page-frame-cap { max-width: none !important; }
+body[data-frame-fullscreen] .ds-page-frame-cap > .ds-page-frame { border-radius: 0; box-shadow: none; }
 /* Room for the always-visible fullscreen button at the right edge of the navbar. */
 nav.shell-nav > div { padding-right: 3rem; }
 /* Gentle upward hop that invites the user to go fullscreen. */

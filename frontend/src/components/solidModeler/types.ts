@@ -21,13 +21,17 @@ export interface FeatureSource {
   sketchId: string
   /** One interior point (sketch coordinates) per profile used: finds the same regions after the sketch changes. */
   points: [number, number][]
+  regionIds?: string[][]
   op: 'extrude' | 'revolve'
   /** Extrusion extent along the sketch normal (mm). */
   lo?: number
   hi?: number
+  symmetric?: boolean
+  through?: boolean
   /** Revolve: ids of the sketch strokes that were picked as the shape to rotate. */
   entityIds?: string[]
   /** Revolve axis in sketch coordinates and sweep angle (degrees). */
+  axisId?: string
   axis?: { a: [number, number]; d: [number, number] }
   angle?: number
 }
@@ -42,6 +46,8 @@ export interface StoredSketch {
   base: Vec3
   /** `sketch` objects: id of the object whose face the sketch lies on. */
   target?: string
+  /** A profile picked directly from a solid face follows the face dimensions. */
+  projectedFace?: boolean
   /** `sketch` objects: edges of the face the sketch lies on (sketch coordinates), they close regions together with the strokes. */
   boundary?: [[number, number], [number, number]][]
 }

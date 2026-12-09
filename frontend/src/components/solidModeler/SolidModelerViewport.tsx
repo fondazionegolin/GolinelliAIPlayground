@@ -1,3 +1,4 @@
+import { NumberField } from './NumericField'
 import { useEffect, useRef } from 'react'
 import * as THREE from 'three'
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js'
@@ -63,7 +64,7 @@ interface Props {
   readOnly?: boolean
   onSelect?: (ids: string[]) => void
   /** Replace objects; `record` pushes an undo snapshot (true on the first frame of a drag). */
-  onChange?: (next: SceneObject[], record: boolean) => void
+  onChange?: (next: SceneObject[], record: boolean, start?: SceneObject[]) => void
   onDropPrimitive?: (def: PrimitiveDef, at: [number, number]) => void
   onHover?: (info: string | null) => void
   /** Plane picking for a new sketch: click the plate or a face. */
@@ -858,7 +859,7 @@ export default function SolidModelerViewport({
 
     const commit = (next: SceneObject[]) => {
       if (!drag) return
-      live.current.onChange(next, !drag.recorded)
+      live.current.onChange(next, !drag.recorded, drag.startObjects)
       drag.recorded = true
     }
 
@@ -1235,7 +1236,7 @@ export default function SolidModelerViewport({
       if (drag?.mode === 'handle' && drag.handle?.type === 'extrude' && drag.moved) {
         const id = live.current.selection[0]
         const res = id ? applySketchExtrusion(drag.startObjects, id, live.current.sketchRegion ?? null, drag.extrudeT ?? 0) : null
-        live.current.onChange(res ? res.objects : drag.startObjects, false)
+        live.current.onChange(res ? res.objects : drag.startObjects, false, drag.startObjects)
         if (res) live.current.onSelect(res.selectIds)
         live.current.onHover?.(null)
       }
@@ -1377,23 +1378,22 @@ export default function SolidModelerViewport({
             className="pointer-events-auto absolute -translate-x-1/2 -translate-y-1/2 items-center gap-1 rounded-full border border-slate-200 bg-white/95 py-0.5 pl-2 pr-1 text-[10px] font-semibold text-slate-500 shadow-sm focus-within:border-blue-400 focus-within:ring-2 focus-within:ring-blue-100"
           >
             <span className={['text-red-500', 'text-green-600', 'text-blue-600'][i]}>{axisLabel}</span>
-            <input
+            <NumberField
               ref={el => { dimInputs.current[i] = el }}
-              key={`${dimObject.id}:${i}:${dimensions[i]}`}
-              defaultValue={String(round2(dimensions[i]))}
-              inputMode="decimal"
+              key={`${dimObject.id}:${i}`}
+              value={dimensions[i]}
+              min={0.1}
+              step={0.5}
               aria-label={tl("Dimensione {0}", axisLabel)}
               onFocus={e => e.currentTarget.select()}
               onKeyDown={e => {
-                if (e.key === 'Enter') e.currentTarget.blur()
-                if (e.key === 'Escape') { e.currentTarget.value = String(round2(dimensions[i])); e.currentTarget.blur() }
-                if (e.key === 'Tab') { e.preventDefault(); const next = dimInputs.current[(i + (e.shiftKey ? 2 : 1)) % 3]; next?.focus(); next?.select() }
+                if (e.key === 'Tab') {
+                  e.preventDefault()
+                  dimInputs.current[(i + (e.shiftKey ? 2 : 1)) % 3]?.focus()
+                }
               }}
-              onBlur={e => {
-                const v = Number(e.currentTarget.value.replace(',', '.'))
-                if (Number.isFinite(v) && v > 0.05 && Math.abs(v - dimensions[i]) > 1e-6) onDimension?.(i as 0 | 1 | 2, v)
-              }}
-              className="w-12 rounded-full bg-slate-50 px-1.5 py-0.5 text-right text-[11px] font-semibold text-slate-900 outline-none"
+              onCommit={v => onDimension?.(i as 0 | 1 | 2, v)}
+              className="w-20"
             />
             <span className="pr-1">mm</span>
           </label>
@@ -1403,7 +1403,7 @@ export default function SolidModelerViewport({
     <div ref={marqueeRef} className="pointer-events-none absolute z-10 hidden border-2 border-dashed" style={{ display: 'none' }} />
     {edgeMode && activeEdge && edgeObject && <div ref={quoteRef} className="absolute z-10 -translate-x-1/2 -translate-y-full rounded-lg border-2 border-orange-400 bg-white p-1 shadow-lg">
       <label className="flex items-center gap-1 text-xs font-semibold text-slate-700">
-        <input key={`${edgeObject.id}:${activeEdge.id}:${edgeLength(edgeObject, activeEdge)}`} aria-label={tl("Lunghezza dello spigolo")} type="number" min="0.1" step="0.1" defaultValue={Number(edgeLength(edgeObject, activeEdge).toFixed(2))} className="w-20 rounded border p-1" onBlur={e => { if (e.target.value.trim()) onEdgeLength?.(activeEdge.id, Number(e.target.value)) }} onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur() }} /> mm
+        <NumberField key={`${edgeObject.id}:${activeEdge.id}`} aria-label={tl("Lunghezza dello spigolo")} value={edgeLength(edgeObject, activeEdge)} min={0.1} step={0.1} className="w-20" onCommit={v => onEdgeLength?.(activeEdge.id, v)} /> mm
       </label>
     </div>}
   </>

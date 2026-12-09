@@ -348,6 +348,7 @@ class Tree(_S):
 
 import hashlib
 import secrets
+import unicodedata
 from fractions import Fraction as Frac
 
 
@@ -355,19 +356,39 @@ from fractions import Fraction as Frac
 _EMOJI = re.compile("[\U0001F000-\U0001FAFF\u2190-\u21FF\u2300-\u23FF\u2600-\u27BF\u2B00-\u2BFF\uFE0F\u200D]")
 
 
+# Yes/no answers in any of their usual spellings count as the same answer.
+_YES_NO = {"si": "si", "vero": "si", "v": "si", "yes": "si", "true": "si", "esatto": "si", "certo": "si",
+           "no": "no", "falso": "no", "f": "no", "false": "no"}
+_ARTICLE = re.compile(r"^(il|lo|la|i|gli|le|l|un|uno|una|un) (?=\S)")
+
+
+def _plain(s: str) -> str:
+    """Text without accents, quotes and punctuation that never changes an answer (si = sì, «perche» = perché)."""
+    s = unicodedata.normalize("NFD", s)
+    s = "".join(ch for ch in s if unicodedata.category(ch) != "Mn")
+    s = re.sub(r"[\"'`´‘’“”«»]", " ", s)
+    s = re.sub(r"[!?;:.,]+(?=\s|$)", " ", s)
+    s = " ".join(s.split())
+    return _ARTICLE.sub("", s)
+
+
 def norm_answer(raw: str) -> str:
     """Canonical form of an answer (identical to normAnswer in the browser): numbers and fractions become one reduced
-    fraction (0,5 = 1/2 = 2/4), anything else is lower-cased text with single spaces."""
+    fraction (0,5 = 1/2 = 2/4, 50% = 1/2), anything else is lower-cased text without accents, quotes, final punctuation
+    or a leading article, with single spaces; yes/no words collapse (sì = si = vero)."""
     s = _EMOJI.sub("", raw).strip().lower().replace("−", "-").replace("–", "-")
     compact = re.sub(r"\s+", "", s).replace(",", ".").lstrip("+")
+    compact = re.sub(r"\.+$", "", compact)
     m = re.fullmatch(r"(-?\d+)/(\d+)", compact)
     if m and int(m.group(2)) > 0:
         f = Frac(int(m.group(1)), int(m.group(2)))
         return str(f.numerator) if f.denominator == 1 else f"{f.numerator}/{f.denominator}"
-    if re.fullmatch(r"-?\d+(\.\d+)?", compact):
-        f = Frac(compact)
+    m = re.fullmatch(r"(-?\d+(?:\.\d+)?)(%?)", compact)
+    if m:
+        f = Frac(m.group(1)) / (100 if m.group(2) else 1)
         return str(f.numerator) if f.denominator == 1 else f"{f.numerator}/{f.denominator}"
-    return re.sub(r"[.]+$", "", " ".join(s.split()))
+    text = _plain(s)
+    return _YES_NO.get(text, text)
 
 
 def answer_hash(salt: str, raw: str) -> str:

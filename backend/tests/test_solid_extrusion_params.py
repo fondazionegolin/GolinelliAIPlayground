@@ -92,3 +92,26 @@ def test_revolve_curves_and_feature_source_roundtrip():
     assert sanitize_scene(saved) == saved
     broken = sanitize_scene([{"id": "r", "kind": "revolve", "params": {"revolve": {"profile": [], "axis": {}}}}])
     assert broken[0]["params"] == {}
+
+
+def test_parametric_history_survives_save_roundtrip():
+    body = _extrusion()
+    sketch = body["params"]["sketch"]
+    original = sketch["entities"][0]
+    sketch["target"] = "face"
+    sketch["projectedFace"] = True
+    sketch["boundary"] = [[[-20, -10], [20, -10]]]
+    sketch["entities"].append({
+        "id": "offset", "type": "rect", "a": [-22, -12], "b": [22, 12],
+        "operation": {
+            "kind": "offset", "sourceIds": [original["id"]], "originals": [original],
+            "distance": 2, "closed": True, "band": False,
+        },
+    })
+    body["params"]["source"] = {
+        "op": "extrude", "sketchId": "sk", "points": [[0, 0]], "regionIds": [["offset"]],
+        "lo": -11, "hi": 0.1, "through": True,
+    }
+    saved = sanitize_scene([body])
+    assert saved[0]["params"] == body["params"]
+    assert sanitize_scene(saved) == saved

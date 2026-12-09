@@ -1,7 +1,7 @@
 import * as THREE from 'three'
 import { eulerDegFromQuaternion, objectGeometry, objectMatrix, worldBox } from '../geometry'
 import { groupObjects, uid } from '../sceneOps'
-import type { FeatureSource, GroupObject, PrimitiveObject, ProfileRegion, SceneObject, Vec3 } from '../types'
+import type { FeatureSource, GroupObject, PrimitiveObject, ProfileRegion, SceneObject, StoredSketch, Vec3 } from '../types'
 import { profileFromSelection, profileSide, revolveGeometry, type RevolveAxis } from './revolve'
 import { analyzeSketch, closestOnSegment, dist, entitiesBounds, interiorPoint, pointInPolygon, regionContains, round4, tessellate, scaleEntity, translateEntity, type P, type Region, type SketchEntity } from './geom2d'
 import { tl } from '@/i18n/tl'
@@ -70,7 +70,7 @@ export function faceFrame(obj: SceneObject, normal: THREE.Vector3, triangles: TH
 const edgeCache = new WeakMap<THREE.BufferGeometry, THREE.EdgesGeometry>()
 
 /** Edges of the scene lying on the sketch plane, as 2D reference segments (snap targets). */
-export function planeReferences(objects: SceneObject[], plane: SketchPlane): [P, P][] {
+export function planeReferences(objects: SceneObject[], plane: SketchPlane, parent?: THREE.Matrix4): [P, P][] {
   const out: [P, P][] = []
   const a = new THREE.Vector3(), b = new THREE.Vector3()
   for (const obj of objects) {
@@ -79,6 +79,7 @@ export function planeReferences(objects: SceneObject[], plane: SketchPlane): [P,
     let edges = edgeCache.get(g)
     if (!edges) { edges = new THREE.EdgesGeometry(g, 20); edgeCache.set(g, edges) }
     const m = objectMatrix(obj)
+    if (parent) m.premultiply(parent)
     const pos = edges.getAttribute('position')
     for (let i = 0; i < pos.count; i += 2) {
       a.fromBufferAttribute(pos, i).applyMatrix4(m)
@@ -92,9 +93,10 @@ export function planeReferences(objects: SceneObject[], plane: SketchPlane): [P,
 }
 
 /** Distance from the sketch plane through the object, against the normal (for «passante»). */
-export function depthThrough(obj: SceneObject, plane: SketchPlane): number {
+export function depthThrough(obj: SceneObject, plane: SketchPlane, parent?: THREE.Matrix4): number {
   const g = objectGeometry(obj)
   const m = objectMatrix(obj)
+  if (parent) m.premultiply(parent)
   const pos = g.getAttribute('position')
   const v = new THREE.Vector3()
   let deepest = 0
@@ -167,22 +169,32 @@ export interface SketchEditTarget {
 }
 
 /** Reopen the sketch of an extrusion (optionally a child of an unscaled top-level group). */
-export function sketchFromExtrusion(obj: PrimitiveObject, group?: GroupObject): SketchEditTarget | null {
-  const sk = obj.params.sketch
-  if (obj.kind !== 'extrusion' || !sk) return null
-  const world = group ? objectMatrix(group).multiply(objectMatrix(obj, [1, 1, 1])) : objectMatrix(obj, [1, 1, 1])
+export function sketchFromExtrusion(obj: PrimitiveObject, group?: GroupObject | THREE.Matrix4): SketchEditTarget | null {
+  if (obj.kind !== 'extrusion') return null
+  const profiles = obj.params.profile ?? []
+  const loops = profiles.flatMap(r => [r.outer, ...(r.holes ?? [])])
+  const width = (axis: 0 | 1) => loops.reduce<[number, number]>(([lo, hi], loop) => loop.reduce(([a, b], p) => [Math.min(a, p[axis]), Math.max(b, p[axis])], [lo, hi]), [Infinity, -Infinity])
+  const profileSize = (axis: 0 | 1) => { const [lo, hi] = width(axis); return hi - lo }
+  const sk: StoredSketch | undefined = obj.params.sketch ?? (loops.length ? {
+    entities: loops.map((pts, i) => ({ id: `profile-${i}`, type: 'polyline', pts, closed: true })),
+    z: -obj.size[2] / 2,
+    base: [profileSize(0), profileSize(1), obj.size[2]],
+  } : undefined)
+  if (!sk) return null
+  const parent = group instanceof THREE.Matrix4 ? group : group ? objectMatrix(group) : new THREE.Matrix4()
+  const world = parent.clone().multiply(objectMatrix(obj, [1, 1, 1]))
   const pos = new THREE.Vector3(), q = new THREE.Quaternion(), s = new THREE.Vector3()
   world.decompose(pos, q, s)
   const rot = new THREE.Matrix4().makeRotationFromQuaternion(q)
   const axis = (i: number): Vec3 => arr(new THREE.Vector3().setFromMatrixColumn(rot, i).normalize())
-  const ratio: Vec3 = [obj.size[0] / (sk.base[0] || 1), obj.size[1] / (sk.base[1] || 1), obj.size[2] / (sk.base[2] || 1)]
+  const ratio: Vec3 = [s.x * obj.size[0] / (sk.base[0] || 1), s.y * obj.size[1] / (sk.base[1] || 1), s.z * obj.size[2] / (sk.base[2] || 1)]
   const z = sk.z * ratio[2]
   const plane: SketchPlane = {
     origin: arr(pos.clone().addScaledVector(new THREE.Vector3(...axis(2)), z)),
     x: axis(0), y: axis(1), n: axis(2),
     label: tl("Sketch di {0}", obj.name),
   }
-  const half = obj.size[2] / 2
+  const half = s.z * obj.size[2] / 2
   return {
     plane,
     entities: sk.entities.map(e => scaleEntity(e, ratio[0], ratio[1])),
@@ -193,7 +205,7 @@ export function sketchFromExtrusion(obj: PrimitiveObject, group?: GroupObject): 
     lo: round4(-half - z),
     hi: round4(half - z),
     objectId: obj.id,
-    groupId: group?.id,
+    groupId: group instanceof THREE.Matrix4 ? undefined : group?.id,
   }
 }
 
@@ -255,11 +267,13 @@ export function upsertSketch(objects: SceneObject[], plane: SketchPlane, entitie
   if (existing) {
     // Without fresh references (e.g. revolve probes) the boundary stored earlier is kept.
     const boundary = refs ? sketchBoundary(entities, refs) : existing.params.sketch?.boundary
-    const next = { ...makeSketchObject(plane, entities, existing.name, existing.id, boundary), color: existing.color }
+    if (entities === existing.params.sketch?.entities && JSON.stringify(boundary) === JSON.stringify(existing.params.sketch?.boundary)) return { objects, id: existing.id }
+    const made = makeSketchObject(plane, entities, existing.name, existing.id, boundary)
+    const next = { ...existing, position: made.position, rotation: made.rotation, params: { sketch: { ...existing.params.sketch, ...made.params.sketch!, boundary } } }
     return { objects: objects.map(o => (o === existing ? next : o)), id: existing.id }
   }
   const count = objects.filter(o => o.kind === 'sketch').length + 1
-  const created = makeSketchObject(plane, entities, tl("Sketch {0}", count), undefined, refs ? sketchBoundary(entities, refs) : undefined)
+  const created = makeSketchObject(plane, entities, tl("Sketch {0}", count), id, refs ? sketchBoundary(entities, refs) : undefined)
   return { objects: [...objects, created], id: created.id }
 }
 
@@ -304,7 +318,7 @@ function topLevel(objects: SceneObject[], id: string | undefined): SceneObject |
  */
 export function applySketchExtrusion(
   objects: SceneObject[], sketchId: string, regionIndex: RegionSel, t: number,
-  opts: { symmetric?: boolean; preview?: boolean; dragId?: string } = {},
+  opts: { symmetric?: boolean; through?: boolean; preview?: boolean; dragId?: string } = {},
 ): SketchExtrusionResult | null {
   const sketch = objects.find(o => o.id === sketchId && o.kind === 'sketch') as PrimitiveObject | undefined
   if (!sketch || Math.abs(t) < 0.05) return null
@@ -314,7 +328,7 @@ export function applySketchExtrusion(
   const plane = planeOfSketch(sketch)
   const depth = Math.abs(t)
   const make = (lo: number, hi: number, hole: boolean, color: string, name: string) => {
-    const source: FeatureSource = { sketchId, points: chosen.map(r => interiorPoint(r.outer) as [number, number]), op: 'extrude', lo, hi }
+    const source: FeatureSource = { sketchId, ...regionReferences(chosen), op: 'extrude', lo, hi, symmetric: opts.symmetric || undefined, through: opts.through || undefined }
     const o = buildExtrusion({ plane, regions: chosen, entities, lo, hi, hole, color, name, source })
     return opts.dragId ? { ...o, id: opts.dragId } : o
   }
@@ -388,14 +402,14 @@ export interface SketchRevolveResult { objects: SceneObject[]; selectIds: string
 
 /** The solid (not yet in the scene) for the picked strokes revolved about `axis`: also used for the live 3D preview. */
 export function revolveFromSelection(
-  sketch: PrimitiveObject, entityIds: string[], axis: RevolveAxis, angle: number, hole: boolean, color: string, name: string, sketchId = sketch.id,
+  sketch: PrimitiveObject, entityIds: string[], axis: RevolveAxis, angle: number, hole: boolean, color: string, name: string, sketchId = sketch.id, axisId?: string,
 ): PrimitiveObject | RevolveFailure | 'nothing' {
   const entities = sketch.params.sketch?.entities ?? []
   const profile = profileFromSelection(entities, entityIds, axis)
   if (!profile.regions.length) return 'nothing'
   const source: FeatureSource = {
     sketchId, points: profile.regions.map(r => interiorPoint(r.outer) as [number, number]), op: 'revolve',
-    entityIds, axis: { a: axis.a, d: axis.d }, angle,
+    entityIds, axisId, axis: { a: axis.a, d: axis.d }, angle,
   }
   return buildRevolve(planeOfSketch(sketch), profile.regions, axis, angle, hole, color, name, source)
 }
@@ -404,14 +418,14 @@ export function revolveFromSelection(
  * Revolve the picked strokes (closed shapes as they are, open curves closed against the axis) around `axis`.
  * A solid, or with mode 'cut' a hole carved from the solids it passes through.
  */
-export function applySketchRevolve(objects: SceneObject[], sketchId: string, entityIds: string[], axis: RevolveAxis, angle: number, mode: 'solid' | 'cut' = 'solid'): SketchRevolveResult | null {
+export function applySketchRevolve(objects: SceneObject[], sketchId: string, entityIds: string[], axis: RevolveAxis, angle: number, mode: 'solid' | 'cut' = 'solid', axisId?: string): SketchRevolveResult | null {
   const sketch = objects.find(o => o.id === sketchId && o.kind === 'sketch') as PrimitiveObject | undefined
   if (!sketch) return null
   const count = objects.filter(o => o.kind === 'revolve').length + 1
   const others = objects.filter(o => o.kind !== 'sketch')
   const target = topLevel(others, sketch.params.sketch?.target)
   const hole = mode === 'cut'
-  const made = revolveFromSelection(sketch, entityIds, axis, angle, hole, target?.color ?? '#0ea5e9', hole ? tl("Foro rivoluzione {0}", count) : tl("Rivoluzione {0}", count))
+  const made = revolveFromSelection(sketch, entityIds, axis, angle, hole, target?.color ?? '#0ea5e9', hole ? tl("Foro rivoluzione {0}", count) : tl("Rivoluzione {0}", count), sketchId, axisId)
   if (typeof made === 'string') return { objects, selectIds: [], error: made }
   if (!hole) return { objects: [...objects, made], selectIds: [made.id] }
   const box = worldBox(made)
@@ -438,46 +452,65 @@ export const smallestRegionAt = (regions: Region[], p: P): Region | null => {
   return near && nd <= Math.sqrt(near.area) * 0.75 + 2 ? near : null
 }
 
-/**
- * Rebuild every extrusion / revolve made from `sketchId` after the sketch changed: the profiles are found
- * again from the stored interior points, then the same operation is applied. Features whose profiles
- * disappeared are left untouched (and reported).
- */
+function regionReferences(regions: Region[]): Pick<FeatureSource, 'points' | 'regionIds'> {
+  return { points: regions.map(r => interiorPoint(r.outer)), regionIds: regions.map(r => r.outerIds ?? []) }
+}
+
+export function rebuildLinkedFeature(
+  obj: PrimitiveObject, sketch: PrimitiveObject, source = obj.params.source,
+): PrimitiveObject | null {
+  if (!source) return null
+  const { regions, entities } = sketchRegionsOf(sketch)
+  const plane = planeOfSketch(sketch)
+  const { op, axisId, entityIds, angle = 360 } = source
+  let axis = source.axis
+  if (axisId) {
+    const line = entities.find(e => e.id === axisId)
+    if (line?.type !== 'line') return null
+    axis = { a: line.a, d: [line.b[0] - line.a[0], line.b[1] - line.a[1]] }
+  }
+
+  let made: PrimitiveObject | RevolveFailure | 'nothing'
+  if (op === 'revolve' && axis && entityIds?.length) {
+    if (entityIds.some(id => !entities.some(e => e.id === id))) return null
+    made = revolveFromSelection(sketch, entityIds, axis, angle, obj.hole, obj.color, obj.name, sketch.id, axisId)
+  } else {
+    const chosen: Region[] = []
+    for (const [i, point] of source.points.entries()) {
+      const ids = source.regionIds?.[i]
+      const candidates = ids?.length ? regions.filter(r => r.outerIds?.length === ids.length && ids.every(id => r.outerIds?.includes(id))) : []
+      // Ambiguous contours can have the same edges, so still use the interior point to disambiguate.
+      const shared = !candidates.length && ids?.length ? regions.filter(r => r.outerIds?.some(id => ids.includes(id))) : regions
+      const region = candidates.length === 1 ? candidates[0]
+        : smallestRegionAt(candidates.length ? candidates : shared, point)
+      if (!region) return null
+      if (!chosen.includes(region)) chosen.push(region)
+    }
+    if (!source.points.length) chosen.push(...materialRegions(regions))
+    if (!chosen.length) return null
+    const resolved = { ...source, ...regionReferences(chosen) }
+    if (op === 'extrude') {
+      made = buildExtrusion({ plane, regions: chosen, entities, lo: source.lo ?? 0, hi: source.hi ?? 1, hole: obj.hole, color: obj.color, name: obj.name, source: resolved })
+    } else if (axis) {
+      made = buildRevolve(plane, chosen, axis, angle, obj.hole, obj.color, obj.name, resolved)
+    } else return null
+  }
+  if (typeof made === 'string') return null
+  return { ...obj, position: made.position, rotation: made.rotation, size: made.size, params: { ...obj.params, ...made.params } }
+}
+
+/** Rebuild features from their sketch, reporting any that lost their profile. */
 export function regenerateFeatures(objects: SceneObject[], sketchId: string, opts: { onlyPending?: boolean } = {}): { objects: SceneObject[]; updated: number; lost: string[] } {
   const sketch = objects.find(o => o.id === sketchId && o.kind === 'sketch') as PrimitiveObject | undefined
   if (!sketch) return { objects, updated: 0, lost: [] }
-  const { regions, entities } = sketchRegionsOf(sketch)
-  const plane = planeOfSketch(sketch)
   let updated = 0
   const lost: string[] = []
   const rebuild = (o: PrimitiveObject): PrimitiveObject | null => {
-    const src = o.params.source
-    if (!src || src.sketchId !== sketchId) return null
-    if (opts.onlyPending && !isPendingFeature(o)) return null
-    if (src.op === 'revolve' && src.entityIds?.length && src.axis) {
-      const ids = src.entityIds.filter(id => entities.some(e => e.id === id))
-      const made = ids.length ? revolveFromSelection(sketch, ids, src.axis, src.angle ?? 360, o.hole, o.color, o.name) : 'nothing'
-      if (typeof made === 'string') { lost.push(o.name); return null }
-      updated++
-      return { ...made, id: o.id, name: o.name, color: o.color, hole: o.hole }
-    }
-    const chosen: Region[] = []
-    for (const p of src.points) {
-      const r = smallestRegionAt(regions, p as P)
-      if (r && !chosen.includes(r)) chosen.push(r)
-    }
-    // No remembered points (feature made by the AI agent): every "material" region, i.e. not an island inside a hole.
-    if (!src.points.length) chosen.push(...materialRegions(regions))
-    if (!chosen.length) { lost.push(o.name); return null }
-    let next: PrimitiveObject | RevolveFailure
-    if (src.op === 'extrude') {
-      next = buildExtrusion({ plane, regions: chosen, entities, lo: src.lo ?? 0, hi: src.hi ?? 1, hole: o.hole, color: o.color, name: o.name, source: { ...src, points: chosen.map(r => interiorPoint(r.outer) as [number, number]) } })
-    } else if (src.axis) {
-      next = buildRevolve(plane, chosen, src.axis, src.angle ?? 360, o.hole, o.color, o.name, { ...src, points: chosen.map(r => interiorPoint(r.outer) as [number, number]) })
-    } else return null
-    if (typeof next === 'string') { lost.push(o.name); return null }
-    updated++
-    return { ...next, id: o.id, name: o.name, color: o.color, hole: o.hole }
+    if (o.params.source?.sketchId !== sketchId || (opts.onlyPending && !isPendingFeature(o))) return null
+    const next = rebuildLinkedFeature(o, sketch)
+    if (next) updated++
+    else lost.push(o.name)
+    return next
   }
   const out = objects.map(o => {
     if (o.kind === 'group') {

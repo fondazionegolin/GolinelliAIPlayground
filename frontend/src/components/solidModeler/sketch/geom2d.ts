@@ -1,9 +1,11 @@
+import type { SketchOperation } from './operations'
+
 // Pure 2D sketch geometry: entities, tessellation, closed-profile detection (planar arrangement),
 // offsets and snapping helpers. Units: millimetres in the sketch plane frame (u = x, v = y).
 
 export type P = [number, number]
 
-export type SketchEntity =
+export type SketchEntity = { operation?: SketchOperation } & (
   | { id: string; type: 'line'; a: P; b: P }
   /** Counter-clockwise from a0 to a1 (radians). */
   | { id: string; type: 'arc'; c: P; r: number; a0: number; a1: number }
@@ -20,11 +22,14 @@ export type SketchEntity =
   | { id: string; type: 'spline'; pts: P[] }
   /** Construction point (e.g. a midpoint): a snap target that never closes or opens a profile. */
   | { id: string; type: 'point'; p: P }
+)
 
 export type EntityType = SketchEntity['type']
 
 export interface Region {
   key: string
+  /** Stable IDs of the strokes on the outer contour. */
+  outerIds?: string[]
   /** Counter-clockwise outer boundary. */
   outer: P[]
   /** Clockwise inner boundaries. */
@@ -448,7 +453,8 @@ export function analyzeSketch(entities: SketchEntity[], boundary: [P, P][] = [])
     const direct = candidates.filter(c => !candidates.some(o => o !== c && o.area > c.area && pointInPolygon(c.poly[0], o.poly)))
     const holes = direct.map(c => [...c.poly].reverse())
     const area = f.area - direct.reduce((s, c) => s + c.area, 0)
-    regions.push({ key: regionKey(outer, area), outer, holes, area })
+    const outerIds = [...new Set(f.halfEdges.flatMap(h => [...arr.edges[graph.edgeOf[h]].src]))].filter(id => id !== BOUNDARY_SRC).sort()
+    regions.push({ key: regionKey(outer, area), outer, holes, area, outerIds })
   }
   const used = new Set<string>()
   arr.edges.forEach((e, i) => { if (alive[i]) e.src.forEach(s => used.add(s)) })

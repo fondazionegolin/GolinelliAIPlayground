@@ -703,7 +703,7 @@ export function DriveBrowser({ mode }: { mode: Mode }) {
         )}
       </section>
 
-      <input ref={fileInputRef} type="file" multiple hidden onChange={(event) => { onPickFiles(event.target.files, false); event.target.value = '' }} />
+      <input ref={fileInputRef} type="file" multiple hidden data-native-picker onChange={(event) => { onPickFiles(event.target.files, false); event.target.value = '' }} />
       <input ref={folderInputRef} type="file" multiple hidden {...{ webkitdirectory: '', directory: '' }} onChange={(event) => { onPickFiles(event.target.files, true); event.target.value = '' }} />
 
       {menu && (

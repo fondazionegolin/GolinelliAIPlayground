@@ -56,22 +56,25 @@ async function fileFromUrl(ref: DraggedFileRef): Promise<File | null> {
   return new File([blob], ref.filename || 'file', { type: ref.mime_type || blob.type || 'application/octet-stream' })
 }
 
+/** Real files for drive items: stored files are downloaded, linked platform artifacts (documents, presentations…)
+ *  have no stored bytes and are exported (in `formatFor(item)` when given, else their default format). Folders are skipped. */
+export async function filesFromDriveItems(items: DraggedDriveItem[], formatFor?: (item: DraggedDriveItem) => string | undefined): Promise<File[]> {
+  const files: File[] = []
+  for (const item of items) {
+    if (item.kind === 'folder') continue
+    const res = item.kind === 'file' ? await driveApi.content(item.id) : await driveApi.exportItem(item.id, formatFor?.(item))
+    const blob = res.data as Blob
+    const name = item.kind === 'file' ? item.name : filenameFromDisposition(res.headers['content-disposition'], item.name)
+    files.push(new File([blob], name, { type: (item.kind === 'file' && item.mime_type) || blob.type || 'application/octet-stream' }))
+  }
+  return files
+}
+
 /** Resolve whatever the platform put in a drag into real files (folders are skipped). */
 export async function filesFromUniversalDrag(dataTransfer: DataTransfer): Promise<File[]> {
   const files: File[] = []
   const driveRaw = dataTransfer.getData(DRIVE_ITEM_MIME)
-  if (driveRaw) {
-    const items = JSON.parse(driveRaw) as DraggedDriveItem[]
-    for (const item of items) {
-      if (item.kind === 'folder') continue
-      // Linked platform artifacts (documents, presentations…) have no stored bytes: export them instead.
-      const res = item.kind === 'file' ? await driveApi.content(item.id) : await driveApi.exportItem(item.id)
-      const blob = res.data as Blob
-      const name = item.kind === 'file' ? item.name : filenameFromDisposition(res.headers['content-disposition'], item.name)
-      files.push(new File([blob], name, { type: (item.kind === 'file' && item.mime_type) || blob.type || 'application/octet-stream' }))
-    }
-    return files
-  }
+  if (driveRaw) return filesFromDriveItems(JSON.parse(driveRaw) as DraggedDriveItem[])
   const refRaw = dataTransfer.getData(SESSION_FILE_MIME) || dataTransfer.getData(DESKTOP_FILE_MIME)
   if (refRaw) {
     const file = await fileFromUrl(JSON.parse(refRaw) as DraggedFileRef)

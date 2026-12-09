@@ -568,7 +568,7 @@ export function describeDoc(doc: CanvasDoc): { items: SceneItem[]; toAlias: Reco
       case 'path': return { ...base, text: '', detail: 'disegno a mano libera' }
       case 'line': return { ...base, text: '', detail: item.arrow ? 'freccia' : 'linea' }
       case 'formula': return { ...base, text: CLEAN(item.latex, 600), detail: CLEAN(`formula${item.src ? ` (${item.src})` : ''}${parent ? `, ${parent}` : ''}`, 380) }
-      case 'game': return { ...base, text: CLEAN(item.title, 200), detail: CLEAN(`mini gioco interattivo; progetto: ${item.brief || ''}`, 600) }
+      case 'game': return { ...base, text: CLEAN(item.title, 200), detail: CLEAN(`mini gioco interattivo; progetto: ${item.brief || ''}`, 380) }
       case 'animation': return { ...base, text: CLEAN(item.scene.title, 200), detail: CLEAN(`animazione di ${item.scene.duration}s: ${item.scene.steps.map((s) => s.text).join(' / ')}`, 380) }
       case 'quiz': return { ...base, text: CLEAN(item.question, 400), detail: CLEAN(`quiz: ${item.options.map((o, i) => `${String.fromCharCode(65 + i)}) ${o}${item.correct.includes(i) ? ' [giusta]' : ''}`).join(' ')}${answersNote(item.answers)}`, 380) }
       case 'flashcard': return { ...base, text: CLEAN(item.front, 300), detail: CLEAN(`flashcard, retro: ${item.back}${answersNote(item.answers)}`, 380) }

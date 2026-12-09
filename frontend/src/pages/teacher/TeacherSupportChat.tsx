@@ -1,5 +1,5 @@
 import { SectionHeading, SectionIllustration } from '@/design/primitives/SectionHeading'
-import { Card, IconButton } from '@/design'
+import { Card, FrameFullscreenToggle, IconButton } from '@/design'
 import { SearchableSelect } from '@/components/ui/searchable-select'
 import TeacherbotLibraryDialog, { type TeacherbotChoice } from '@/components/teacher/TeacherbotLibraryDialog'
 import { TeacherbotGlyph, teacherbotHue } from '@/lib/teacherbotIcons'
@@ -29,7 +29,7 @@ import { useFileDropHighlight } from '@/hooks/useFileDropHighlight'
 import { DropOverlay } from '@/components/ui/DropOverlay'
 import { getResponseLength, setResponseLength, RESPONSE_LENGTH_OPTIONS, type ResponseLength } from '@/lib/responseLength'
 import { DRIVE_ITEM_MIME, filesFromUniversalDrag } from '@/lib/dragFiles'
-import { useState, useRef, useEffect, useMemo, type CSSProperties } from 'react'
+import { useState, useRef, useEffect, useMemo, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import { usePromptHistory } from '@/hooks/usePromptHistory'
 import { useAutoGrow } from '@/hooks/useAutoGrow'
 import { ToolRoutingChip, type ToolRouting } from '@/components/chat/ToolRoutingChip'
@@ -496,6 +496,66 @@ function isWritingTaskRequest(text: string) {
   return /\b(?:crea\w*|prepar\w*|gener\w*|assegn\w*|fammi|fai|propon\w*|scrivi(?:mi)?|imposta)\s+(?:(?:un|una|il|nuovo|breve|altro|piccolo)\s+){0,2}tem[ai]\b(?!\s+(?:del|dell|della|dello|dei|degli|delle|di)\b)/.test(t)
 }
 
+const HISTORY_WIDTH_KEY = 'teacher-chat-history-width'
+const HISTORY_MIN_WIDTH = 240
+const HISTORY_MAX_WIDTH = 520
+const HISTORY_DEFAULT_WIDTH = 300
+
+/** Width of the conversation history column, dragged from its right edge and remembered per browser. */
+function useResizableHistoryWidth() {
+  const [width, setWidth] = useState(() => {
+    try {
+      const stored = Number(window.localStorage.getItem(HISTORY_WIDTH_KEY))
+      if (Number.isFinite(stored) && stored >= HISTORY_MIN_WIDTH) return Math.min(HISTORY_MAX_WIDTH, stored)
+    } catch { /* storage unavailable */ }
+    return HISTORY_DEFAULT_WIDTH
+  })
+  const [resizing, setResizing] = useState(false)
+  const clamp = (value: number) => Math.round(Math.min(HISTORY_MAX_WIDTH, Math.max(HISTORY_MIN_WIDTH, value)))
+  const commit = (value: number) => {
+    const next = clamp(value)
+    setWidth(next)
+    try { window.localStorage.setItem(HISTORY_WIDTH_KEY, String(next)) } catch { /* storage unavailable */ }
+  }
+  return { width, resizing, setResizing, setWidth: (value: number) => setWidth(clamp(value)), commit }
+}
+
+/** Drag grip on the history column's right edge (double click restores the default width, arrows step by 16px). */
+function HistoryResizeHandle({ history }: { history: ReturnType<typeof useResizableHistoryWidth> }) {
+  const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    event.preventDefault()
+    const startX = event.clientX
+    const startWidth = history.width
+    let latest = startWidth
+    history.setResizing(true)
+    document.body.style.cursor = 'col-resize'
+    document.body.style.userSelect = 'none'
+    const onMove = (move: PointerEvent) => { latest = startWidth + move.clientX - startX; history.setWidth(latest) }
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+      document.body.style.cursor = ''
+      document.body.style.userSelect = ''
+      history.setResizing(false)
+      history.commit(latest)
+    }
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+  }
+  const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.key === 'ArrowLeft') { event.preventDefault(); history.commit(history.width - 16) }
+    if (event.key === 'ArrowRight') { event.preventDefault(); history.commit(history.width + 16) }
+  }
+  return (
+    <div role="separator" aria-orientation="vertical" aria-label={tl("Ridimensiona conversazioni")} aria-valuemin={HISTORY_MIN_WIDTH}
+      aria-valuemax={HISTORY_MAX_WIDTH} aria-valuenow={history.width} tabIndex={0} title={tl("Trascina per allargare o stringere")}
+      onPointerDown={onPointerDown} onKeyDown={onKeyDown} onDoubleClick={() => history.commit(HISTORY_DEFAULT_WIDTH)}
+      className="group absolute inset-y-0 right-0 z-20 flex w-2 cursor-col-resize justify-center outline-none">
+      <span className={`my-auto h-12 w-1 rounded-full transition-colors ${history.resizing ? 'bg-[var(--text-secondary)]' : 'bg-transparent group-hover:bg-[var(--text-muted)] group-focus-visible:bg-[var(--text-secondary)]'}`} />
+    </div>
+  )
+}
+
 function ConversationHistoryCard({ conversation, selected, hasDocument, locale, onOpen, onDelete }: {
   conversation: Conversation
   selected: boolean
@@ -511,20 +571,20 @@ function ConversationHistoryCard({ conversation, selected, hasDocument, locale, 
   return (
     <Card className="ds-well-tile group relative rounded-xl transition-colors" style={selected ? { backgroundColor: 'var(--ds-selected)' } : undefined}>
       <button type="button" onClick={onOpen} aria-current={selected || undefined}
-        className="block w-full rounded-[inherit] px-2.5 py-2.5 text-left focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2">
-        <span className={`flex items-start gap-1 text-[13px] font-semibold leading-snug text-[var(--text-primary)] ${onDelete ? 'pr-6' : ''}`}>
+        className="block w-full rounded-[inherit] px-3.5 py-3 text-left focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2">
+        <span className={`flex items-start gap-1 text-[13px] font-semibold leading-snug text-[var(--text-primary)] ${onDelete ? 'pr-7' : ''}`}>
           <span className="line-clamp-2 min-w-0 break-words" title={title}>{title}</span>
           {hasDocument && <Layout className="mt-0.5 h-3 w-3 shrink-0 text-[var(--logo-pink)]" />}
         </span>
-        <span className="mt-2 flex min-w-0 items-center justify-between gap-1.5 text-[11px] leading-4 text-[var(--text-secondary)]">
+        <span className="mt-2.5 flex min-w-0 items-center justify-between gap-2 text-[11px] leading-4 text-[var(--text-secondary)]">
           {bot && hue ? (
-            <span className="inline-flex min-w-0 items-center gap-1 rounded-full px-1.5 font-semibold"
+            <span className="inline-flex min-w-0 items-center gap-1 rounded-full px-2 py-0.5 font-semibold"
               style={{ backgroundColor: `color-mix(in srgb, ${hue} 15%, transparent)`, color: hue }} title={bot.name}>
               <TeacherbotGlyph icon={bot.icon} className="h-2.5 w-2.5 shrink-0" />
               <span className="truncate">{bot.name}</span>
             </span>
           ) : (
-            <span className="shrink-0 rounded-full bg-[var(--ds-well)] px-1.5 font-semibold">{tl("Assistente")}</span>
+            <span className="shrink-0 rounded-full bg-[var(--ds-well)] px-2 py-0.5 font-semibold">{tl("Assistente")}</span>
           )}
           {hasActivityDate && (
             <time className="shrink-0 whitespace-nowrap tabular-nums" dateTime={lastActivityAt.toISOString()}>
@@ -537,7 +597,7 @@ function ConversationHistoryCard({ conversation, selected, hasDocument, locale, 
       </button>
       {onDelete && (
         <IconButton type="button" size="sm" surface="ghost" tone="danger" onClick={onDelete} aria-label={tl("Elimina {0}", title)}
-          className="absolute right-0.5 top-0.5 opacity-0 transition-opacity focus-visible:opacity-100 group-hover:opacity-100">
+          className="absolute right-1 top-1 opacity-0 transition-opacity focus-visible:opacity-100 group-hover:opacity-100">
           <Trash2 />
         </IconButton>
       )}
@@ -619,6 +679,7 @@ function TeacherSupportChatBase({ onMinimize, onClose, sidebarMode = false, dock
   const [analysisTaskId, setAnalysisTaskId] = useState<string>('')
   const chatBg = ''
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(() => window.innerWidth < CHAT_HISTORY_COLLAPSE_BREAKPOINT)
+  const historyColumn = useResizableHistoryWidth()
   const [activeDoc, setActiveDoc] = useState<GeneratedDoc | null>(null)
   const [showCanvas, setShowCanvas] = useState(false)
   const [isGeneratingDoc, setIsGeneratingDoc] = useState(false)
@@ -3600,11 +3661,13 @@ REGOLE IMPORTANTI:
 
         {/* Main Content Area */}
         <div className={`flex-1 overflow-hidden ${sidebarMode ? 'p-0' : isMobile ? 'px-0 pb-0' : 'ds-page-frame-gutter'}`}>
-              <div className={`flex h-full ${sidebarMode ? 'w-full' : isMobile ? '' : 'max-w-[1800px] mx-auto w-full'}`}>
+              <div className={`flex h-full ${sidebarMode ? 'w-full' : isMobile ? '' : 'ds-page-frame-cap max-w-[1800px] mx-auto w-full'}`}>
                 {/* Unified card: sidebar + chat together */}
                 <div className={`teacher-support-frame flex-1 flex h-full overflow-hidden ${sidebarMode ? '' : isMobile ? '' : 'ds-page-frame'}`}>
                  {/* Sidebar — desktop only */}
-                 <aside className={`teacher-support-history ${isMobile || sidebarMode ? 'hidden' : ''} ${isSidebarCollapsed ? 'w-16' : 'w-64'} flex shrink-0 flex-col overflow-hidden transition duration-300`}>
+                 <aside className={`teacher-support-history relative ${isMobile || sidebarMode ? 'hidden' : ''} ${isSidebarCollapsed ? 'w-16' : ''} flex shrink-0 flex-col overflow-hidden ${historyColumn.resizing ? '' : 'transition-[width] duration-300'}`}
+                   style={isSidebarCollapsed ? undefined : { width: historyColumn.width }}>
+                  {!isSidebarCollapsed && <HistoryResizeHandle history={historyColumn} />}
                   {isSidebarCollapsed ? (
                     <SidebarRail
                       bare
@@ -3624,30 +3687,30 @@ REGOLE IMPORTANTI:
                     />
                   ) : (
                     <>
-                      <div className="flex shrink-0 items-center gap-2.5 px-4 py-3 shadow-[var(--ds-shadow-1)]">
+                      <div className="flex shrink-0 items-center gap-3 px-5 py-4 shadow-[var(--ds-shadow-1)]">
                         <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--logo-violet-10)] ring-1 ring-[var(--logo-violet-22)]">
                           <MessageCircle className="h-[18px] w-[18px] text-[var(--logo-violet)]" />
                         </span>
                         <div className="min-w-0 flex-1">
                           <p className="truncate text-sm font-semibold leading-tight text-[var(--text-primary)]">{tl("Chatbot docente")}</p>
-                          <p className="truncate text-[10px] text-[var(--text-muted)]">{tl("Conversazioni e strumenti didattici")}</p>
+                          <p className="mt-0.5 truncate text-[11px] text-[var(--text-muted)]">{tl("Conversazioni e strumenti didattici")}</p>
                         </div>
                         <SidebarCollapseButton onClick={() => setIsSidebarCollapsed(true)} label={tl("Comprimi conversazioni")} />
                       </div>
 
-                      <div className="shrink-0 px-3 pt-3">
+                      <div className="shrink-0 space-y-2 px-4 pt-4">
                         <button type="button" onClick={handleNewChat} className="flex min-h-[var(--selection-height)] w-full items-center justify-center gap-2 rounded-[var(--selection-radius)] border-0 bg-[image:var(--selection-active-bg)] px-3 text-xs font-semibold text-[var(--selection-active-text)] shadow-[var(--selection-shadow)] transition-colors hover:bg-[var(--ds-control-hover)]">
                           <Plus className="h-3.5 w-3.5" /> {tl("Nuova chat")}
                         </button>
-                        <button type="button" onClick={() => setBotLibraryOpen(true)} className="ds-control mt-1.5 flex min-h-[var(--selection-height)] w-full items-center justify-center gap-2 rounded-[var(--selection-radius)] px-3 text-xs font-semibold text-[var(--text-primary)] transition-colors hover:bg-[var(--ds-control-hover)]">
+                        <button type="button" onClick={() => setBotLibraryOpen(true)} className="ds-control flex min-h-[var(--selection-height)] w-full items-center justify-center gap-2 rounded-[var(--selection-radius)] px-3 text-xs font-semibold text-[var(--text-primary)] transition-colors hover:bg-[var(--ds-control-hover)]">
                           <Bot className="h-3.5 w-3.5" /> {tl("Teacherbot")}
                         </button>
                       </div>
 
-                      <div className="flex shrink-0 items-center justify-between px-4 pb-1 pt-3">
-                        <span className="text-[10px] font-semibold text-[var(--text-muted)]">{tl("Conversazioni")}</span>
+                      <div className="flex shrink-0 items-center justify-between px-5 pb-2 pt-5">
+                        <span className="text-[11px] font-semibold text-[var(--text-muted)]">{tl("Conversazioni")}</span>
                         <span className="flex items-center gap-1.5">
-                          <span className="text-[10px] font-semibold text-[var(--text-muted)]" aria-live="polite">{conversations.length}</span>
+                          <span className="text-[11px] font-semibold text-[var(--text-muted)]" aria-live="polite">{conversations.length}</span>
                           {conversations.length > 0 && (
                             <button
                               type="button"
@@ -3662,7 +3725,7 @@ REGOLE IMPORTANTI:
                         </span>
                       </div>
 
-                      <div className="ds-well mx-2 mb-2 flex-1 space-y-2 overflow-y-auto !rounded-2xl !p-2">
+                      <div className="ds-well mx-3 mb-3 flex-1 space-y-2.5 overflow-y-auto !rounded-2xl !p-2.5">
                         {conversations.map(conv => (
                           <ConversationHistoryCard
                             key={conv.id}
@@ -3864,6 +3927,7 @@ REGOLE IMPORTANTI:
 
                       <div className="flex items-center gap-4">
                         <div className="flex items-center gap-3 animate-in fade-in slide-in-from-right-4 duration-300">
+                        {!sidebarMode && !isMobile && <FrameFullscreenToggle compact />}
                         {sidebarMode && (
                           <Button tone="neutral" surface="soft" size="sm" onClick={() => setBotLibraryOpen(true)} title={tl("Teacherbot")} aria-label={tl("Teacherbot")}>
                             <Bot className="h-4 w-4" />

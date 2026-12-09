@@ -25,7 +25,7 @@ import pandas as pd
 DEFAULT_EXIT_PHRASES = "grazie, ok basta, basta così, sono soddisfatto, ho capito, fine, ciao"
 # contiene = una delle parole (CSV); uguale = coincide con uno dei valori (CSV); verifica_ai = giudizio LLM sul criterio;
 # vero_falso = il valore collegato è già un booleano/esito.
-REPEAT_MODES = ("contiene", "uguale", "verifica_ai", "vero_falso")
+REPEAT_MODES = ("contiene", "uguale", "verifica_ai", "vero_falso", "sempre")
 
 NodeHandler = Callable[[dict[str, Any], dict[str, Any], dict[str, Any]], Awaitable[dict[str, Any]]]
 MODEL_STORE: dict[str, Any] = {}
@@ -214,7 +214,7 @@ NODE_SPECS = [
         param("mode", "SELECT", "Condizione", "contiene", options=list(REPEAT_MODES)),
         param("expected", "STRING", "Valore atteso / criterio", "56"),
         param("max_attempts", "INTEGER", "Tentativi massimi", 3, min=1, max=20)],
-        "Verifica un valore (es. la risposta a una Domanda): se la condizione è soddisfatta prosegue da «Condizione ok», altrimenti «Ripeti» può tornare a un nodo precedente; dopo i tentativi massimi esce da «Tentativi finiti».", "never"),
+        "Se la condizione è soddisfatta prosegue da «Condizione ok», altrimenti torna a un nodo precedente da «Ripeti». Con «sempre» ripete fino al limite e prosegue da «Tentativi finiti».", "never"),
     spec("loop.for_each", "Per ogni riga", "Cicli", [port("table", "TABLE", "Tabella")],
          [port("value", "ANY", "Valore (colonna)"), port("row", "ANY", "Riga intera"), port("index", "ANY", "N° ciclo")], [
         param("column", "COLUMN", "Colonna da leggere (vuoto = prima)", "", required=False),
@@ -1155,7 +1155,11 @@ async def execute_data_node(node_type: str, inputs: dict[str, Any], config: dict
             text = interpolate(config.get("message", ""))
             if inputs.get("value") is not None:  # a table / number / text computed by another node, shown inside the message
                 shown = value_to_text(inputs["value"])
-                text = text.replace("{valore}", shown) if "{valore}" in text else f"{text}\n\n{shown}".strip()
+                if "{valore}" in text:
+                    text = text.replace("{valore}", shown)
+                elif not (shown.startswith("data:image/") and ";base64," in shown[:128]):
+                    # The image-producing node already adds a preview to the conversation.
+                    text = f"{text}\n\n{shown}".strip()
             return {"next": text, "message": text}
         if node_type == "chatbot.check_answer":
             return check_answer(inputs.get("text"), config)

@@ -383,7 +383,9 @@ async def _repeat_until(inputs: dict[str, Any], config: dict[str, Any], state: d
     options = [item.strip().lower() for item in expected.split(",") if item.strip()]
     provider = model = None
     prompt_tokens = completion_tokens = 0
-    if mode == "uguale":
+    if mode == "sempre":
+        ok = False
+    elif mode == "uguale":
         ok = text.lower().strip(" .!?") in options
     elif mode == "verifica_ai":
         if not expected.strip():

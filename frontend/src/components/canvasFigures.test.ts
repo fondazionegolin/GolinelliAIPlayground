@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { answerHash, boolVars, defaultFigureSize, erf, figureSvg, fracChain, fAdd, fDiv, fMul, histogramBins, niceScale, normAnswer, normalCdf, parseBool, parseProb, quantile, regression, sha256Hex, truthTable, type FigureSpec } from './canvasFigures'
+import { answerHash, answerMatches, boolVars, defaultFigureSize, erf, figureSvg, fracChain, fAdd, fDiv, fMul, histogramBins, niceScale, normAnswer, normalCdf, parseBool, parseProb, quantile, regression, sha256Hex, truthTable, type FigureSpec } from './canvasFigures'
 import { parseFigureSpec, textHeight } from './canvasAi'
 import { sanitizeVega } from './canvasFigureEngines'
 
@@ -109,6 +109,19 @@ describe('fill-in answers', () => {
     expect(['1,5', '3/2', '1.50', '6/4', ' +3/2 '].map(normAnswer)).toEqual(['3/2', '3/2', '3/2', '3/2', '3/2'])
     expect(['26', ' 26 ', '26,0'].map(normAnswer)).toEqual(['26', '26', '26'])
     expect(normAnswer('−3')).toBe('-3'); expect(normAnswer('Quattro.')).toBe('quattro')
+  })
+  it('is lenient on accents, quotes, punctuation, articles and yes/no spellings', () => {
+    expect(['sì', 'si', 'Sì!', 'vero', 'SI.', ' «si» '].map(normAnswer)).toEqual(['si', 'si', 'si', 'si', 'si', 'si'])
+    expect(['no', 'Falso', 'NO!'].map(normAnswer)).toEqual(['no', 'no', 'no'])
+    expect(normAnswer('Perché')).toBe(normAnswer('perche'))
+    expect(normAnswer("l'acqua")).toBe(normAnswer('acqua')); expect(normAnswer('Il cuore')).toBe('cuore')
+    expect(['50%', '0,5', '1/2'].map(normAnswer)).toEqual(['1/2', '1/2', '1/2'])
+    expect(normAnswer('3.')).toBe('3')
+  })
+  it('still accepts answers to cells hashed with the older rules', () => {
+    const legacyKey = sha256Hex('abc:sì')
+    expect(answerMatches('abc', 'sì', [legacyKey])).toBe(true)
+    expect(answerMatches('abc', 'si', [answerHash('abc', 'sì')])).toBe(true)
   })
   it('hashes like Python hashlib.sha256', () => {
     expect(sha256Hex('abc')).toBe('ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad')

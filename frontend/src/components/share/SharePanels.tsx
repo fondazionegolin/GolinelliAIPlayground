@@ -99,7 +99,8 @@ export function ShareLinkPanel({ enabled, onToggle, busy, url, description, file
   description: string
   fileBase: string
   qrAlt: string
-  onRegenerate: () => void
+  /** Omit when the link cannot be renewed (the «Nuovo link» button is hidden). */
+  onRegenerate?: () => void
   /** Tool-specific options shown above the QR code (e.g. «Il QR apre la realtà aumentata»). */
   children?: ReactNode
 }) {
@@ -148,7 +149,7 @@ export function ShareLinkPanel({ enabled, onToggle, busy, url, description, file
           <div className="flex flex-wrap gap-1.5">
             <Button onClick={() => window.open(url, '_blank', 'noreferrer')} tone="neutral" surface="outline" density="compact" className="rounded-full"><ExternalLink className="h-3.5 w-3.5" /> {tl("Apri")}</Button>
             <Button onClick={downloadQr} disabled={!qr} tone="neutral" surface="outline" density="compact" className="rounded-full"><Download className="h-3.5 w-3.5" /> QR PNG</Button>
-            <Button onClick={() => { if (window.confirm(tl("Il link attuale smetterà di funzionare. Continuare?"))) onRegenerate() }} disabled={busy} tone="neutral" surface="outline" density="compact" className="rounded-full"><RefreshCw className="h-3.5 w-3.5" /> {tl("Nuovo link")}</Button>
+            {onRegenerate && <Button onClick={() => { if (window.confirm(tl("Il link attuale smetterà di funzionare. Continuare?"))) onRegenerate() }} disabled={busy} tone="neutral" surface="outline" density="compact" className="rounded-full"><RefreshCw className="h-3.5 w-3.5" /> {tl("Nuovo link")}</Button>}
           </div>
         </div>
       )}

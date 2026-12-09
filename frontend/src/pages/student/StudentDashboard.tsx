@@ -753,7 +753,7 @@ export default function StudentDashboard() {
       {/* Main Layout with Chat Sidebar */}
       <div className="flex flex-1 overflow-hidden md:pl-16 xl:pl-0">
         {/* Main Content Area */}
-        <main className={`min-h-0 min-w-0 relative overflow-hidden flex flex-col ${activeModule === 'chatbot' ? 'hidden' : 'ml-auto max-w-[calc(1800px+2*var(--ds-frame-gutter))] flex-1'}`}>
+        <main className={`shell-main min-h-0 min-w-0 relative overflow-hidden flex flex-col ${activeModule === 'chatbot' ? 'hidden' : 'ml-auto max-w-[calc(1800px+2*var(--ds-frame-gutter))] flex-1'}`}>
           <AnimatePresence mode="wait">
             <motion.div
               key={activeModule || 'home'}

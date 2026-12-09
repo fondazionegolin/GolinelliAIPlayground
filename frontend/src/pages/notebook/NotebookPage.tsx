@@ -46,6 +46,7 @@ import NotebookLibraryManager from '@/components/notebook/NotebookLibraryManager
 import NotebookVersionHistoryModal from '@/components/notebook/NotebookVersionHistoryModal'
 import { Button } from '@/design/primitives/Button'
 import { IconButton } from '@/design/primitives/IconButton'
+import { ToolbarFullscreenButton } from '@/design/primitives/FrameFullscreen'
 import { notifyJobsChanged, readEventStream } from '@/lib/backgroundJobs'
 import { Select } from '@/design/primitives/Select'
 import {
@@ -1218,6 +1219,7 @@ export default function NotebookPage({ notebookIdOverride, onBack }: Props = {})
           </div>
 
           <div className="ml-auto shrink-0" />
+          <ToolbarFullscreenButton />
 
           <div className="flex shrink-0 items-center gap-2">
             {projectType === 'strudel' && (

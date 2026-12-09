@@ -4,6 +4,8 @@ import { createPortal } from 'react-dom'
 import { Button } from '@/design/primitives/Button'
 import { SearchPill } from '@/design/primitives/SearchPill'
 import { SectionHeading } from '@/design/primitives/SectionHeading'
+import { FrameFullscreenToggle } from '@/design/primitives/FrameFullscreen'
+import { SegmentedControl } from '@/design/primitives/SegmentedControl'
 import { Loader2, MoreVertical, Plus } from '@/components/icons'
 import { cn } from '@/lib/utils'
 import { tl } from '@/i18n/tl'
@@ -45,16 +47,15 @@ export function LibraryHeader({ section, title, subtitle, actions, onNew, newLab
           {title}
         </SectionHeading>
       </div>
-      {(actions || onNew) && (
-        <div className="flex flex-wrap items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
           {actions}
+          <FrameFullscreenToggle />
           {onNew && (
             <Button type="button" tone="accent" surface="solid" density="roomy" onClick={onNew} disabled={newDisabled || newBusy}>
               {newBusy ? <Loader2 className="animate-spin" /> : <Plus />} {newLabel}
             </Button>
           )}
-        </div>
-      )}
+      </div>
     </header>
   )
 }
@@ -89,6 +90,21 @@ export function LibrarySearch({ value, onValueChange, placeholder = tl("Cerca pr
         endAdornment={count !== undefined ? <span className="shrink-0 text-xs font-semibold tabular-nums text-[var(--text-secondary)]">{count}</span> : undefined} />
       {children}
     </div>
+  )
+}
+
+export type LibraryScope = 'session' | 'mine'
+
+/**
+ * Teacher filter beside the search of areas whose projects live in a session (owner request 2026-12-09):
+ * «Questa sessione» or «Tutti i miei» (everything the teacher made, in every class and session).
+ */
+export function LibraryScopeFilter({ value, onChange, sessionDisabled }: { value: LibraryScope; onChange: (value: LibraryScope) => void; sessionDisabled?: boolean }) {
+  return (
+    <SegmentedControl label={tl("Quali progetti mostrare")} value={value} onChange={onChange} options={[
+      { value: 'session', label: tl("Questa sessione"), disabled: sessionDisabled, title: sessionDisabled ? tl("Seleziona una sessione dalla navbar") : undefined },
+      { value: 'mine', label: tl("Tutti i miei") , title: tl("Tutti i progetti che hai creato, in ogni classe e sessione") },
+    ]} />
   )
 }
 
@@ -133,9 +149,9 @@ export function LibraryEmpty({ icon, title, children, onClick, query }: { icon?:
 /** Small black pill on a card preview (top-left stack): «Condiviso», «Bozza», «Invito»… */
 export function LibraryPill({ icon, children, tone = 'dark' }: { icon?: React.ReactNode; children: React.ReactNode; tone?: 'dark' | 'accent' }) {
   return (
-    <span className={cn('inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[10px] font-semibold text-white [&_svg]:h-3 [&_svg]:w-3',
+    <span className={cn('inline-flex max-w-full items-center gap-1 rounded-full px-2.5 py-1 text-[10px] font-semibold text-white [&_svg]:h-3 [&_svg]:w-3 [&_svg]:shrink-0',
       tone === 'accent' ? 'bg-[var(--app-accent)]' : 'bg-black/60')}>
-      {icon}{children}
+      {icon}<span className="truncate">{children}</span>
     </span>
   )
 }
@@ -146,6 +162,8 @@ export interface LibraryAction {
   onClick: () => void
   danger?: boolean
   disabled?: boolean
+  /** Thin divider above this item (groups: open · share · manage · delete). */
+  separator?: boolean
 }
 
 export function LibraryCard({ title, meta, onOpen, openLabel, image, preview, fit = 'cover', fallbackIcon, pills, actions, children, className }: {
@@ -167,7 +185,7 @@ export function LibraryCard({ title, meta, onOpen, openLabel, image, preview, fi
   children?: React.ReactNode
   className?: string
 }) {
-  const [menu, setMenu] = React.useState<{ x: number; y: number } | null>(null)
+  const [menu, setMenu] = React.useState<{ x: number; y: number; up?: boolean } | null>(null)
   const items = (actions || []).filter(Boolean)
   return (
     <article className={cn('ui-card ui-card-interactive group relative overflow-hidden', className)}>
@@ -190,7 +208,12 @@ export function LibraryCard({ title, meta, onOpen, openLabel, image, preview, fi
           title={tl("Altre azioni")}
           aria-label={tl("Altre azioni")}
           aria-expanded={!!menu}
-          onClick={(event) => { const r = event.currentTarget.getBoundingClientRect(); setMenu(menu ? null : { x: r.right, y: r.bottom + 6 }) }}
+          onClick={(event) => {
+            const r = event.currentTarget.getBoundingClientRect()
+            // Long menus open upwards near the bottom of the window.
+            const below = window.innerHeight - r.bottom
+            setMenu(menu ? null : below < 320 && r.top > below ? { x: r.right, y: r.top - 6, up: true } : { x: r.right, y: r.bottom + 6 })
+          }}
           className={cn('absolute right-2 top-2 flex h-8 w-8 items-center justify-center rounded-full bg-black/60 text-white transition hover:bg-black/80 focus:opacity-100 group-hover:opacity-100',
             menu ? 'opacity-100' : 'opacity-0 [@media(hover:none)]:opacity-100')}
         >
@@ -200,14 +223,19 @@ export function LibraryCard({ title, meta, onOpen, openLabel, image, preview, fi
       {menu && createPortal(
         <>
           <div className="fixed inset-0 z-[9990]" onMouseDown={() => setMenu(null)} />
-          <div role="menu" className="ds-popover fixed z-[9991] w-48 -translate-x-full rounded-xl p-1" style={{ left: menu.x, top: menu.y }}>
+          <div role="menu" className={cn('ds-popover fixed z-[9991] w-64 -translate-x-full overflow-y-auto rounded-xl p-1', menu.up && '-translate-y-full')}
+            style={{ left: menu.x, top: menu.y, maxHeight: menu.up ? menu.y - 12 : window.innerHeight - menu.y - 12 }}
+            onKeyDown={(event) => { if (event.key === 'Escape') { event.stopPropagation(); setMenu(null) } }}>
             {items.map((item) => (
-              <button key={item.label} type="button" role="menuitem" disabled={item.disabled}
+              <React.Fragment key={item.label}>
+              {item.separator && <div role="separator" className="mx-2 my-1 h-px bg-[var(--border-subtle)]" />}
+              <button type="button" role="menuitem" disabled={item.disabled}
                 onClick={() => { setMenu(null); item.onClick() }}
                 className={cn('flex min-h-9 w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm font-medium hover:bg-[var(--ds-control-hover)] disabled:opacity-50 [&_svg]:h-4 [&_svg]:w-4',
                   item.danger ? 'text-[var(--ds-danger-ink,#e11d48)]' : 'text-[var(--text-primary)]')}>
-                {item.icon}{item.label}
+                {item.icon}<span className="min-w-0 flex-1">{item.label}</span>
               </button>
+              </React.Fragment>
             ))}
           </div>
         </>,

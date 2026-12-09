@@ -255,3 +255,12 @@ def test_algorithmic_file_and_chat_nodes():
     assert [r["gruppo_1"] for r in found["table"]["rows"]] == ["12", "7", "30"] and found["first"] == "12"
     said = aio.run(execute_data_node("chatbot.say", {"value": {"columns": ["a"], "rows": [{"a": 1}]}}, {"message": "Ecco:\n{valore}"}, {}))
     assert "| a |" in said["message"]
+
+
+@pytest.mark.asyncio
+async def test_message_keeps_image_data_out_of_automatic_text():
+    uri = "data:image/png;base64,abc="
+    output = await execute_data_node("chatbot.say", {"value": uri}, {"message": "Ecco l’immagine"}, {})
+    assert output == {"next": "Ecco l’immagine", "message": "Ecco l’immagine"}
+    explicit = await execute_data_node("chatbot.say", {"value": uri}, {"message": "![Immagine]({valore})"}, {})
+    assert explicit["message"] == f"![Immagine]({uri})"

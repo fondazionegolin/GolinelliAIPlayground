@@ -1,4 +1,6 @@
 import { SectionHeading } from '@/design/primitives/SectionHeading'
+import { FrameFullscreenToggle } from '@/design/primitives/FrameFullscreen'
+import { LibraryScopeFilter, type LibraryScope } from '@/design/primitives/ProjectLibrary'
 import AchievementIcon, { ACHIEVEMENT_ICON_KEYS } from '@/components/live/AchievementIcon'
 import { useState, useEffect, useRef } from 'react'
 import { takeHandoff } from '@/lib/platformHandoff'
@@ -63,6 +65,9 @@ interface LiveInteractionItem {
   public_enabled?: boolean
   started_at?: string | null
   updated_at?: string | null
+  session_id?: string
+  session_title?: string | null
+  class_name?: string | null
 }
 
 interface EscapeTeacherbotItem {
@@ -1522,6 +1527,17 @@ export default function LiveInteractionBuilderPage({ sessionId }: { sessionId?: 
   const activeSessionId = sessionId || storedSession?.id || null
 
   const [editingId, setEditingId] = useState<string | null>(null)
+  // Session of the item being edited (it may live in another session when browsing «Tutti i miei»).
+  const [editingSessionId, setEditingSessionId] = useState<string | null>(null)
+  // Teacher filter: this session's activities, or every activity they made in all classes and sessions.
+  const [scopeChoice, setScopeChoice] = useState<LibraryScope>(() => {
+    try { return window.localStorage.getItem('live-library-scope') === 'mine' ? 'mine' : 'session' } catch { return 'session' }
+  })
+  const scope: LibraryScope = activeSessionId ? scopeChoice : 'mine'
+  const changeScope = (next: LibraryScope) => {
+    setScopeChoice(next)
+    try { window.localStorage.setItem('live-library-scope', next) } catch { /* storage unavailable */ }
+  }
   const [creating, setCreating] = useState(false)
   const [showTutorial, setShowTutorial] = useState(false) // on demand only: opened with the «?» button
   const [showNewSessionModal, setShowNewSessionModal] = useState(false)
@@ -1546,9 +1562,8 @@ export default function LiveInteractionBuilderPage({ sessionId }: { sessionId?: 
   const [prefill, setPrefill] = useState<{ title: string; slides: Slide[] } | null>(null)
 
   const { data: interactions, isLoading } = useQuery<LiveInteractionItem[]>({
-    queryKey: ['live-interactions', activeSessionId],
-    queryFn: () => liveInteractionApi.list(activeSessionId!).then(r => r.data),
-    enabled: !!activeSessionId,
+    queryKey: ['live-interactions', scope === 'mine' ? 'mine' : activeSessionId],
+    queryFn: () => liveInteractionApi.list(scope === 'mine' ? null : activeSessionId).then(r => r.data),
   })
 
   const { data: teacherbots = [] } = useQuery<EscapeTeacherbotItem[]>({
@@ -1587,7 +1602,7 @@ export default function LiveInteractionBuilderPage({ sessionId }: { sessionId?: 
       challenges: escapeDraft!.challenges.map(({ key: _key, ...challenge }) => challenge),
     }),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['live-interactions', activeSessionId] })
+      queryClient.invalidateQueries({ queryKey: ['live-interactions'] })
       setShowEscapeModal(false)
       setSelectedEscapeBot('')
       setEscapeDraft(null)
@@ -1602,7 +1617,7 @@ export default function LiveInteractionBuilderPage({ sessionId }: { sessionId?: 
   const endMutation = useMutation({
     mutationFn: (item: LiveInteractionItem) => isOpenLobby(item) ? liveInteractionApi.disablePublicLink(item.id) : liveInteractionApi.end(item.id),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['live-interactions', activeSessionId] })
+      queryClient.invalidateQueries({ queryKey: ['live-interactions'] })
       setEndTarget(null)
       toast({ title: tl("Sessione chiusa per tutti") })
     },
@@ -1612,7 +1627,7 @@ export default function LiveInteractionBuilderPage({ sessionId }: { sessionId?: 
   const deleteMutation = useMutation({
     mutationFn: (id: string) => liveInteractionApi.delete(id),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['live-interactions', activeSessionId] })
+      queryClient.invalidateQueries({ queryKey: ['live-interactions'] })
       toast({ title: tl("Eliminato") })
     },
     onError: () => toast({ title: tl("Errore durante l'eliminazione"), variant: 'destructive' }),
@@ -1625,7 +1640,7 @@ export default function LiveInteractionBuilderPage({ sessionId }: { sessionId?: 
           {editingId ? tl("Modifica sessione live") : tl("Nuova sessione live")}
         </h2>
         <InteractionEditor
-          sessionId={activeSessionId!}
+          sessionId={(editingId && editingSessionId) || activeSessionId!}
           interactionId={editingId}
           prefillTitle={editingId ? undefined : prefill?.title}
           prefillSlides={editingId ? undefined : prefill?.slides}
@@ -1662,11 +1677,14 @@ export default function LiveInteractionBuilderPage({ sessionId }: { sessionId?: 
             subtitleClassName="mt-3 max-w-2xl text-sm text-[var(--text-secondary)]"
           >Live Interaction</SectionHeading>
         </div>
-        {activeSessionId && (
-          <Button tone="accent" surface="solid" density="roomy" onClick={() => setShowNewSessionModal(true)}>
-            <Plus className="h-4 w-4" /> {tl("Nuova sessione")}
-          </Button>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          <FrameFullscreenToggle />
+          {activeSessionId && (
+            <Button tone="accent" surface="solid" density="roomy" onClick={() => setShowNewSessionModal(true)}>
+              <Plus className="h-4 w-4" /> {tl("Nuova sessione")}
+            </Button>
+          )}
+        </div>
       </header>
 
       {showNewSessionModal && (
@@ -1765,11 +1783,18 @@ export default function LiveInteractionBuilderPage({ sessionId }: { sessionId?: 
         </div>
       )}
 
-      {activeSessionId && isLoading && (
+      {isLoading && (
         <div className="text-center py-12 text-slate-400">{tl("Caricamento...")}</div>
       )}
 
-      {activeSessionId && !isLoading && interactions?.length === 0 && (
+      {!isLoading && interactions?.length === 0 && scope === 'mine' && (
+        <div className="space-y-5">
+          <LibraryScopeFilter value={scope} onChange={changeScope} sessionDisabled={!activeSessionId} />
+          <p className="ui-card px-6 py-16 text-center text-sm text-[var(--text-secondary)]">{activeSessionId ? tl("Non hai ancora creato attività live.") : tl("Non hai ancora creato attività live. Seleziona una sessione dalla navbar per crearne una.")}</p>
+        </div>
+      )}
+
+      {activeSessionId && !isLoading && interactions?.length === 0 && scope === 'session' && (
         <button type="button" onClick={() => setShowNewSessionModal(true)} className="ui-card flex w-full flex-col items-center gap-3 px-6 py-20 text-center">
           <span className="flex h-14 w-14 items-center justify-center rounded-2xl bg-[var(--ds-surface-muted)] text-[var(--app-accent)]"><CloudLightning className="h-6 w-6" /></span>
           <span className="text-lg font-semibold text-[var(--text-primary)]">{tl("Crea la tua prima sessione live")}</span>
@@ -1778,13 +1803,15 @@ export default function LiveInteractionBuilderPage({ sessionId }: { sessionId?: 
       )}
 
       {/* List */}
-      {activeSessionId && !isLoading && Boolean(interactions?.length) && (
+      {!isLoading && Boolean(interactions?.length) && (
         <LiveSessionList
           items={interactions || []}
+          showPlace={scope === 'mine'}
+          filters={<LibraryScopeFilter value={scope} onChange={changeScope} sessionDisabled={!activeSessionId} />}
           onNew={() => setShowNewSessionModal(true)}
           onOpen={item => navigate(`/teacher/live-interaction/${item.id}/control`)}
           onShare={item => setShareTarget(item as LiveInteractionItem)}
-          onEdit={item => item.interaction_type === 'escape_room' ? setEditingEscapeId(item.id) : setEditingId(item.id)}
+          onEdit={item => { setEditingSessionId(item.session_id ?? null); if (item.interaction_type === 'escape_room') setEditingEscapeId(item.id); else setEditingId(item.id) }}
           onDuplicate={item => setDuplicateTarget(item as LiveInteractionItem)}
           onEnd={item => setEndTarget(item as LiveInteractionItem)}
           onDownloadReport={item => { downloadLiveReport(item.id, item.title).catch(() => toast({ title: tl("Impossibile scaricare il report"), variant: 'destructive' })) }}
@@ -1794,15 +1821,12 @@ export default function LiveInteractionBuilderPage({ sessionId }: { sessionId?: 
       {endTarget && <EndSessionDialog title={endTarget.title} kind={endTarget.interaction_type} lobby={isOpenLobby(endTarget)} pending={endMutation.isPending} onConfirm={() => endMutation.mutate(endTarget)} onCancel={() => setEndTarget(null)} />}
       {editingEscapeId && <EscapeRoomEditDialog interactionId={editingEscapeId} onClose={() => setEditingEscapeId(null)} />}
       {shareTarget && <LiveInteractionPublicShareModal interactionId={shareTarget.id} title={shareTarget.title} onClose={() => setShareTarget(null)} />}
-      {duplicateTarget && activeSessionId && (
+      {duplicateTarget && (duplicateTarget.session_id || activeSessionId) && (
         <DuplicateForAudienceModal
           item={duplicateTarget}
-          currentSessionId={activeSessionId}
+          currentSessionId={(duplicateTarget.session_id || activeSessionId)!}
           onClose={() => setDuplicateTarget(null)}
-          onDuplicated={targetSessionId => {
-            queryClient.invalidateQueries({ queryKey: ['live-interactions', targetSessionId] })
-            if (targetSessionId === activeSessionId) queryClient.invalidateQueries({ queryKey: ['live-interactions', activeSessionId] })
-          }}
+          onDuplicated={() => { queryClient.invalidateQueries({ queryKey: ['live-interactions'] }) }}
         />
       )}
     </div>

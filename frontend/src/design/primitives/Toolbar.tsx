@@ -2,6 +2,7 @@ import * as React from 'react'
 
 import { Button, type ButtonProps } from '@/design/primitives/Button'
 import { cn } from '@/lib/utils'
+import { ToolbarFullscreenButton } from '@/design/primitives/FrameFullscreen'
 
 /**
  * Control bar of an area (editors, libraries): ONE full-width bar with three zones — `start` (where I am: back + title),
@@ -9,18 +10,20 @@ import { cn } from '@/lib/utils'
  * (it truncates), so zones never overlap or wrap. Standard since 2026-12-01 (owner request): every area's bar is built from
  * `Toolbar`, `ToolbarButton` and `SegmentedControl`, all on the darker `--ds-well` chips so controls never melt into the bar.
  */
-export function Toolbar({ start, center, children, className }: {
+export function Toolbar({ start, center, children, className, fullscreen = true }: {
   start?: React.ReactNode
   center?: React.ReactNode
   /** Right zone: actions. */
   children?: React.ReactNode
   className?: string
+  /** «Tutta pagina» chip at the far right (every area has it; pass false only when the area renders its own). */
+  fullscreen?: boolean
 }) {
   return (
     <div className={cn('relative z-10 flex shrink-0 items-center gap-3 bg-[var(--ds-surface-raised)] px-3 py-2 shadow-[var(--ds-shadow-1)] md:gap-4 md:px-4', className)}>
       {start !== undefined && <div className="flex min-w-0 flex-1 basis-0 items-center gap-3">{start}</div>}
       {center !== undefined && <div className="flex shrink-0 items-center gap-2">{center}</div>}
-      <div className="ml-auto flex shrink-0 items-center justify-end gap-1.5">{children}</div>
+      <div className="ml-auto flex shrink-0 items-center justify-end gap-1.5">{children}{fullscreen && <ToolbarFullscreenButton />}</div>
     </div>
   )
 }

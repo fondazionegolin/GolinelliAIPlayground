@@ -878,7 +878,10 @@ def lint_graph(graph: dict[str, Any]) -> list[dict[str, Any]]:
     branch_ports = {"chatbot.if_contains": ("yes", "no"), "chatbot.yes_no": ("yes", "no"), "chatbot.check_answer": ("yes", "no"),
                     "control.if_else": ("yes", "no"), "control.compare_numbers": ("yes", "no"), "control.repeat_until": ("ok", "exhausted")}
     for node in graph["nodes"]:
-        for branch in branch_ports.get(node["id"], ()):
+        branches = branch_ports.get(node["id"], ())
+        if node["id"] == LOOP_NODE and (node.get("config") or {}).get("mode") == "sempre":
+            branches = ("exhausted",)
+        for branch in branches:
             if not any(edge["from"] == node["instanceId"] and _edge_port(edge, "source") == branch for edge in graph["edges"]):
                 title = node.get("label") or NODE_REGISTRY[node["id"]]["label"]
                 issues.append(_issue("warning", node["instanceId"], f"«{title}»: l'uscita «{branch}» non è collegata: se il flusso passa da lì la conversazione si ferma"))
@@ -909,7 +912,7 @@ COMPOSITION_RULES = [
     "Un ingresso dati accetta UN solo arco; le porte di uscita possono alimentare più nodi dati.",
     "Tipi: un'uscita si collega a un ingresso dello stesso tipo, oppure se uno dei due è ANY. TABLE→TABLE, MODEL→MODEL, ecc.",
     "Il grafo è aciclico. L'unico arco all'indietro è la porta «repeat» di control.repeat_until (solo nei dialoghi chatbot).",
-    "Per un dialogo che ripete un'azione finché l'utente decide di uscire, dopo l'azione usa chatbot.ask per chiedere se continuare e collega la sua risposta a control.repeat_until.value (mode uguale, expected con la parola di uscita). Collega repeat alla prima domanda e ok/exhausted a messaggi finali senza uscite. Un messaggio di conferma non è una condizione: in vero_falso un normale testo non vuoto esce subito da ok.",
+    "Per chiedere un nuovo input a ogni giro: chatbot.ask → chatbot.check_answer (mode uguale, expected con la parola di uscita) → azione sul ramo no, messaggio finale sul ramo yes. Alla fine dell'azione, collega l'uscita a control.repeat_until.value con mode sempre: repeat torna alla domanda e exhausted informa che si è raggiunto il limite. Se decidi di uscire solo con una domanda separata dopo l'azione, usa quella risposta come condizione di Ripeti finché.",
     "La chat mostra le immagini di platform.images a ogni visita allo stesso nodo. Per proseguire dopo la generazione collega data_uri alla porta trigger del passo successivo. Non collegare data_uri o image_data a chatbot.say.value.",
     "Per ripetere un'azione su ogni riga di una tabella: tabella → loop.for_each → nodi del corpo → loop.collect. Un solo loop.collect per ogni loop.for_each, niente cicli annidati.",
     "I nodi del corpo di un ciclo leggono loop.for_each.value (cella della colonna scelta), .row (riga intera) o .index.",

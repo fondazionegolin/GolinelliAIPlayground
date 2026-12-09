@@ -9,6 +9,7 @@ import asyncio
 from contextlib import suppress
 import time
 from datetime import datetime, timezone
+import copy
 import json
 import secrets
 import logging
@@ -20,13 +21,14 @@ from uuid import UUID
 from pydantic import BaseModel, Field, ValidationError
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile, status
 from fastapi.responses import JSONResponse, StreamingResponse
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import StudentOrTeacher, get_student_or_teacher
 from app.api.v1.endpoints.chat import get_or_create_public_room
 from app.core.config import settings
 from app.core.database import get_db
+from app.core.permissions import teacher_can_access_session
 from app.models.chat import ChatMessage
 from app.models.coding import CodingSourceShare, CodingBrief, CodingCollaborator, CodingPullRequest, CodingDesignSystem, CodingMessage, CodingProject, CodingProjectData, CodingPublication, CodingVersion
 from app.models.enums import SenderType
@@ -3877,6 +3879,7 @@ async def list_projects(
     db: Annotated[AsyncSession, Depends(get_db)],
     actor: Annotated[StudentOrTeacher, Depends(get_student_or_teacher)],
     session_id: Optional[UUID] = Query(default=None),
+    scope: Optional[str] = Query(default=None, description="Teachers: 'mine' = every project I own, in all my sessions"),
 ):
     query = select(CodingProject)
     if actor.is_student:
@@ -3894,18 +3897,130 @@ async def list_projects(
     else:
         if actor.teacher.tenant_id:
             query = query.where(CodingProject.tenant_id == actor.teacher.tenant_id)
-        if session_id:
-            query = query.where(CodingProject.session_id == session_id)
-        query = query.where(
-            or_(
-                CodingProject.owner_user_id == actor.teacher.id,
-                CodingProject.visibility == "class_shared",
-                CodingProject.status == "shared",
+        if scope == "mine":
+            query = query.where(CodingProject.owner_user_id == actor.teacher.id)
+        else:
+            if session_id:
+                query = query.where(CodingProject.session_id == session_id)
+            query = query.where(
+                or_(
+                    CodingProject.owner_user_id == actor.teacher.id,
+                    CodingProject.visibility == "class_shared",
+                    CodingProject.status == "shared",
+                )
             )
-        )
 
     result = await db.execute(query.order_by(CodingProject.updated_at.desc()))
-    return [await _project_response_payload(db, actor, project) for project in result.scalars().all()]
+    projects = list(result.scalars().all())
+    payloads = [await _project_response_payload(db, actor, project) for project in projects]
+    if actor.is_teacher:
+        # Where each project lives, so the teacher can tell sessions apart in the «all my projects» view.
+        places = await _session_places(db, {project.session_id for project in projects})
+        for payload in payloads:
+            place = places.get(payload["session_id"])
+            if place:
+                payload["session_title"], payload["class_name"] = place
+    await _attach_sharing_state(db, payloads)
+    return payloads
+
+
+async def _attach_sharing_state(db: AsyncSession, payloads: list[dict]) -> None:
+    """Library ⋮ menu: public site link, platform, source link of each project (one query each, not per card)."""
+    from app.models.vibe_platform import VibePlatform
+    ids = [payload["id"] for payload in payloads]
+    if not ids:
+        return
+    sites: dict = {}
+    for project_id, url_path in (await db.execute(
+        select(CodingPublication.project_id, CodingPublication.url_path)
+        .where(CodingPublication.project_id.in_(ids), CodingPublication.status == "published")
+        .order_by(CodingPublication.created_at.asc())
+    )).all():
+        sites[project_id] = url_path  # newest wins
+    platforms = {row[0]: (row[1], row[2]) for row in (await db.execute(
+        select(VibePlatform.project_id, VibePlatform.id, VibePlatform.active).where(VibePlatform.project_id.in_(ids))
+    )).all()}
+    sources = {row[0]: row[1] for row in (await db.execute(
+        select(CodingSourceShare.project_id, CodingSourceShare.token)
+        .where(CodingSourceShare.project_id.in_(ids), CodingSourceShare.enabled.is_(True))
+    )).all()}
+    for payload in payloads:
+        project_id = payload["id"]
+        payload["publication_url"] = sites.get(project_id)
+        if project_id in platforms:
+            payload["platform_id"], payload["platform_active"] = platforms[project_id]
+        if project_id in sources:
+            payload["source_share_url"] = vibe_source.public_url(sources[project_id])
+
+
+async def _owned_project(db: AsyncSession, actor: StudentOrTeacher, project_id: UUID) -> CodingProject:
+    """Only the creator manages a project from the library (delete, unpublish, hide)."""
+    project = await _get_accessible_project(db, actor, project_id)
+    owner = project.owner_student_id == actor.student.id if actor.is_student else project.owner_user_id == actor.teacher.id
+    if not owner:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Solo chi ha creato il progetto può farlo")
+    return project
+
+
+@router.delete("/projects/{project_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_project(
+    project_id: UUID,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    actor: Annotated[StudentOrTeacher, Depends(get_student_or_teacher)],
+):
+    """Delete a project with its versions, chat, publications and platform (database cascades)."""
+    project = await _owned_project(db, actor, project_id)
+    await db.execute(delete(CodingProject).where(CodingProject.id == project.id))
+    await db.commit()
+
+
+@router.post("/projects/{project_id}/unpublish")
+async def unpublish_project(
+    project_id: UUID,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    actor: Annotated[StudentOrTeacher, Depends(get_student_or_teacher)],
+):
+    """Take the project's web pages offline: the public site link stops working and a platform is switched off.
+    Publishing again brings back the same link."""
+    from app.models.vibe_platform import VibePlatform
+    project = await _owned_project(db, actor, project_id)
+    result = await db.execute(
+        update(CodingPublication)
+        .where(CodingPublication.project_id == project.id, CodingPublication.status == "published")
+        .values(status="unpublished")
+    )
+    platform = (await db.execute(select(VibePlatform).where(VibePlatform.project_id == project.id))).scalar_one_or_none()
+    if platform:
+        platform.active = False
+    await db.commit()
+    return {"unpublished_sites": result.rowcount or 0, "platform_disabled": bool(platform)}
+
+
+@router.post("/projects/{project_id}/hide-from-class")
+async def hide_project_from_class(
+    project_id: UUID,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    actor: Annotated[StudentOrTeacher, Depends(get_student_or_teacher)],
+):
+    """Undo «Condividi con la classe»: classmates no longer see or remix it (existing copies stay theirs)."""
+    project = await _owned_project(db, actor, project_id)
+    project.visibility = "private"
+    if project.status == "shared":
+        project.status = "generated" if project.current_version_id else "draft"
+    await db.commit()
+    await db.refresh(project)
+    return await _project_response_payload(db, actor, project)
+
+
+async def _session_places(db: AsyncSession, session_ids: set[UUID]) -> dict[UUID, tuple[str, str | None]]:
+    if not session_ids:
+        return {}
+    rows = await db.execute(
+        select(Session.id, Session.title, Class.name)
+        .outerjoin(Class, Class.id == Session.class_id)
+        .where(Session.id.in_(session_ids))
+    )
+    return {row[0]: (row[1] or "Sessione", row[2]) for row in rows.all()}
 
 
 # --- Collaborators (named classmates invited to a project) ------------------------------------
@@ -7355,6 +7470,18 @@ async def share_project_to_class(
     actor: Annotated[StudentOrTeacher, Depends(get_student_or_teacher)],
 ):
     project = await _get_accessible_project(db, actor, project_id)
+    chat_message, attachment = await _post_project_to_class(db, actor, project)
+    await db.commit()
+    await db.refresh(chat_message)
+    return {
+        "shared": True,
+        "chat_message_id": str(chat_message.id),
+        "attachment": attachment,
+    }
+
+
+async def _post_project_to_class(db: AsyncSession, actor: StudentOrTeacher, project: CodingProject) -> tuple[ChatMessage, dict]:
+    """Announce the project in its session's class chat and mark it shared with the class (caller commits)."""
     version = await _get_current_version(db, project)
     files = (version.source_manifest_json or {}).get("files") or []
     total_lines = sum(_file_line_count(file) for file in files)
@@ -7395,13 +7522,80 @@ async def share_project_to_class(
     db.add(chat_message)
     project.visibility = "class_shared"
     project.status = "shared"
+    return chat_message, attachment
+
+
+class CodingCopyToSessionsRequest(BaseModel):
+    session_ids: list[UUID] = Field(min_length=1, max_length=50)
+    # Also announce each copy in that session's class chat, so students can open and remix it.
+    share_with_class: bool = False
+
+
+@router.post("/projects/{project_id}/copy-to-sessions", response_model=list[CodingProjectResponse], status_code=status.HTTP_201_CREATED)
+async def copy_project_to_sessions(
+    project_id: UUID,
+    body: CodingCopyToSessionsRequest,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    actor: Annotated[StudentOrTeacher, Depends(get_student_or_teacher)],
+):
+    """Teacher: reuse a project in other classes / sessions. Each target gets an independent copy (current code,
+    preview and title) owned by the teacher; conversations, versions history and app data stay with the original."""
+    if not actor.is_teacher:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Solo i docenti possono copiare progetti tra sessioni")
+    source = await _get_accessible_project(db, actor, project_id)
+    if source.owner_user_id != actor.teacher.id and source.visibility != "class_shared" and source.status != "shared":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Progetto non accessibile")
+    source_version = await _get_current_version(db, source)
+    files = _current_files(source_version)
+    copies: list[CodingProject] = []
+    for target_id in dict.fromkeys(body.session_ids):
+        if not await teacher_can_access_session(db, actor.teacher, target_id):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Sessione non consentita")
+        session = await _resolve_session(db, actor, target_id)
+        title = f"{source.title} (copia)" if target_id == source.session_id else source.title
+        copy_project = CodingProject(
+            tenant_id=session.tenant_id or source.tenant_id,
+            session_id=session.id,
+            owner_user_id=actor.teacher.id,
+            title=title,
+            slug=await _next_slug(db, session.id, source.title),
+            template_key=source.template_key,
+            status="draft",
+            visibility="private",
+            thumbnail=source.thumbnail,
+        )
+        db.add(copy_project)
+        await db.flush()
+        version = CodingVersion(
+            project_id=copy_project.id,
+            version_number=1,
+            prompt_message_id=None,
+            source_manifest_json={
+                "files": files,
+                "summary": f"Copia di «{source.title}»",
+                "copied_from": {"project_id": str(source.id), "version_id": str(source_version.id), "session_id": str(source.session_id)},
+            },
+            artifact_manifest_json=copy.deepcopy(source_version.artifact_manifest_json or {}),
+            build_status=source_version.build_status or "pending",
+            review_status="pending",
+            created_by_actor_type="teacher",
+        )
+        db.add(version)
+        await db.flush()
+        copy_project.current_version_id = version.id
+        db.add(CodingMessage(
+            project_id=copy_project.id, actor_type="agent", role="assistant",
+            content=f"Progetto copiato da «{source.title}»: {len(files)} file. Puoi modificarlo qui senza toccare l'originale.",
+        ))
+        if body.share_with_class:
+            await _post_project_to_class(db, actor, copy_project)
+        copies.append(copy_project)
     await db.commit()
-    await db.refresh(chat_message)
-    return {
-        "shared": True,
-        "chat_message_id": str(chat_message.id),
-        "attachment": attachment,
-    }
+    payloads = []
+    for item in copies:
+        await db.refresh(item)
+        payloads.append(await _project_response_payload(db, actor, item))
+    return payloads
 
 
 @router.post("/projects/{project_id}/fork", response_model=CodingProjectResponse)

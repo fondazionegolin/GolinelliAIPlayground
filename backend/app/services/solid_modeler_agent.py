@@ -391,6 +391,16 @@ def _clean_source(raw: Any) -> Optional[dict]:
         out["angle"] = angle
     if isinstance(raw.get("entityIds"), list):
         out["entityIds"] = [i[:40] for i in raw["entityIds"][:400] if isinstance(i, str) and i]
+    if isinstance(raw.get("axisId"), str) and raw["axisId"]:
+        out["axisId"] = raw["axisId"][:40]
+    if isinstance(raw.get("regionIds"), list):
+        out["regionIds"] = [
+            [i[:40] for i in ids[:600] if isinstance(i, str) and i] if isinstance(ids, list) else []
+            for ids in raw["regionIds"][:len(points)]
+        ]
+    for key in ("symmetric", "through"):
+        if raw.get(key) is True:
+            out[key] = True
     return out
 
 
@@ -406,7 +416,7 @@ def _clean_revolve(raw: Any) -> Optional[dict]:
     return {"profile": profile, "axis": {"a": _pt(axis["a"]), "d": _pt(axis["d"])}, "angle": angle if angle is not None else 360.0}
 
 
-def _clean_entity(raw: Any, budget: list[int]) -> Optional[dict]:
+def _clean_entity(raw: Any, budget: list[int], depth: int = 0) -> Optional[dict]:
     if not isinstance(raw, dict) or raw.get("type") not in _SKETCH_TYPES:
         return None
     kind = raw["type"]
@@ -439,7 +449,58 @@ def _clean_entity(raw: Any, budget: list[int]) -> Optional[dict]:
         ent["pts"] = clean
         if kind == "polyline":
             ent["closed"] = bool(raw.get("closed"))
+    if depth < 3 and (operation := _clean_sketch_operation(raw.get("operation"), budget, depth)):
+        ent["operation"] = operation
     return ent
+
+
+_OPERATION_NUMBERS = {
+    "offset": {"distance": (-5000, 5000)},
+    "rectPattern": {"nx": (1, 50), "ny": (1, 50), "dx": (-5000, 5000), "dy": (-5000, 5000)},
+    "circularPattern": {"count": (2, 400), "angle": (-36000, 36000)},
+    "mirror": {},
+}
+
+
+def _clean_sketch_operation(raw: Any, budget: list[int], depth: int) -> Optional[dict]:
+    if not isinstance(raw, dict) or not isinstance(raw.get("sourceIds"), list):
+        return None
+    kind = raw.get("kind")
+    if not isinstance(kind, str) or kind not in _OPERATION_NUMBERS:
+        return None
+    ids = [i[:40] for i in raw["sourceIds"][:600] if isinstance(i, str) and i]
+    out = {"kind": kind, "sourceIds": ids}
+    for key, (lo, hi) in _OPERATION_NUMBERS[kind].items():
+        value = _num(raw.get(key), lo, hi)
+        if value is None:
+            return None
+        out[key] = int(value) if key in ("nx", "ny", "count") else value
+    if kind == "offset":
+        out.update(closed=raw.get("closed") is True, band=raw.get("band") is True)
+        if (point := _pt(raw.get("point"))) is not None:
+            out["point"] = point
+    if kind == "circularPattern":
+        centre = _pt(raw.get("centre"))
+        if centre is None:
+            return None
+        out["centre"] = centre
+    if kind == "mirror":
+        axis = raw.get("axis")
+        if not isinstance(axis, dict):
+            return None
+        if axis.get("kind") == "point" and (point := _pt(axis.get("p"))) is not None:
+            out["axis"] = {"kind": "point", "p": point}
+        elif axis.get("kind") == "line" and _pt(axis.get("a")) and _pt(axis.get("d")):
+            out["axis"] = {"kind": "line", "a": _pt(axis["a"]), "d": _pt(axis["d"])}
+        else:
+            return None
+        if isinstance(raw.get("axisId"), str) and raw["axisId"]:
+            out["axisId"] = raw["axisId"][:40]
+    if isinstance(raw.get("originals"), list):
+        originals = [e for e in (_clean_entity(e, budget, depth + 1) for e in raw["originals"][:len(ids)]) if e]
+        if [e["id"] for e in originals] == ids:
+            out["originals"] = originals
+    return out
 
 
 def _clean_sketch(raw: Any) -> Optional[dict]:
@@ -458,6 +519,14 @@ def _clean_sketch(raw: Any) -> Optional[dict]:
     }
     if isinstance(raw.get("target"), str) and raw["target"]:
         out["target"] = raw["target"][:64]
+    if raw.get("projectedFace") is True:
+        out["projectedFace"] = True
+    if isinstance(raw.get("boundary"), list):
+        out["boundary"] = [
+            [a, b] for segment in raw["boundary"][:300]
+            if isinstance(segment, list) and len(segment) == 2
+            and (a := _pt(segment[0])) is not None and (b := _pt(segment[1])) is not None
+        ]
     return out
 
 
@@ -662,6 +731,8 @@ class SceneExecutor:
                                      _color(a.get("color"), "#a3a3a3" if hole else self._next_color()), hole)
         if err:
             return err
+        if axis_id:
+            obj["params"]["source"]["axisId"] = axis_id
         self.scene.append(obj)
         return None
 

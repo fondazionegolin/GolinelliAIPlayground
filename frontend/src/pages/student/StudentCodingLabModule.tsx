@@ -58,6 +58,8 @@ import DesignSystemStudio from '@/components/coding/DesignSystemStudio'
 import CodingSandpackPreview, { type SandpackRuntimeError } from '@/components/coding/CodingSandpackPreview'
 import { useScopedModels } from '@/components/models/ScopedModelSelect'
 import VibeLabLibrary from '@/components/coding/VibeLabLibrary'
+import { useVibeLibraryActions } from '@/components/coding/useVibeLibraryActions'
+import type { LibraryScope } from '@/design'
 import { CodingCollaboratorsDialog, CodingInviteDialog } from '@/components/coding/CodingCollaboratorsDialog'
 import { ProposeChangesDialog, PullRequestsPanel } from '@/components/coding/CodingPullRequests'
 import { CodingToolbarMenu } from '@/components/coding/CodingToolbarMenu'
@@ -110,6 +112,9 @@ type CodingProject = {
   open_pr_count?: number
   current_version_id?: string | null
   thumbnail?: string | null
+  session_id?: string
+  session_title?: string | null
+  class_name?: string | null
   created_at: string
   updated_at: string
 }
@@ -237,7 +242,13 @@ function DeepSeekDisclaimer({ consent, onAccept, className = '' }: {
   )
 }
 
-export default function StudentCodingLabModule({ sessionId, sharedProject, isTeacher = false }: { sessionId: string; sharedProject?: { projectId: string; nonce: number } | null; isTeacher?: boolean }) {
+export default function StudentCodingLabModule({ sessionId, sharedProject, isTeacher = false, onSwitchSession }: {
+  sessionId: string
+  sharedProject?: { projectId: string; nonce: number } | null
+  isTeacher?: boolean
+  /** Teacher: make another session current (opening a project that lives there from «Tutti i miei»). */
+  onSwitchSession?: (sessionId: string) => void
+}) {
   const { isMobile } = useMobile()
   const navigate = useNavigate()
   const [projects, setProjects] = useState<CodingProject[]>([])
@@ -292,6 +303,17 @@ export default function StudentCodingLabModule({ sessionId, sharedProject, isTea
   const [draftSavedAt, setDraftSavedAt] = useState<Date | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [projectListSearch, setProjectListSearch] = useState('')
+  // Teacher library filter: this session, or every project the teacher made in any class / session.
+  const [libraryScope, setLibraryScopeState] = useState<LibraryScope>(() => {
+    if (!isTeacher) return 'session'
+    try { return window.localStorage.getItem('vibe-library-scope') === 'mine' ? 'mine' : 'session' } catch { return 'session' }
+  })
+  const setLibraryScope = (scope: LibraryScope) => {
+    setLibraryScopeState(scope)
+    try { window.localStorage.setItem('vibe-library-scope', scope) } catch { /* storage unavailable */ }
+  }
+  const listScope = isTeacher && libraryScope === 'mine' ? 'mine' as const : undefined
+
   const [promptPanelOpen, setPromptPanelOpen] = useState(true)
   const [mobilePane, setMobilePane] = useState<'prompt' | 'workbench'>('prompt')
   const [activeWorkbench, setActiveWorkbench] = useState<'code' | 'preview'>('preview')
@@ -714,20 +736,20 @@ export default function StudentCodingLabModule({ sessionId, sharedProject, isTea
     const handler = (event: Event) => {
       const detail = (event as CustomEvent<{ type?: string; payload?: Record<string, any> }>).detail
       if (!detail?.type || !['coding_pr_opened', 'coding_pr_updated', 'coding_collaborator_update'].includes(detail.type)) return
-      codingApi.listProjects(sessionId).then((response) => setProjects(response.data as CodingProject[])).catch(() => { /* noop */ })
+      codingApi.listProjects(sessionId, listScope).then((response) => setProjects(response.data as CodingProject[])).catch(() => { /* noop */ })
       void loadTeam(teamProjectId)
       const who = detail.payload?.from || detail.payload?.student
       if (detail.type === 'coding_pr_opened') setShareUrl(tl("{0} ha inviato una proposta per «{1}»", who || '', detail.payload?.project_title || ''))
     }
     window.addEventListener(PLATFORM_REALTIME_EVENT, handler)
     return () => window.removeEventListener(PLATFORM_REALTIME_EVENT, handler)
-  }, [sessionId, teamProjectId, loadTeam])
+  }, [sessionId, listScope, teamProjectId, loadTeam])
 
   const loadProjects = async () => {
     setError(null)
     setLoading(true)
     try {
-      const response = await codingApi.listProjects(sessionId)
+      const response = await codingApi.listProjects(sessionId, listScope)
       const nextProjects = response.data as CodingProject[]
       const urlProjectId = new URLSearchParams(window.location.search).get('project')
       setProjects(nextProjects)
@@ -801,7 +823,21 @@ export default function StudentCodingLabModule({ sessionId, sharedProject, isTea
     }
   }
 
+  const { actionsFor, dialogs: libraryDialogs } = useVibeLibraryActions({
+    isTeacher,
+    onOpen: (project) => void openProjectFromList(project as CodingProject),
+    reload: () => void loadProjects(),
+    onDeleted: (projectId) => { if (projectId === selectedProjectId) startNewProject() },
+  })
+
   const openProjectFromList = async (project: CodingProject) => {
+    // A teacher's project from another session: that session becomes current, then the project opens there
+    // (publishing, class chat and students all refer to the session the project lives in).
+    if (isTeacher && onSwitchSession && project.session_id && project.session_id !== sessionId) {
+      navigate(`/teacher/coding?project=${project.id}`, { replace: true })
+      onSwitchSession(project.session_id)
+      return
+    }
     setCreatePanelOpen(false)
     setShareUrl(null)
     if (project.my_role === 'invited') {
@@ -864,6 +900,14 @@ export default function StudentCodingLabModule({ sessionId, sharedProject, isTea
     loadProjects()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionId])
+
+  // Switching the teacher filter reloads the library only (the open project, if any, stays open).
+  const scopeMounted = useRef(false)
+  useEffect(() => {
+    if (!scopeMounted.current) { scopeMounted.current = true; return }
+    void loadProjects()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [listScope])
 
   useEffect(() => {
     if (!selectedProjectId || generationAbortRef.current) return
@@ -2382,8 +2426,12 @@ export default function StudentCodingLabModule({ sessionId, sharedProject, isTea
           onImport={() => setImportSourceOpen(true)}
           onTutorial={() => setShowTutorial(true)}
           creating={creating}
+          scope={isTeacher ? libraryScope : undefined}
+          onScopeChange={isTeacher ? setLibraryScope : undefined}
+          actionsFor={actionsFor}
         />
       )}
+      {libraryDialogs}
       {sourceShareOpen && selectedProject && (
         <SourceShareDialog projectId={selectedProject.id} title={selectedProject.title} onClose={() => setSourceShareOpen(false)} />
       )}

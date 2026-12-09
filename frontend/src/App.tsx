@@ -5,6 +5,7 @@ import { platformAdminLogin } from '@/lib/vibePlatformRoutes'
 import { useUiThemeRouteGuard } from '@/stores/uiTheme'
 import { useShellFullscreenSync } from '@/stores/shellFullscreen'
 import { Toaster } from '@/components/ui/toaster'
+import { GlobalFileSourcePicker } from '@/components/GlobalFileSourcePicker'
 import { CookieBanner } from '@/components/CookieBanner'
 import { LegalConsentGate } from '@/components/LegalConsentGate'
 import { LicenseGate } from '@/components/LicenseGate'
@@ -131,6 +132,7 @@ function App() {
       <Toaster />
       <CookieBanner />
       <GlobalDictation />
+      <GlobalFileSourcePicker />
     </BackgroundAudioProvider>
   )
 }

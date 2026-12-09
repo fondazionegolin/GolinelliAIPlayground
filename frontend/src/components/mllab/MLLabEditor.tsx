@@ -1,5 +1,6 @@
 import { SectionIllustration } from '@/design/primitives/SectionHeading'
-import { ToolbarButton } from '@/design'
+import { ToolbarButton, ToolbarFullscreenButton } from '@/design'
+import SessionTargetDialog from '@/components/teacher/SessionTargetDialog'
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { ArrowLeft, Camera, Check, Download, Loader2, Play, Plus, Share2, Square, Trash2, Upload, X } from '@/components/icons'
@@ -490,14 +491,21 @@ export default function MLLabEditor({ projectId, newMode, seed, sessionId, onBac
     link.href = url; link.download = `${name.replace(/[^\w-]+/g, '-')}.mlproject.json`; link.click()
     URL.revokeObjectURL(url)
   }
-  const shareToChat = async () => {
-    if (!sessionId) return
+  const [shareOpen, setShareOpen] = useState(false)
+  // Posts the project file in the class chat of each chosen session (any class, not only the current one).
+  const shareToChats = async (sessionIds: string[]) => {
     try {
-      const file = new File([JSON.stringify(exportData())], `${name.replace(/[^\w-]+/g, '-')}.mlproject.json`, { type: 'application/json' })
-      const upload = await chatApi.uploadFiles(sessionId, [file])
-      await chatApi.sendSessionMessage(sessionId, `🤖 Progetto Lab ML condiviso: *${name}* (${classes.map((c) => c.name).join(' / ')})\nScaricalo e importalo nel Lab ML per continuare ad addestrarlo.`, [{ url: upload.data.urls?.[0], name: file.name, type: 'application/json' }])
-      toast({ title: tl("Progetto condiviso nella chat di classe") })
-    } catch { toast({ variant: 'destructive', title: tl("Condivisione non riuscita") }) }
+      for (const target of sessionIds) await shareToChat(target)
+      toast({ title: sessionIds.length === 1 ? tl("Progetto condiviso nella chat di classe") : tl("Progetto condiviso in {0} chat di classe", sessionIds.length) })
+    } catch (error) {
+      toast({ variant: 'destructive', title: tl("Condivisione non riuscita") })
+      throw error
+    }
+  }
+  const shareToChat = async (sessionId: string) => {
+    const file = new File([JSON.stringify(exportData())], `${name.replace(/[^\w-]+/g, '-')}.mlproject.json`, { type: 'application/json' })
+    const upload = await chatApi.uploadFiles(sessionId, [file])
+    await chatApi.sendSessionMessage(sessionId, `Progetto Lab ML condiviso: *${name}* (${classes.map((c) => c.name).join(' / ')})\nScaricalo e importalo nel Lab ML per continuare ad addestrarlo.`, [{ url: upload.data.urls?.[0], name: file.name, type: 'application/json' }])
   }
 
   // ── derived view ──
@@ -534,11 +542,18 @@ export default function MLLabEditor({ projectId, newMode, seed, sessionId, onBac
           {saveState === 'error' && <span className="text-rose-500">{tl("Salvataggio non riuscito")}</span>}
         </span>
         <div className="ml-auto flex items-center gap-2">
-          {sessionId && <Button tone="neutral" surface="outline" density="compact" onClick={() => void shareToChat()} disabled={totalSamples === 0}><Share2 className="h-3.5 w-3.5" /> {tl("Condividi in chat")}</Button>}
+          <Button tone="neutral" surface="outline" density="compact" onClick={() => setShareOpen(true)} disabled={totalSamples === 0} title={tl("Invia il progetto nella chat di una o più classi e sessioni")}><Share2 className="h-3.5 w-3.5" /> {tl("Condividi")}</Button>
           <Button tone="neutral" surface="outline" density="compact" onClick={exportProject} disabled={totalSamples === 0}><Download className="h-3.5 w-3.5" /> {tl("Esporta")}</Button>
+          <ToolbarFullscreenButton />
         </div>
       </div>
 
+      {shareOpen && (
+        <SessionTargetDialog title={tl("Condividi «{0}» in classi e sessioni", name)}
+          description={tl("Il progetto viene inviato nella chat di classe di ogni sessione scelta: gli studenti lo scaricano e lo importano nel Lab ML.")}
+          confirmLabel={tl("Condividi")} currentSessionId={sessionId} onClose={() => setShareOpen(false)}
+          onConfirm={(sessionIds) => shareToChats(sessionIds)} />
+      )}
       {engineError && <p className="mb-4 rounded-2xl bg-rose-50 p-4 text-sm text-rose-700">{tl("Non riesco a caricare il motore di riconoscimento. Ricarica la pagina e riprova.")}</p>}
 
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">

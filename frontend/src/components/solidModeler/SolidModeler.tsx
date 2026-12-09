@@ -3,18 +3,19 @@ import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } fro
 import { useSearchParams } from 'react-router-dom'
 import { Button } from '@/design/primitives/Button'
 import { IconButton } from '@/design/primitives/IconButton'
-import { SegmentedControl, ToolbarButton } from '@/design'
+import { SegmentedControl, ToolbarButton, ToolbarFullscreenButton } from '@/design'
 import {
   Camera, ChevronDown, ChevronLeft, ChevronRight, Folder, AlignCenterHorizontal, AlignCenterVertical, AlignEndHorizontal, AlignEndVertical, AlignStartHorizontal, AlignStartVertical,
   ArrowDownToLine, Box, Circle, Cloud, CloudOff, Download, Grid3x3, Loader2, Share2, Smartphone, Cone, Copy, Cylinder, Donut, Eye, EyeOff, FileDown, FileUp, FlipHorizontal2, FlipVertical2,
-  FolderOpen, Minimize, Search, Group, Home, Layers, Maximize, MousePointer2, Move, RotateCw, PencilLine, PenTool, Pyramid, Redo2, Sparkles, Star, Torus, Trash2, Triangle, Type, Undo2, Ungroup,
+  FolderOpen, Search, Group, History, Home, Layers, Maximize, MousePointer2, Move, RotateCw, PencilLine, PenTool, Pyramid, Redo2, Sparkles, Star, Torus, Trash2, Triangle, Type, Undo2, Ungroup,
   type LucideIcon,
 } from '@/components/icons'
+import { NumberField as NumField, NumericInput } from './NumericField'
 import { shapePreviewUrl } from './shapePreview'
 import SolidModelerViewport, { type FacePick, type PlanePick, type TransformMode, type ViewName, type ViewportApi } from './SolidModelerViewport'
 import SketchEditor, { type RevolveRequest } from './sketch/SketchEditor'
 import {
-  applySketchExtrusion, applySketchRevolve, coplanarSketchRefs, materializeFeatures, depthThrough, faceFrame, findSketchOnPlane, planeOfSketch, planeReferences, regenerateFeatures, revolveFromSelection,
+  applySketchExtrusion, applySketchRevolve, coplanarSketchRefs, materializeFeatures, faceFrame, findSketchOnPlane, planeOfSketch, planeReferences, revolveFromSelection,
   sketchFromExtrusion, sketchRegionsOf, type RegionSel, smallestRegionAt, STANDARD_PLANES, toPlane, upsertSketch, type SketchPlane,
 } from './sketch/plane'
 import { analyzeSketch, interiorPoint, regionContains, type P, type SketchEntity } from './sketch/geom2d'
@@ -27,11 +28,12 @@ import SolidModelArDialog from './SolidModelArDialog'
 import SolidRenderDialog from './SolidRenderDialog'
 import { MATERIALS } from './materials'
 import { useSolidProject, type SaveStatus } from './useSolidProject'
-import { editableEdges, edgeLength, resizeEdge, supportsEdgeFillet, exportSTL, objectGeometry, scaleOf, worldBox } from './geometry'
+import { editableEdges, edgeLength, resizeEdge, supportsEdgeFillet, exportSTL, scaleOf, worldBox } from './geometry'
 import {
   alignObjects, createPrimitive, dropToPlate, duplicateObjects, groupObjects, mirrorObjects, uid, ungroupObject, type AlignMode,
 } from './sceneOps'
-import type { GroupObject, PrimitiveDef, PrimitiveKind, PrimitiveObject, SceneObject, Vec3 } from './types'
+import type { PrimitiveDef, PrimitiveKind, PrimitiveObject, SceneObject, Vec3 } from './types'
+import { attachedFaceDepth, attachedFaceReferences, extrusionDepth, objectExtent, refreshParametricScene, resizeObject, sceneParent, setExtrusionDepth, updateSceneObject } from './parametricScene'
 import { COLOR_SWATCHES, KIND_LABEL, PRIMITIVES } from './types'
 import { SidebarCollapseButton, SidebarRail, useSidebarCollapsed } from '@/components/SidebarRail'
 import { tl } from '@/i18n/tl'
@@ -53,21 +55,8 @@ interface SketchSession {
   startRevolve?: boolean
 }
 
-/** Top-level object that is, or contains, `id` (a face target may have been grouped meanwhile). */
-function topLevelOf(objects: SceneObject[], id: string | undefined): SceneObject | null {
-  if (!id) return null
-  const contains = (o: SceneObject): boolean => o.id === id || (o.kind === 'group' && o.children.some(contains))
-  return objects.find(contains) ?? null
-}
-
-/** Features (extrusion / revolve) whose sketch can be reopened from the current selection. */
-function sketchEditables(obj: SceneObject | null): { obj: PrimitiveObject; group?: GroupObject }[] {
-  if (!obj) return []
-  const editable = (o: SceneObject): o is PrimitiveObject =>
-    o.kind !== 'group' && ((o.kind === 'extrusion' && !!(o as PrimitiveObject).params.sketch) || !!(o as PrimitiveObject).params?.source)
-  if (editable(obj)) return [{ obj }]
-  if (obj.kind === 'group' && obj.scale.every(s => Math.abs(s - 1) < 1e-6)) return obj.children.filter(editable).map(c => ({ obj: c, group: obj }))
-  return []
+function canEditSketch(obj: PrimitiveObject): boolean {
+  return !!obj.params.source || (obj.kind === 'extrusion' && (!!obj.params.sketch || !!obj.params.profile?.length))
 }
 
 /** Set (or clear) the parametric link of one feature, wherever it sits (top level or a group child). */
@@ -91,35 +80,6 @@ function download(blob: Blob, filename: string) {
 const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || tl("modello")
 
 // ── Small inputs ───────────────────────────────────────────────────────────
-
-function NumField({ label, value, onCommit, step = 1, min, suffix }: {
-  label: string; value: number; onCommit: (v: number) => void; step?: number; min?: number; suffix?: string
-}) {
-  const [draft, setDraft] = useState<string | null>(null)
-  const commit = () => {
-    if (draft === null) return
-    const v = Number(draft.replace(',', '.'))
-    if (Number.isFinite(v)) onCommit(min !== undefined ? Math.max(min, v) : v)
-    setDraft(null)
-  }
-  return (
-    <label className="flex min-w-0 flex-col gap-0.5">
-      <span className="text-[10px] font-semibold text-slate-400">{label}</span>
-      <div className="flex items-center rounded-lg border border-slate-200 bg-white focus-within:border-blue-400 focus-within:ring-2 focus-within:ring-blue-100">
-        <input
-          type="number"
-          step={step}
-          value={draft ?? String(Math.round(value * 100) / 100)}
-          onChange={e => setDraft(e.target.value)}
-          onBlur={commit}
-          onKeyDown={e => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); if (e.key === 'Escape') setDraft(null) }}
-          className="w-full min-w-0 bg-transparent px-2 py-1 text-xs font-semibold text-slate-900 outline-none"
-        />
-        {suffix && <span className="pr-1.5 text-[10px] text-slate-400">{suffix}</span>}
-      </div>
-    </label>
-  )
-}
 
 /** Scale: a frame with a grab handle on each corner. */
 const ScaleHandlesIcon = ({ className }: { className?: string }) => (
@@ -288,11 +248,10 @@ export default function SolidModeler({ leading, student = false }: { leading?: R
   const [edgeMode, setEdgeMode] = useState(false)
   const [selectedEdge, setSelectedEdge] = useState<string | null>(null)
   const [snap, setSnap] = useState(1)
-  const [panel, setPanel] = useState<'shape' | 'ai'>('ai')
+  const [panel, setPanel] = useState<'shape' | 'history' | 'ai'>('shape')
   const [libraryCollapsed, setLibraryCollapsed] = useSidebarCollapsed('solid-modeler-library')
   const [hover, setHover] = useState<string | null>(null)
   const [inLibrary, setInLibrary] = useState(true)
-  const [fullWindow, setFullWindow] = useState(false)
   const [shareId, setShareId] = useState<string | null>(null)
   const [arOpen, setArOpen] = useState<{ id: string | null } | null>(null)
   const [aiHighlight, setAiHighlight] = useState<string[]>([])
@@ -308,7 +267,7 @@ export default function SolidModeler({ leading, student = false }: { leading?: R
   const preview3d = useRef<ViewportApi | null>(null)
   const [revPreview, setRevPreview] = useState<RevolveRequest | null>(null)
   const lastSketchView = useRef<{ center: P; pxPerMm: number } | null>(null)
-  const regenTimer = useRef<number | null>(null)
+  const sketchBefore = useRef<SceneObject[] | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const sketchRef = useRef<SketchSession | null>(null)
   const [sketchPanelHost, setSketchPanelHost] = useState<HTMLDivElement | null>(null)
@@ -320,10 +279,15 @@ export default function SolidModeler({ leading, student = false }: { leading?: R
   const fileInput = useRef<HTMLInputElement>(null)
 
   // ── History (single pure state: safe under StrictMode double-invoked updaters) ──
-  const apply = useCallback((next: SceneObject[], record = true) => {
+  const apply = useCallback((next: SceneObject[], record = true, baseline?: SceneObject[], geometryBaseline?: SceneObject[]) => {
+    const previous = objectsRef.current
+    if (next === previous && !baseline) return
+    const result = next === previous ? { objects: next, lost: [] } : refreshParametricScene(geometryBaseline ?? previous, next)
+    if (result.lost.length) setNotice(tl("Quote da verificare. Geometria precedente mantenuta per: {0}", [...new Set(result.lost)].join(', ')))
+    objectsRef.current = result.objects
     setHist(h => record
-      ? { past: [...h.past.slice(-99), h.present], present: next, future: [] }
-      : { ...h, present: next })
+      ? { past: [...h.past.slice(-99), baseline ?? previous], present: result.objects, future: [] }
+      : { ...h, present: result.objects })
   }, [])
   const undo = useCallback(() => {
     setHist(h => h.past.length
@@ -336,7 +300,11 @@ export default function SolidModeler({ leading, student = false }: { leading?: R
       : h)
   }, [])
   const resetScene = useCallback((present: SceneObject[]) => {
-    setHist({ past: [], present: materializeFeatures(present), future: [] })
+    const scene = materializeFeatures(present)
+    objectsRef.current = scene
+    sketchBefore.current = null
+    setSketch(null)
+    setHist({ past: [], present: scene, future: [] })
     setSelection([])
     setTimeout(() => viewport.current?.setView('home'), 0)
   }, [])
@@ -410,7 +378,7 @@ export default function SolidModeler({ leading, student = false }: { leading?: R
   }, [apply])
 
   const updateSelected = (fn: (o: SceneObject) => SceneObject) =>
-    apply(objects.map(o => (selection.includes(o.id) ? fn(o) : o)))
+    apply(objectsRef.current.map(o => (selection.includes(o.id) ? fn(o) : o)))
 
   const doDelete = () => { if (selection.length) { apply(objects.filter(o => !selection.includes(o.id))); setSelection([]) } }
   const doDuplicate = () => {
@@ -457,7 +425,9 @@ export default function SolidModeler({ leading, student = false }: { leading?: R
     const plane = planeOfSketch(obj)
     setPickingPlane(false)
     setEdgeMode(false)
-    setSketch({ plane, refs: sketchRefs(objectsRef.current, plane, obj.id), boundary: planeReferences(objectsRef.current, plane), resume: obj.params.sketch?.entities ?? [], sketchId: obj.id, startRevolve })
+    sketchBefore.current = null
+    const boundary = attachedFaceReferences(objectsRef.current, obj) ?? obj.params.sketch?.boundary ?? planeReferences(objectsRef.current, plane)
+    setSketch({ plane, refs: [...boundary, ...sketchRefs(objectsRef.current, plane, obj.id)], boundary, resume: obj.params.sketch?.entities ?? [], sketchId: obj.id, startRevolve })
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
   const startSketch = useCallback((plane: SketchPlane) => {
     // One sketch per plane: drawing again on a plane that already has a sketch reopens it instead of stacking a new, empty one.
@@ -470,6 +440,7 @@ export default function SolidModeler({ leading, student = false }: { leading?: R
     setPickingPlane(false)
     setSelection([])
     setEdgeMode(false)
+    sketchBefore.current = null
     setSketch({ plane, refs: sketchRefs(objectsRef.current, plane), boundary: planeReferences(objectsRef.current, plane) })
   }, [openSketchObject]) // eslint-disable-line react-hooks/exhaustive-deps
   const onPickPlane = useCallback((pick: PlanePick) => {
@@ -501,47 +472,44 @@ export default function SolidModeler({ leading, student = false }: { leading?: R
     return () => clearTimeout(t)
   }, [notice])
 
-  /** The sketch lives in the scene from the first stroke: every change is saved, whatever plane it is on. */
+  /** Keep sketch edits and all their dependent bodies in the same scene revision. */
   const autosaveSketch = useCallback((entities: SketchEntity[]) => {
     const sk = sketchRef.current
     if (!sk) return
-    const r = upsertSketch(objectsRef.current, sk.plane, entities, sk.sketchId, sk.boundary)
-    if (r.objects !== objectsRef.current) apply(r.objects, (!sk.sketchId && !!r.id) || (!!sk.sketchId && !r.id))
-    if (r.id !== (sk.sketchId ?? null)) setSketch(s => (s ? { ...s, sketchId: r.id ?? undefined } : s))
-    // Models made from this sketch follow it while it is being edited (shortly after the last stroke).
-    if (r.id) {
-      const id = r.id
-      if (regenTimer.current) window.clearTimeout(regenTimer.current)
-      regenTimer.current = window.setTimeout(() => {
-        const g = regenerateFeatures(objectsRef.current, id)
-        if (g.updated) apply(g.objects, false)
-      }, 350)
+    const previous = objectsRef.current
+    const result = upsertSketch(previous, sk.plane, entities, sk.sketchId, sk.boundary)
+    if (result.objects !== previous) {
+      sketchBefore.current ??= previous
+      apply(result.objects, false)
+    }
+    if (result.id && result.id !== sk.sketchId) {
+      sketchRef.current = { ...sk, sketchId: result.id }
+      setSketch(sketchRef.current)
     }
   }, [apply])
 
-  /** Leave sketch mode: the sketch stays faintly in the scene and the models made from it follow its new shape. */
+  const recordSketchRevision = () => {
+    const before = sketchBefore.current
+    sketchBefore.current = null
+    if (before) apply(objectsRef.current, true, before)
+  }
+
   const finishSketch = (entities: SketchEntity[]) => {
-    if (!sketch) return
-    const r = upsertSketch(objectsRef.current, sketch.plane, entities, sketch.sketchId, sketch.boundary)
-    let next = r.objects
-    if (r.id) {
-      const g = regenerateFeatures(next, r.id)
-      next = g.objects
-      if (g.updated) setNotice(g.updated === 1 ? tl("Aggiornata 1 parte collegata allo sketch.") : tl("Aggiornate {0} parti collegate allo sketch.", g.updated))
-      if (g.lost.length) setNotice(tl("Non aggiornate (il profilo non esiste più): {0}", g.lost.join(', ')))
-    }
-    if (next !== objectsRef.current) apply(next)
-    setSelection(r.id ? [r.id] : [])
+    if (!sketchRef.current) return
+    autosaveSketch(entities)
+    recordSketchRevision()
+    const id = sketchRef.current.sketchId
+    setSelection(id && objectsRef.current.some(o => o.id === id) ? [id] : [])
     setRegionPick(null)
     setSketch(null)
     setPanel('shape')
   }
   /** «Modifica sketch» on an extrusion / revolve: opens the sketch it was made from (older extrusions get one made from their stored outline). */
-  const editFeatureSketch = (obj: PrimitiveObject, group?: GroupObject) => {
+  const editFeatureSketch = (obj: PrimitiveObject) => {
     const src = obj.params.source
     const linked = src ? objects.find(o => o.id === src.sketchId && o.kind === 'sketch') as PrimitiveObject | undefined : undefined
     if (linked) { openSketchObject(linked); return }
-    const t = sketchFromExtrusion(obj, group)
+    const t = sketchFromExtrusion(obj, sceneParent(objects, obj.id))
     if (!t) return
     const made = upsertSketch(objects, t.plane, t.entities)
     if (!made.id) return
@@ -568,13 +536,11 @@ export default function SolidModeler({ leading, student = false }: { leading?: R
   const revolveMessage = (error: string) => (error === 'crosses'
     ? tl("La forma attraversa l'asse: l'asse deve stare su un lato (o sul bordo) della forma.")
     : error === 'nothing' ? tl("Seleziona almeno un segmento o una curva da ruotare.") : tl("Impossibile creare il solido di rotazione."))
-  const throughDepthOf = (sk: PrimitiveObject): number | null => {
-    const target = topLevelOf(objects, sk.params.sketch?.target)
-    return target ? depthThrough(target, planeOfSketch(sk)) : null
-  }
+  const throughDepthOf = (sk: PrimitiveObject) => attachedFaceDepth(objects, sk)
   const runExtrude = (t: number) => {
     if (single?.kind !== 'sketch') return
-    const res = applySketchExtrusion(objects, single.id, regionIndex, t, { symmetric: extrudeSym })
+    const throughDepth = extrudeThrough ? throughDepthOf(single) : null
+    const res = applySketchExtrusion(objects, single.id, regionIndex, throughDepth === null ? t : -throughDepth, { symmetric: extrudeSym, through: throughDepth !== null })
     if (!res) return
     apply(res.objects)
     setSelection(res.selectIds)
@@ -583,11 +549,13 @@ export default function SolidModeler({ leading, student = false }: { leading?: R
   const revolveFromEditor = (req: RevolveRequest): string | null => {
     const sk = sketchRef.current
     if (!sk) return null
-    const up = upsertSketch(objectsRef.current, sk.plane, req.entities, sk.sketchId, sk.boundary)
-    if (!up.id) return tl("Lo sketch è vuoto.")
-    const res = applySketchRevolve(up.objects, up.id, req.ids, req.axis, req.angle, req.mode)
+    autosaveSketch(req.entities)
+    const id = sketchRef.current?.sketchId
+    if (!id) return tl("Lo sketch è vuoto.")
+    const res = applySketchRevolve(objectsRef.current, id, req.ids, req.axis, req.angle, req.mode, req.axisId)
     if (!res) return tl("Impossibile creare il solido di rotazione.")
     if (res.error) return revolveMessage(res.error)
+    recordSketchRevision()
     apply(res.objects)
     setRevPreview(null)
     setShow3d(true)
@@ -679,29 +647,12 @@ export default function SolidModeler({ leading, student = false }: { leading?: R
     const entities: SketchEntity[] = loops.map(pts => ({ id: uid('e'), type: 'polyline', pts: pts.map(q => [q[0], q[1]] as P), closed: true }) as SketchEntity)
     const made = upsertSketch(list, plane, entities, undefined, refs)
     if (!made.id) return
-    const next = made.objects.map(o => (o.id === made.id ? { ...o, name: tl("Faccia di {0}", obj.name) } : o))
+    const next = made.objects.map(o => (o.id === made.id ? { ...(o as PrimitiveObject), name: tl("Faccia di {0}", obj.name), params: { sketch: { ...(o as PrimitiveObject).params.sketch!, projectedFace: true } } } : o))
     apply(next)
     setSelection([made.id])
     const sk = next.find(o => o.id === made.id) as PrimitiveObject
     setRegionPick({ id: made.id, index: Math.max(0, indexAt(sk)) })
   }, [apply, regionPick]) // eslint-disable-line react-hooks/exhaustive-deps
-  /** A solid made from a sketch that is moved / rotated / scaled in 3D is no longer tied to it (else the next sketch edit would put it back). */
-  const onViewportChange = useCallback((next: SceneObject[], record?: boolean) => {
-    const prev = objectsRef.current
-    const same = (a: number[], b: number[]) => a.length === b.length && a.every((v, i) => Math.abs(v - b[i]) < 1e-6)
-    let changed = false
-    const out = next.map(o => {
-      if (o.kind === 'group' || (o.kind !== 'revolve' && o.kind !== 'extrusion')) return o
-      const po = prev.find(x => x.id === o.id)
-      if (!po || po.kind === 'group' || !(o as PrimitiveObject).params?.source) return o
-      if (same(po.position, o.position) && same(po.rotation, o.rotation) && same(po.size, (o as PrimitiveObject).size)) return o
-      changed = true
-      const { source: _unlinked, ...params } = (o as PrimitiveObject).params
-      return { ...o, params } as PrimitiveObject
-    })
-    apply(changed ? out : next, record)
-  }, [apply])
-
   // ── Keyboard ──
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -720,7 +671,11 @@ export default function SolidModeler({ leading, student = false }: { leading?: R
       else if (mod && k === 'd') { e.preventDefault(); doDuplicate() }
       else if (mod && k === 'a') { e.preventDefault(); setSelection(objects.map(o => o.id)) }
       else if (k === 'delete' || k === 'backspace') { e.preventDefault(); doDelete() }
-      else if (k === 'escape') { if (transformMode !== 'select') setTransformMode('select'); else if (selection.length) setSelection([]); else if (fullWindow) setFullWindow(false) }
+      else if (k === 'escape') {
+        // Consumed Esc is marked handled; otherwise the platform «Tutta pagina» exits on it.
+        if (transformMode !== 'select') { e.preventDefault(); setTransformMode('select') }
+        else if (selection.length) { e.preventDefault(); setSelection([]) }
+      }
       else if (e.key === 'Tab' && single && single.kind !== 'sketch') { e.preventDefault(); viewport.current?.focusDimensions() }
       else if (k === 'm' && !mod) setTransformMode(m => (m === 'move' ? 'select' : 'move'))
       else if (k === 'r' && !mod) setTransformMode(m => (m === 'rotate' ? 'select' : 'rotate'))
@@ -745,30 +700,9 @@ export default function SolidModeler({ leading, student = false }: { leading?: R
   const setView = (v: ViewName) => viewport.current?.setView(v)
 
   // ── Inspector values ──
-  const singleExtent: Vec3 | null = useMemo(() => {
-    if (!single) return null
-    if (single.kind !== 'group') return single.size
-    const lb = objectGeometry(single).boundingBox
-    if (!lb) return null
-    return [0, 1, 2].map(i => (lb.max.getComponent(i) - lb.min.getComponent(i)) * single.scale[i]) as Vec3
-  }, [single])
-
+  const singleExtent = useMemo(() => single ? objectExtent(single) : null, [single])
   const setExtent = (axis: number, value: number) => {
-    if (!single || !singleExtent) return
-    const v = Math.max(0.1, value)
-    updateSelected(o => {
-      if (o.kind === 'group') {
-        const scale = [...o.scale] as Vec3
-        scale[axis] = o.scale[axis] * (v / singleExtent[axis])
-        return { ...o, scale }
-      }
-      const size = [...o.size] as Vec3
-      size[axis] = v
-      // keep the bottom on the same level when changing height
-      const position = [...o.position] as Vec3
-      if (axis === 2 && o.rotation[0] === 0 && o.rotation[1] === 0) position[2] += (v - o.size[2]) / 2
-      return { ...o, size, position }
-    })
+    if (single) apply(updateSceneObject(objectsRef.current, single.id, o => resizeObject(o, axis, value)))
   }
 
   const baseZ = single ? Math.round(worldBox(single).min.z * 100) / 100 : 0
@@ -791,7 +725,7 @@ export default function SolidModeler({ leading, student = false }: { leading?: R
         leading={leading}
       />
     )}
-    <div className={`flex min-h-0 flex-col bg-slate-50 ${fullWindow && !inLibrary ? 'fixed inset-0 z-[55] h-screen' : 'h-full'} ${inLibrary ? 'hidden' : ''}`}>
+    <div className={`flex min-h-0 flex-col bg-slate-50 h-full ${inLibrary ? 'hidden' : ''}`}>
       {/* Toolbar: every group of controls is a darker well (platform control standard) */}
       <div className="relative z-10 flex flex-nowrap items-center gap-2 overflow-x-auto bg-[var(--ds-surface-raised)] px-3 py-2 shadow-[var(--ds-shadow-1)]">
         {leading && <div className="flex shrink-0 items-center gap-1">{leading}</div>}
@@ -846,7 +780,7 @@ export default function SolidModeler({ leading, student = false }: { leading?: R
         <div className="ml-auto flex shrink-0 items-center gap-1.5">
           <input ref={fileInput} type="file" accept="application/json,.json" className="hidden" onChange={e => { const f = e.target.files?.[0]; if (f) importJson(f); e.target.value = '' }} />
           <div className={WELL}>
-          <ToolButton icon={fullWindow ? Minimize : Maximize} label={fullWindow ? tl("Esci dalla finestra intera (Esc)") : tl("Editor a tutta finestra")} onClick={() => setFullWindow(f => !f)} />
+          <ToolbarFullscreenButton />
           <ToolButton icon={FileUp} label={tl("Importa JSON")} onClick={() => fileInput.current?.click()} />
           <ToolButton icon={FileDown} label={tl("Esporta JSON")} onClick={exportJson} disabled={!objects.length} />
           </div>
@@ -962,7 +896,7 @@ export default function SolidModeler({ leading, student = false }: { leading?: R
             snap={snap}
             highlightIds={aiHighlight}
             onSelect={ids => { setSelection(ids); setAiHighlight([]) }}
-            onChange={onViewportChange}
+            onChange={(next, record, start) => apply(next, record, undefined, start)}
             onPickFace={onPickFace}
             onExtrudeDepth={t => setExtrudeDepth(String(Math.round(t * 100) / 100))}
             onDropPrimitive={addPrimitive}
@@ -1039,13 +973,13 @@ export default function SolidModeler({ leading, student = false }: { leading?: R
               {single?.kind === 'sketch' && sketchRegionsOf(single).regions.length > 0 ? (
                 <>
                   <span className="font-semibold text-slate-700">{tl("Estrudi")}</span>
-                  <input
+                  <NumericInput
                     value={extrudeDepth}
-                    onChange={e => setExtrudeDepth(e.target.value)}
+                    onValueChange={setExtrudeDepth}
+                    fallback={10}
                     onKeyDown={e => { e.stopPropagation(); if (e.key === 'Enter') runExtrude(extrudeSym ? Math.abs(Number(extrudeDepth.replace(',', '.')) || 10) : Number(extrudeDepth.replace(',', '.')) || 10) }}
-                    inputMode="decimal"
                     aria-label={tl("Quota di estrusione (negativa = verso il basso)")}
-                    className="ds-field w-20 px-2 py-1 text-right text-[12px] font-semibold"
+                    className="w-24"
                   />
                   <span className="text-slate-500">mm</span>
                   <label className="flex items-center gap-1 font-semibold text-slate-600">
@@ -1074,6 +1008,7 @@ export default function SolidModeler({ leading, student = false }: { leading?: R
             <SegmentedControl label={tl("Pannello")} value={panel} onChange={setPanel} className="flex w-full [&>button]:flex-1"
               options={[
                 { value: 'shape', label: tl("Forma"), icon: <Box /> },
+                { value: 'history', label: tl("Cronologia"), icon: <History /> },
                 { value: 'ai', label: tl("Assistente AI"), icon: <Sparkles /> },
               ]} />
           </div>
@@ -1095,6 +1030,16 @@ export default function SolidModeler({ leading, student = false }: { leading?: R
               }}
             />
           </div>
+
+          {panel === 'history' && !sketch && (
+            <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-3">
+              {!objects.length && <p className="p-2 text-xs text-[var(--text-secondary)]">{tl("Aggiungi una forma o disegna uno sketch per iniziare.")}</p>}
+              {(selected.length ? selected : objects).map(o => (
+                <FeatureHistory key={o.id} object={o} onEditSketch={editFeatureSketch} onOpenSketch={openSketchObject}
+                  onUpdate={(id, update) => apply(updateSceneObject(objectsRef.current, id, update))} />
+              ))}
+            </div>
+          )}
 
           {panel === 'shape' && !sketch && (
             <div className="min-h-0 flex-1 overflow-y-auto p-3">
@@ -1184,7 +1129,7 @@ export default function SolidModeler({ leading, student = false }: { leading?: R
                               </label>
                             )}
                           </div>
-                          <Button type="button" tone="accent" surface="solid" density="compact" className="w-full rounded-full" onClick={() => runExtrude(extrudeThrough && throughDepthOf(single) != null ? -(throughDepthOf(single) ?? 0) : Number(extrudeDepth.replace(',', '.')) || 10)}>{tl("Estrudi")}</Button>
+                          <Button type="button" tone="accent" surface="solid" density="compact" className="w-full rounded-full" onClick={() => runExtrude(Number(extrudeDepth.replace(',', '.')) || 10)}>{tl("Estrudi")}</Button>
                         </div>
                         <div className="space-y-1.5 rounded-lg bg-slate-50 p-2">
                           <p className="text-[11px] font-semibold text-slate-700">{tl("Solido di rotazione")}</p>
@@ -1212,11 +1157,16 @@ export default function SolidModeler({ leading, student = false }: { leading?: R
                     </p>
                   </div>
 
-                  {sketchEditables(single).map(({ obj, group }) => (
-                    <Button key={obj.id} type="button" tone="accent" surface="soft" density="compact" className="w-full rounded-full" onClick={() => editFeatureSketch(obj, group)}>
-                      <PencilLine /> {group ? tl("Modifica sketch: {0}", obj.name) : tl("Modifica sketch")}
+                  {single.kind !== 'group' && canEditSketch(single) && (
+                    <Button type="button" tone="neutral" surface="soft" density="compact" className="w-full" onClick={() => editFeatureSketch(single)}>
+                      <PencilLine /> {tl("Modifica sketch")}
                     </Button>
-                  ))}
+                  )}
+                  {(single.kind === 'group' || single.params.source) && (
+                    <Button type="button" tone="neutral" surface="soft" density="compact" className="w-full" onClick={() => setPanel('history')}>
+                      <History /> {tl("Modifica operazioni e parti")}
+                    </Button>
+                  )}
 
                   <div className="space-y-2 rounded-lg bg-slate-50 p-2">
                     <button type="button" aria-pressed={edgeMode} onClick={() => setEdgeMode(v => !v)} className={`w-full rounded-lg px-2 py-2 text-xs font-semibold ${edgeMode ? 'bg-blue-600 text-white' : 'border bg-white text-slate-700'}`}>{edgeMode ? tl("Spigoli attivi") : tl("Seleziona spigoli")}</button>
@@ -1311,12 +1261,10 @@ function SaveBadge({ status }: { status: SaveStatus }) {
 function ParamsEditor({ obj, onParam }: { obj: PrimitiveObject; onParam: (k: keyof PrimitiveObject['params'], v: number | string) => void }) {
   const p = obj.params
   const slider = (key: keyof PrimitiveObject['params'], label: string, min: number, max: number, step: number, def: number) => (
-    <label key={key} className="block">
-      <span className="flex justify-between text-[10px] font-semibold text-slate-400">
-        {label} <span className="text-slate-600">{(p[key] as number | undefined) ?? def}</span>
-      </span>
-      <input type="range" min={min} max={max} step={step} value={(p[key] as number | undefined) ?? def} onChange={e => onParam(key, Number(e.target.value))} className="w-full accent-blue-600" />
-    </label>
+    <div key={key}>
+      <NumField label={label} value={(p[key] as number | undefined) ?? def} min={min} max={max} step={step} onCommit={v => onParam(key, step === 1 ? Math.round(v) : v)} />
+      <input type="range" aria-label={label} min={min} max={max} step={step} value={(p[key] as number | undefined) ?? def} onChange={e => onParam(key, Number(e.target.value))} className="w-full" />
+    </div>
   )
   const rows: JSX.Element[] = []
   if (obj.kind === 'polyhedron') rows.push(<NumField key="faces" label={tl("Numero di facce")} value={p.faces ?? 7} min={4} onCommit={v => onParam('faces', Math.min(64, Math.max(4, Math.round(v))))} />)
@@ -1347,4 +1295,64 @@ function ParamsEditor({ obj, onParam }: { obj: PrimitiveObject; onParam: (k: key
 function ShapeThumb({ def, className, fallback }: { def: PrimitiveDef; className: string; fallback: ReactNode }) {
   const url = useMemo(() => shapePreviewUrl(def), [def])
   return url ? <img src={url} alt="" draggable={false} className={`${className} select-none object-contain`} /> : <>{fallback}</>
+}
+
+function FeatureHistory({ object, onUpdate, onEditSketch, onOpenSketch, nested = false }: {
+  object: SceneObject
+  onUpdate: (id: string, update: (o: SceneObject) => SceneObject) => void
+  onEditSketch: (o: PrimitiveObject) => void
+  onOpenSketch: (o: PrimitiveObject) => void
+  nested?: boolean
+}) {
+  const update = (fn: (o: SceneObject) => SceneObject) => onUpdate(object.id, fn)
+  const source = object.kind !== 'group' ? object.params.source : undefined
+  const setSource = (patch: typeof source) => update(o => o.kind === 'group' ? o : { ...o, params: { ...o.params, source: patch } })
+  const kind = object.hole ? tl("Foro") : KIND_LABEL[object.kind]
+  return (
+    <details open={!nested || undefined} className="ds-well space-y-2 rounded-xl p-2.5 text-xs">
+      <summary className="cursor-pointer break-words font-semibold text-[var(--text-primary)]">
+        {object.name} <span className="font-normal text-[var(--text-secondary)]">· {kind}</span>
+      </summary>
+      {object.kind === 'sketch' ? (
+        <Button type="button" tone="neutral" surface="soft" density="compact" className="w-full" onClick={() => onOpenSketch(object)}>
+          <PencilLine /> {tl("Modifica sketch e quote")}
+        </Button>
+      ) : (
+        <>
+          {source?.op === 'extrude' && !source.through && (
+            <NumField label={source.symmetric ? tl("Distanza per lato") : object.hole ? tl("Profondità foro") : tl("Distanza estrusione")} suffix="mm" min={0.1} step={0.5}
+              value={extrusionDepth(source)} onCommit={v => setSource(setExtrusionDepth(source, v))} />
+          )}
+          {source?.through && (
+            <label className="flex items-center gap-2 text-[var(--text-secondary)]">
+              <input type="checkbox" checked onChange={() => setSource({ ...source, through: false })} /> {tl("Foro passante")}
+            </label>
+          )}
+          {source?.op === 'revolve' && (
+            <NumField label={tl("Angolo di rivoluzione")} suffix="°" min={1} max={360} step={1}
+              value={source.angle ?? 360} onCommit={angle => setSource({ ...source, angle })} />
+          )}
+          {object.kind !== 'group' && canEditSketch(object) && (
+            <Button type="button" tone="neutral" surface="soft" density="compact" className="w-full" onClick={() => onEditSketch(object)}>
+              <PencilLine /> {tl("Modifica sketch di origine")}
+            </Button>
+          )}
+          {object.kind !== 'group' && (
+            <>
+              <div className="grid grid-cols-3 gap-1">
+                {[tl("Larg. X"), tl("Prof. Y"), tl("Alt. Z")].map((label, axis) => (
+                  <NumField key={label} label={label} suffix="mm" min={0.1} step={0.5} value={object.size[axis]}
+                    onCommit={v => update(o => resizeObject(o, axis, v))} />
+                ))}
+              </div>
+              <ParamsEditor obj={object} onParam={(key, value) => update(o => o.kind === 'group' ? o : { ...o, params: { ...o.params, [key]: value } })} />
+            </>
+          )}
+          {object.kind === 'group' && object.children.map(child => (
+            <FeatureHistory key={child.id} object={child} onUpdate={onUpdate} onEditSketch={onEditSketch} onOpenSketch={onOpenSketch} nested />
+          ))}
+        </>
+      )}
+    </details>
+  )
 }

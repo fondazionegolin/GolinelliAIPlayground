@@ -5,7 +5,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate, useParams } from 'react-router-dom'
 import { agenticApi } from '@/lib/api'
 import { takeHandoff } from '@/lib/platformHandoff'
-import { Button , ToolbarButton } from '@/design'
+import { Button, FrameFullscreenToggle, ToolbarButton } from '@/design'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { markdownCodeComponents } from '@/components/CodeBlock'
@@ -18,7 +18,7 @@ import { buildChatLog, isChatNode, type ChatEntry } from '@/components/agentic/c
 import { OutputExplorerModal, formatCompact, isPlot, isTable, type ExplorerTarget, type PlotAxes, type PlotValue, type TableValue } from '@/components/agentic/OutputExplorer'
 import { usePlotTheme } from '@/components/agentic/plotTheme'
 import { Area, Bar, BarChart, CartesianGrid, Cell, ComposedChart, Legend, Line, ResponsiveContainer, Scatter, ScatterChart, Tooltip, XAxis, YAxis } from 'recharts'
-import { Activity, BarChart3, Braces, ChevronDown, ChevronRight, Database, FileSpreadsheet, GitBranch, GripVertical, Maximize2, MessageSquareText, MousePointer2, ArrowLeft, Cloud, CloudOff, Eraser, Network, Play, Save, Sigma, Split, Square, Trash2, Undo2, X, ZoomIn, ZoomOut, Minus, Paperclip, Grid3x3, Crosshair, AlertTriangle, Minimize2, RefreshCw, Sparkles, Share2 } from '@/components/icons'
+import { Activity, BarChart3, Braces, ChevronDown, ChevronRight, Database, FileSpreadsheet, GitBranch, GripVertical, Maximize2, MessageSquareText, MousePointer2, ArrowLeft, Cloud, CloudOff, Eraser, Network, Play, Save, Sigma, Split, Square, Trash2, Undo2, X, ZoomIn, ZoomOut, Minus, Paperclip, Grid3x3, Crosshair, AlertTriangle, RefreshCw, Sparkles, Share2 } from '@/components/icons'
 import { SidebarCollapseButton, SidebarRail, useSidebarCollapsed } from '@/components/SidebarRail'
 import { tl, tlDyn, tlOption } from '@/i18n/tl'
 import { localizeSpec } from '@/lib/dataflowI18n'
@@ -76,7 +76,7 @@ const FALLBACK_SPECS: NodeSpec[] = [
   makeSpec('chatbot.if_contains', tl("Contiene parole"), 'Chatbot', tl("Ramifica il dialogo."), [['text', 'ANY']], [['yes', 'ANY'], ['no', 'ANY']], [['keywords', 'STRING', tl("Parole"), 'urgente']]),
   makeSpec('llm_chatbot', 'Chatbot LLM', 'Chatbot', tl("Risponde con un modello cloud usando fino a 3 contesti."), [['message', 'ANY', false], ['context_1', 'ANY', false], ['context_2', 'ANY', false], ['context_3', 'ANY', false]], [['response', 'ANY'], ['next', 'ANY']], [['system_prompt', 'CODE', tl("Condizionamento di sistema"), tl("Sei un assistente utile.")], ['continuous', 'BOOLEAN', tl("Iterazione continua"), false], ['exit_phrases', 'STRING', tl("Frasi di chiusura (esempi per il modello)"), tl("grazie, ok basta, basta così, sono soddisfatto, ho capito, fine, ciao")], ['max_turns', 'INTEGER', tl("Turni massimi in iterazione continua"), 20]]),
   makeSpec('chatbot.end', tl("Fine conversazione"), 'Chatbot', tl("Chiude il ramo conversazionale."), [['trigger', 'ANY', false]], [['result', 'ANY']], [['message', 'STRING', tl("Messaggio finale"), tl("Conversazione conclusa.")]]),
-  makeSpec('control.repeat_until', tl("Ripeti finché"), 'Controllo', tl("Verifica un valore: se la condizione è soddisfatta prosegue, altrimenti «Ripeti» torna a un nodo precedente."), [['value', 'ANY']], [['ok', 'ANY'], ['repeat', 'ANY'], ['exhausted', 'ANY']], [['mode', 'SELECT', tl("Condizione"), 'contiene', ['contiene', 'uguale', 'verifica_ai', 'vero_falso']], ['expected', 'STRING', tl("Valore atteso / criterio"), '56'], ['max_attempts', 'INTEGER', tl("Tentativi massimi"), 3]]),
+  makeSpec('control.repeat_until', tl("Ripeti finché"), 'Controllo', tl("Verifica un valore: se la condizione è soddisfatta prosegue, altrimenti «Ripeti» torna a un nodo precedente."), [['value', 'ANY']], [['ok', 'ANY'], ['repeat', 'ANY'], ['exhausted', 'ANY']], [['mode', 'SELECT', tl("Condizione"), 'contiene', ['contiene', 'uguale', 'verifica_ai', 'vero_falso', 'sempre']], ['expected', 'STRING', tl("Valore atteso / criterio"), '56'], ['max_attempts', 'INTEGER', tl("Tentativi massimi"), 3]]),
   makeSpec('control.if_else', 'IF / ELSE', 'Controllo', tl("Attiva uno dei due rami."), [['condition', 'ANY']], [['yes', 'ANY'], ['no', 'ANY']], []),
 ]
 
@@ -163,14 +163,9 @@ const AUTO_SKIP = new Error('auto-refresh skipped')
 const TYPE_COLOR: Record<string, string> = { TABLE: '#0d9488', MODEL: '#16a34a', METRICS: '#ea580c', PARAMS: '#7c3aed', SERIES: '#0284c7', ARRAY_3D: '#db2777', ANY: '#737373' }
 
 const DATAFLOW_CSS = `
-@keyframes dfHalo { 0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--df-accent) 40%, transparent); } 50% { box-shadow: 0 0 0 9px color-mix(in srgb, var(--df-accent) 0%, transparent), 0 0 30px color-mix(in srgb, var(--df-accent) 30%, transparent); } }
-.df-halo { animation: dfHalo 1.3s ease-in-out infinite; }
-/* Running node: layered accent glow, lightened so it stays visible on dark canvases, pulsing in size and opacity. */
-@keyframes dfRunGlow {
-  0%, 100% { opacity: .55; box-shadow: 0 0 0 2px var(--df-glow), 0 0 14px 2px var(--df-glow), 0 0 34px 8px color-mix(in srgb, var(--df-glow) 55%, transparent); }
-  50% { opacity: 1; box-shadow: 0 0 0 3px var(--df-glow), 0 0 26px 7px var(--df-glow), 0 0 70px 20px color-mix(in srgb, var(--df-glow) 65%, transparent); }
-}
-.df-running-glow { --df-glow: color-mix(in srgb, var(--df-accent) 72%, white); animation: dfRunGlow 1s ease-in-out infinite; }
+@keyframes dfHalo { 0%, 100% { opacity: .35; } 50% { opacity: 1; } }
+.df-halo { box-shadow: 0 0 22px 4px color-mix(in srgb, var(--df-accent) 30%, transparent); animation: dfHalo 1.3s ease-in-out infinite; }
+.df-running-glow { --df-glow: color-mix(in srgb, var(--df-accent) 72%, white); box-shadow: 0 0 0 2px var(--df-glow), 0 0 30px 6px color-mix(in srgb, var(--df-glow) 55%, transparent); animation: dfHalo 1s ease-in-out infinite; }
 @keyframes dfFlow { to { stroke-dashoffset: -28; } }
 .df-flow { stroke-dasharray: 9 5; animation: dfFlow .6s linear infinite; }
 @keyframes dfPort { 50% { outline-color: rgba(124,58,237,0); outline-offset: 5px; } }
@@ -277,8 +272,6 @@ export default function AgenticWorkflowStudioPage({ sessionId, embedded }: { ses
     return { x: 24, y: 96 }
   })
   const mainRef = useRef<HTMLElement>(null)
-  const [fullscreen, setFullscreen] = useState(() => readStored('dataflow-fullscreen') === '1')
-  const toggleFullscreen = () => setFullscreen((current) => { writeStored('dataflow-fullscreen', current ? '0' : '1'); return !current })
   const [error, setError] = useState('')
   const [chatInput, setChatInput] = useState('')
   const [tableModal, setTableModal] = useState<TableModalState | null>(null)
@@ -352,7 +345,7 @@ export default function AgenticWorkflowStudioPage({ sessionId, embedded }: { ses
   const focusCamera = (nodeId: string) => {
     const { nodes: currentNodes, zoom: currentZoom, followRun: follow } = liveRef.current
     const node = currentNodes.find((item) => item.instanceId === nodeId)
-    if (!follow || !node || !viewportRef.current) return
+    if (!follow || !node || !viewportRef.current || panRef.current || dragRef.current) return
     const rect = viewportRef.current.getBoundingClientRect()
     const centerX = node.x + nodeWidth(specOf(node)) / 2; const centerY = node.y + 110
     window.clearTimeout(glideTimerRef.current)
@@ -1092,7 +1085,7 @@ export default function AgenticWorkflowStudioPage({ sessionId, embedded }: { ses
       await new Promise((resolve) => setTimeout(resolve, POLL_MS))
       if (signal.aborted || stoppedRef.current) throw Object.assign(new Error(tl("Esecuzione interrotta")), { code: 'ERR_CANCELED' })
       try {
-        const { data } = await agenticApi.getRun(runId)
+        const { data } = await agenticApi.getRun(runId, signal)
         failures = 0
         await liveApply(data)
         if (!RUN_IN_PROGRESS.includes(data.status)) return data
@@ -1258,12 +1251,12 @@ export default function AgenticWorkflowStudioPage({ sessionId, embedded }: { ses
     setTableModal(null)
   }
 
-  return <div className={`flex min-h-0 flex-col bg-neutral-100 text-slate-900 ${fullscreen ? 'teacher-ui fixed inset-0 z-[200]' : 'h-full'}`}>
+  return <div className="flex h-full min-h-0 flex-col bg-neutral-100 text-slate-900">
     <header className="relative z-10 flex min-h-16 shrink-0 items-center gap-3 bg-[var(--ds-surface-raised)] px-4 py-2 shadow-[var(--ds-shadow-1)]">
       <ToolbarButton icon={<ArrowLeft />} label={tl("Torna ai workflow")} iconOnly onClick={() => (embedded ? embedded.go('library') : navigate('/teacher/agentic'))} />
       <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-slate-950 text-white"><Network className="h-5 w-5" /></div>
       <div className="min-w-0"><div className="flex items-center gap-2"><SectionHeading section="/teacher/agentic" compact className="text-sm font-semibold md:text-base">{tl("Dataflow Studio")}</SectionHeading></div><label className="mt-1 flex items-center gap-1.5"><span className="text-[9px] font-semibold text-slate-400">{tl("Nome workflow")}</span><input value={title} onChange={(event) => setTitle(event.target.value)} placeholder={tl("Workflow senza titolo")} className="w-56 rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-xs font-semibold text-slate-800 outline-none focus:border-violet-400 focus:ring-2 focus:ring-violet-100" /></label></div>
-      <div className="ml-auto flex items-center gap-2"><span className={`hidden items-center gap-1.5 text-[10px] font-semibold md:flex ${saveState === 'error' ? 'text-rose-600' : saveState === 'dirty' ? 'text-amber-600' : 'text-slate-400'}`}>{saveState === 'error' ? <CloudOff className="h-3.5 w-3.5" /> : <Cloud className="h-3.5 w-3.5" />}{saveState === 'saving' ? tl("Salvataggio…") : saveState === 'dirty' ? tl("Modifiche non salvate") : saveState === 'loading' ? tl("Caricamento…") : saveState === 'error' ? tl("Errore salvataggio") : tl("Salvato sul server")}</span><Button onClick={() => setAssistantOpen((open) => !open)} tone={assistantOpen ? 'accent' : 'neutral'} surface={assistantOpen ? 'solid' : 'outline'} density="compact" className="rounded-full" title={tl("Descrivi cosa vuoi fare e l’assistente costruisce il workflow")}><Sparkles className="h-4 w-4" /><span className="hidden lg:inline">{tl("Assistente")}</span></Button><Button onClick={toggleFullscreen} tone="neutral" surface="outline" density="compact" className="rounded-full" title={fullscreen ? tl("Esci da tutta pagina") : tl("Apri a tutta pagina")}>{fullscreen ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}<span className="hidden xl:inline">{fullscreen ? tl("Riduci") : tl("Tutta pagina")}</span></Button><Button onClick={clearCanvas} tone="danger" surface="outline" density="compact" className="hidden rounded-full sm:flex"><Eraser className="h-4 w-4" /> {tl("Pulisci")}</Button><Button onClick={reset} tone="neutral" surface="outline" density="compact" className="hidden rounded-full lg:flex"><Undo2 className="h-4 w-4" /> Template</Button><Button onClick={save} tone="neutral" surface="outline" density="compact" className="rounded-full"><Save className="h-4 w-4" /> {tl("Salva")}</Button>{!embedded && <Button onClick={() => setShareOpen(true)} disabled={!workflowId} tone="neutral" surface="outline" density="compact" className="rounded-full" title={workflowId ? tl("Condividi con classi, sessioni o con un link / QR") : tl("Salva il workflow per condividerlo")}><Share2 className="h-4 w-4" /><span className="hidden xl:inline">{tl("Condividi")}</span></Button>}<Button onClick={run} disabled={running || !nodes.length} tone="accent" surface="solid" className="rounded-full">{running ? <Activity className="h-4 w-4 animate-pulse" /> : <Play className="h-4 w-4" />} {tl("Esegui tutto")}</Button>{(running || activeRun?.status === 'running' || activeRun?.status === 'waiting') && <Button onClick={stopWorkflow} tone="danger" surface="solid" className="rounded-full" title={tl("Ferma l'esecuzione del workflow")}><Square className="h-3.5 w-3.5" /> Stop</Button>}</div>
+      <div className="ml-auto flex items-center gap-2"><span className={`hidden items-center gap-1.5 text-[10px] font-semibold md:flex ${saveState === 'error' ? 'text-rose-600' : saveState === 'dirty' ? 'text-amber-600' : 'text-slate-400'}`}>{saveState === 'error' ? <CloudOff className="h-3.5 w-3.5" /> : <Cloud className="h-3.5 w-3.5" />}{saveState === 'saving' ? tl("Salvataggio…") : saveState === 'dirty' ? tl("Modifiche non salvate") : saveState === 'loading' ? tl("Caricamento…") : saveState === 'error' ? tl("Errore salvataggio") : tl("Salvato sul server")}</span><Button onClick={() => setAssistantOpen((open) => !open)} tone={assistantOpen ? 'accent' : 'neutral'} surface={assistantOpen ? 'solid' : 'outline'} density="compact" className="rounded-full" title={tl("Descrivi cosa vuoi fare e l’assistente costruisce il workflow")}><Sparkles className="h-4 w-4" /><span className="hidden lg:inline">{tl("Assistente")}</span></Button><FrameFullscreenToggle compact /><Button onClick={clearCanvas} tone="danger" surface="outline" density="compact" className="hidden rounded-full sm:flex"><Eraser className="h-4 w-4" /> {tl("Pulisci")}</Button><Button onClick={reset} tone="neutral" surface="outline" density="compact" className="hidden rounded-full lg:flex"><Undo2 className="h-4 w-4" /> Template</Button><Button onClick={save} tone="neutral" surface="outline" density="compact" className="rounded-full"><Save className="h-4 w-4" /> {tl("Salva")}</Button>{!embedded && <Button onClick={() => setShareOpen(true)} disabled={!workflowId} tone="neutral" surface="outline" density="compact" className="rounded-full" title={workflowId ? tl("Condividi con classi, sessioni o con un link / QR") : tl("Salva il workflow per condividerlo")}><Share2 className="h-4 w-4" /><span className="hidden xl:inline">{tl("Condividi")}</span></Button>}<Button onClick={run} disabled={running || !nodes.length} tone="accent" surface="solid" className="rounded-full">{running ? <Activity className="h-4 w-4 animate-pulse" /> : <Play className="h-4 w-4" />} {tl("Esegui tutto")}</Button>{(running || activeRun?.status === 'running' || activeRun?.status === 'waiting') && <Button onClick={stopWorkflow} tone="danger" surface="solid" className="rounded-full" title={tl("Ferma l'esecuzione del workflow")}><Square className="h-3.5 w-3.5" /> Stop</Button>}</div>
     </header>
     <div className="flex min-h-0 flex-1">
       {libraryCollapsed && (
@@ -1362,7 +1355,7 @@ export default function AgenticWorkflowStudioPage({ sessionId, embedded }: { ses
               const available = inputColumnsFor(node)
               const stale = staleColumns(node, available)
               const outputColumns = (port: Port) => port.type === 'TABLE' ? inferOutputColumns(node.instanceId, port.name) : []
-              return <article data-node={node.instanceId} key={node.instanceId} onPointerDown={(event) => nodePointerDown(event, node, false)} className="df-squircle absolute overflow-visible" style={{ ...PILL_STYLE, left: node.x, top: node.y, width: nodeWidth(spec), boxShadow: nodeBoxShadow(node.status, isSelected, style.dot, isActive), opacity: dimmed ? (inTrail ? .8 : .4) : node.status === 'skipped' ? .55 : 1, filter: dimmed && !inTrail ? 'saturate(.3)' : undefined, zIndex: isActive || isWaiting ? 20 : isSelected ? 10 : undefined, transition: 'opacity .35s ease, filter .35s ease, box-shadow .25s ease', ['--df-accent' as string]: isWaiting ? '#f59e0b' : style.dot }}>
+              return <article data-node={node.instanceId} key={node.instanceId} onPointerDown={(event) => nodePointerDown(event, node, false)} className="df-squircle absolute overflow-visible" style={{ ...PILL_STYLE, left: node.x, top: node.y, width: nodeWidth(spec), boxShadow: nodeBoxShadow(node.status, isSelected, style.dot, isActive), opacity: dimmed ? (inTrail ? .8 : .4) : node.status === 'skipped' ? .55 : 1, zIndex: isActive || isWaiting ? 20 : isSelected ? 10 : undefined, transition: 'opacity .35s ease', ['--df-accent' as string]: isWaiting ? '#f59e0b' : style.dot }}>
                 {(isActive || isWaiting) && <span className="df-halo df-squircle pointer-events-none absolute inset-0" />}
                 {node.status === 'running' && <span className="df-running-glow df-squircle pointer-events-none absolute inset-0" />}
                 {(isActive || isWaiting) && <span className="pointer-events-none absolute -top-8 left-3 inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[10px] font-semibold text-white" style={{ background: isWaiting ? '#f59e0b' : style.dot }}>{isWaiting ? <><MessageSquareText className="h-3 w-3" /> {tl("In attesa di risposta")}</> : <><Activity className="h-3 w-3" /> {tl("In esecuzione")}</>}</span>}
@@ -1413,6 +1406,11 @@ export default function AgenticWorkflowStudioPage({ sessionId, embedded }: { ses
   </div>
 }
 
+function previewText(value: unknown) {
+  const text = formatCompact(value)
+  return text.length > 400 ? `${text.slice(0, 400)}…` : text
+}
+
 function NodePreview({ output, error, nodeLabel, onOpenTable, onExplore }: { output?: Record<string, unknown>; error?: string; nodeLabel: string; onOpenTable: (outputPort: string, table: TableValue) => void; onExplore: (target: ExplorerTarget) => void }) {
   if (error) return <div className="m-2 rounded-lg bg-rose-50 p-2 text-[9px] leading-4 text-rose-700">{tlDyn(error)}</div>
   if (!output) return <div className="m-2 flex h-12 items-center justify-center rounded-lg border border-dashed border-slate-200 text-[9px] text-slate-400">{tl("▶ Esegui il nodo per vedere l’anteprima")}</div>
@@ -1430,19 +1428,19 @@ function NodePreview({ output, error, nodeLabel, onOpenTable, onExplore }: { out
     {!plotEntry && metrics && <MetricCards metrics={metrics} onOpen={openMetrics} />}
     {firstTable && <MiniTable table={firstTable[1]} label={firstTable[0]} onOpen={() => onOpenTable(firstTable[0], firstTable[1])} />}
     {otherTables.length > 0 && <div className="flex flex-wrap gap-1.5 px-2 pb-2">{otherTables.map(([port, table]) => <button key={port} type="button" onClick={() => onOpenTable(port, table)} className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2.5 py-1 text-[9px] font-semibold text-slate-600 hover:bg-slate-200 hover:text-slate-900"><FileSpreadsheet className="h-3 w-3" /> {port} · {tl("{0} righe", table.rowCount ?? table.rows.length)}</button>)}</div>}
-    {!plotEntry && !metrics && !tableEntries.length && !showArtifacts && <button type="button" onClick={() => onExplore({ kind: 'raw', title: `${nodeLabel} · output`, value: values.length === 1 ? values[0] : output })} className="group m-2 block max-h-24 w-[calc(100%-1rem)] overflow-hidden rounded-lg bg-slate-950 p-2 text-left text-[9px] leading-4 text-slate-100" title={tl("Apri l’output completo")}><span className="mb-1 flex items-center gap-1 text-[8px] font-semibold text-slate-400 group-hover:text-white"><Maximize2 className="h-3 w-3" /> {tl("Apri output")}</span>{formatCompact(values[0])}</button>}
+    {!plotEntry && !metrics && !tableEntries.length && !showArtifacts && <button type="button" onClick={() => onExplore({ kind: 'raw', title: `${nodeLabel} · output`, value: values.length === 1 ? values[0] : output })} className="group m-2 block max-h-24 w-[calc(100%-1rem)] overflow-hidden break-words rounded-lg bg-slate-950 p-2 text-left text-[9px] leading-4 text-slate-100" title={tl("Apri l’output completo")}><span className="mb-1 flex items-center gap-1 text-[8px] font-semibold text-slate-400 group-hover:text-white"><Maximize2 className="h-3 w-3" /> {tl("Apri output")}</span>{previewText(values[0])}</button>}
   </div>
 }
 
 function MiniTable({ table, label, onOpen }: { table: TableValue; label?: string; onOpen: () => void }) {
   const columns = (table.columns?.length ? table.columns : Object.keys(table.rows[0] || {})).slice(0, 4)
-  return <button type="button" onClick={(event) => { event.stopPropagation(); onOpen() }} className="group block w-full p-2 text-left" title={tl("Apri nell'editor di tabelle")}><div className="mb-1 flex justify-between text-[8px] font-semibold text-slate-400"><span className="flex items-center gap-1 group-hover:text-slate-900"><FileSpreadsheet className="h-3 w-3" /> {tl("Apri")} {label || tl("tabella")} {tl("nel foglio")}</span><span>{tl("{0} righe", table.rowCount ?? table.rows.length)}</span></div><div className="overflow-hidden rounded-lg border border-slate-200 transition group-hover:border-violet-300 group-hover:ring-2 group-hover:ring-violet-100"><table className="w-full table-fixed text-[8px]"><thead className="bg-slate-100"><tr>{columns.map((column) => <th key={column} className="truncate px-1.5 py-1 text-left">{column}</th>)}</tr></thead><tbody>{table.rows.slice(0, 3).map((row, index) => <tr key={index} className="border-t border-slate-100">{columns.map((column) => <td key={column} className="truncate px-1.5 py-1 text-slate-600">{formatCompact(row[column])}</td>)}</tr>)}</tbody></table></div></button>
+  return <button type="button" onClick={(event) => { event.stopPropagation(); onOpen() }} className="group block w-full p-2 text-left" title={tl("Apri nell'editor di tabelle")}><div className="mb-1 flex justify-between text-[8px] font-semibold text-slate-400"><span className="flex items-center gap-1 group-hover:text-slate-900"><FileSpreadsheet className="h-3 w-3" /> {tl("Apri")} {label || tl("tabella")} {tl("nel foglio")}</span><span>{tl("{0} righe", table.rowCount ?? table.rows.length)}</span></div><div className="overflow-hidden rounded-lg border border-slate-200 transition group-hover:border-violet-300 group-hover:ring-2 group-hover:ring-violet-100"><table className="w-full table-fixed text-[8px]"><thead className="bg-slate-100"><tr>{columns.map((column) => <th key={column} className="truncate px-1.5 py-1 text-left">{column}</th>)}</tr></thead><tbody>{table.rows.slice(0, 3).map((row, index) => <tr key={index} className="border-t border-slate-100">{columns.map((column) => <td key={column} className="truncate px-1.5 py-1 text-slate-600">{previewText(row[column])}</td>)}</tr>)}</tbody></table></div></button>
 }
 
 function MetricCards({ metrics, onOpen }: { metrics: Record<string, unknown>; onOpen?: () => void }) {
   const labels: Record<string, string> = { clusters: 'Cluster', rows: tl("Righe"), inertia: tl("Inerzia"), silhouette: 'Silhouette', davies_bouldin: 'Davies–Bouldin', r2: 'R²', rmse: 'RMSE', mae: 'MAE', accuracy: 'Accuracy', precision: tl("Precisione"), recall: 'Recall', f1: 'F1', cv_mean: tl("CV media") }
   const entries = Object.entries(metrics).filter(([, value]) => ['string', 'number', 'boolean'].includes(typeof value) || value === null).slice(0, 8)
-  const cards = <div className="grid grid-cols-2 gap-1.5 p-2 sm:grid-cols-3">{entries.map(([key, value]) => <div key={key} className="rounded-lg border border-slate-100 bg-slate-50 px-2 py-1.5"><p className="truncate text-[7px] font-semibold text-slate-400">{labels[key] || key.replace(/_/g, ' ')}</p><p className="mt-0.5 truncate text-[10px] font-semibold text-slate-700">{formatCompact(value)}</p></div>)}</div>
+  const cards = <div className="grid grid-cols-2 gap-1.5 p-2 sm:grid-cols-3">{entries.map(([key, value]) => <div key={key} className="rounded-lg border border-slate-100 bg-slate-50 px-2 py-1.5"><p className="truncate text-[7px] font-semibold text-slate-400">{labels[key] || key.replace(/_/g, ' ')}</p><p className="mt-0.5 truncate text-[10px] font-semibold text-slate-700">{previewText(value)}</p></div>)}</div>
   if (!onOpen) return cards
   return <button type="button" onClick={(event) => { event.stopPropagation(); onOpen() }} className="group block w-full text-left" title={tl("Apri tutte le metriche")}><span className="flex items-center gap-1 px-2 pt-2 text-[8px] font-semibold text-slate-400 group-hover:text-slate-900"><Maximize2 className="h-3 w-3" /> {tl("Apri metriche")}</span>{cards}</button>
 }

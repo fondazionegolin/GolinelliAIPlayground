@@ -1,19 +1,21 @@
-import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { type ComponentProps, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Button } from '@/design/primitives/Button'
 import { IconButton } from '@/design/primitives/IconButton'
 import { Box, Check, Grid3x3, Magnet, Maximize, PencilLine, Redo2, Ruler, Trash2, Undo2 } from '@/components/icons'
-import { cornerCandidates, dragVertex, entitiesOfRegion, entityInRect, entityVertices, filletCorner, pushEdge, mirrorEntity, mirrorEntities, segmentMidpoint, trimEntity, type MirrorAxis } from './edit2d'
+import { cornerCandidates, dragVertex, entitiesOfRegion, entityInRect, entityVertices, filletCorner, moveVertexInEntity, pushEdge, mirrorEntity, segmentMidpoint, trimEntity, type MirrorAxis } from './edit2d'
 import { DEFAULT_MODES, MODE_OPTIONS, drawNeed, drawPreview, type DrawModes, type DrawTool, type ModeTool } from './drawModes'
 import { inferPoint } from './infer'
 import { circularPattern, defaultStep, rectPattern, sourceCenter, MAX_COPIES, type PatternMode } from './pattern'
+import { createSketchOperation, editSketchOperation, offsetProfile, regenerateSketchOperations, type SketchOperation } from './operations'
 import { profileFromSelection, type RevolveAxis } from './revolve'
 import { tl } from '@/i18n/tl'
 import { buildAccentNavClusterStyle } from '@/lib/navbarGlass'
 import { uid } from '../sceneOps'
+import { NumberField, NumericInput, parseNumber as parseNum } from '../NumericField'
 import {
   add, analyzeSketch, chainFrom, closestOnSegment, dist, dot, entitiesBounds, keyPoints, len, mul,
-  nearestOnEntity, norm, offsetLoop, offsetPath, polar, rectCorners, regionContains, sub, tessellate, thickenPath,
+  nearestOnEntity, norm, polar, rectCorners, regionContains, sub, tessellate,
   translateEntity, arcEnds, arcSweep, type P, type Region, type SketchEntity, type SnapKind,
 } from './geom2d'
 
@@ -27,6 +29,7 @@ export interface RevolveRequest {
   ids: string[]
   axis: RevolveAxis
   angle: number
+  axisId?: string
   mode: 'solid' | 'cut'
 }
 
@@ -63,11 +66,7 @@ const fmt = (v: number, digits = 2) => {
   const r = Math.round(v * 10 ** digits) / 10 ** digits
   return (Object.is(r, -0) ? 0 : r).toLocaleString('it-IT', { maximumFractionDigits: digits })
 }
-const parseNum = (s: string | undefined): number | null => {
-  if (s === undefined || s.trim() === '' || s.trim() === '-') return null
-  const v = Number(s.replace(',', '.'))
-  return Number.isFinite(v) ? v : null
-}
+
 const SNAP_LABEL: Record<SnapResult['kind'], string> = {
   end: tl("Estremo"), mid: tl("Punto medio"), center: tl("Centro"), quadrant: tl("Quadrante"), intersection: tl("Intersezione"),
   origin: tl("Origine"), reference: tl("Bordo della faccia"), grid: tl("Griglia"), free: tl("Libero"), curve: tl("Sulla curva"), axis: tl("Allineato"), inferred: tl("Vincolo"),
@@ -156,7 +155,7 @@ interface QuickField { label: string; unit: string; value: number; set: (list: S
 
 /** The main dimensions of a stroke, editable in place (Tab / double click). Lines keep their connections. */
 function quickFields(e: SketchEntity): QuickField[] {
-  const put = (list: SketchEntity[], next: SketchEntity) => list.map(x => (x.id === next.id ? next : x))
+  const put = (list: SketchEntity[], next: SketchEntity) => replaceStroke(list, list.find(x => x.id === next.id) ?? e, next)
   switch (e.type) {
     case 'line': {
       const L = dist(e.a, e.b), ang = Math.atan2(e.b[1] - e.a[1], e.b[0] - e.a[0])
@@ -189,6 +188,17 @@ function quickFields(e: SketchEntity): QuickField[] {
         { label: tl("Raggio"), unit: 'mm', value: e.r, set: (list, x, v) => (v > 0 ? put(list, { ...(x as typeof e), r: v }) : list) },
         { label: tl("Lati"), unit: '', value: e.n, set: (list, x, v) => put(list, { ...(x as typeof e), n: Math.max(3, Math.min(64, Math.round(v))) }) },
       ]
+    case 'polyline': {
+      const bounds = entitiesBounds([e])
+      if (!bounds) return []
+      return ([tl("Larghezza"), tl("Altezza")]).flatMap((label, axis) => {
+        const extent = bounds.max[axis] - bounds.min[axis]
+        return extent > 1e-6 ? [{
+          label, unit: 'mm', value: extent,
+          set: (list: SketchEntity[], x: SketchEntity, v: number) => put(list, resizePolyline(x as typeof e, axis, v)),
+        }] : []
+      })
+    }
     default:
       return []
   }
@@ -197,6 +207,25 @@ function quickFields(e: SketchEntity): QuickField[] {
 const POINT_SNAPS: SnapResult['kind'][] = ['end', 'center', 'quadrant', 'intersection', 'origin', 'reference']
 
 const same = (a: P, b: P) => dist(a, b) < 1e-6
+
+function resizePolyline(e: Extract<SketchEntity, { type: 'polyline' }>, axis: number, value: number): typeof e {
+  const b = entitiesBounds([e])
+  if (!b || value <= 0) return e
+  const extent = b.max[axis] - b.min[axis]
+  if (extent <= 1e-6) return e
+  const min = b.min[axis]
+  return { ...e, pts: e.pts.map(([x, y]) => axis === 0 ? [min + (x - min) * value / extent, y] : [x, min + (y - min) * value / extent]) }
+}
+
+function replaceStroke(entities: SketchEntity[], previous: SketchEntity, next: SketchEntity): SketchEntity[] {
+  const oldVertices = entityVertices(previous)
+  const newVertices = entityVertices(next)
+  const moves = oldVertices.length === newVertices.length
+    ? oldVertices.map((p, i) => ({ old: p, next: newVertices[i] })).filter(move => !same(move.old, move.next))
+    : []
+  return entities.map(e => e.id === previous.id ? next :
+    moves.reduce((stroke, move) => moveVertexInEntity(stroke, move.old, move.next) ?? stroke, e))
+}
 
 /** Move every line / polyline vertex sitting on `old` (keeps connected strokes joined). */
 function moveCoincident(list: SketchEntity[], old: P, next: P, skipId: string): SketchEntity[] {
@@ -210,54 +239,12 @@ function moveCoincident(list: SketchEntity[], old: P, next: P, skipId: string): 
 
 // ── Offset ────────────────────────────────────────────────────────────────
 
-interface OffsetUi { ids: string[]; pts: P[]; closed: boolean; at: P; value: string; band: boolean; keep: boolean; source?: SketchEntity }
-
-function offsetResult(ui: OffsetUi, d: number): SketchEntity[] {
-  if (!d) return []
-  const s = ui.source
-  if (s?.type === 'circle') return s.r + d > 1e-3 ? [{ id: uid('e'), type: 'circle', c: s.c, r: s.r + d }] : []
-  if (s?.type === 'rect') {
-    const [lo, , hi] = rectCorners(s.a, s.b)
-    const a: P = [lo[0] - d, lo[1] - d], b: P = [hi[0] + d, hi[1] + d]
-    return b[0] - a[0] > 1e-3 && b[1] - a[1] > 1e-3 ? [{ id: uid('e'), type: 'rect', a, b }] : []
-  }
-  if (s?.type === 'polygon') {
-    const r = s.r + d / Math.cos(Math.PI / s.n)
-    return r > 1e-3 ? [{ ...s, id: uid('e'), r }] : []
-  }
-  if (ui.closed) return offsetLoop(ui.pts, d).map(pts => ({ id: uid('e'), type: 'polyline', pts, closed: true }))
-  if (ui.band) return thickenPath(ui.pts, Math.abs(d)).map(pts => ({ id: uid('e'), type: 'polyline', pts, closed: true }))
-  return [{ id: uid('e'), type: 'polyline', pts: offsetPath(ui.pts, -d), closed: false }]
-}
+interface OffsetUi { region?: boolean; ids: string[]; pts: P[]; closed: boolean; at: P; value: string; band: boolean; keep: boolean; source?: SketchEntity }
 
 // ── Small field ────────────────────────────────────────────────────────────
 
-function Num({ label, value, onCommit, suffix = 'mm', step = 0.5, min, readOnly }: { label: string; value: number; onCommit?: (v: number) => void; suffix?: string; step?: number; min?: number; readOnly?: boolean }) {
-  const [draft, setDraft] = useState<string | null>(null)
-  const commit = () => {
-    if (draft === null) return
-    const v = parseNum(draft)
-    if (v !== null && (min === undefined || v >= min)) onCommit?.(v)
-    setDraft(null)
-  }
-  return (
-    <label className="flex min-w-0 flex-col gap-0.5">
-      <span className="text-[10px] font-semibold text-slate-400">{label}</span>
-      <div className={`flex items-center rounded-lg border border-slate-200 focus-within:border-blue-400 focus-within:ring-2 focus-within:ring-blue-100 ${readOnly ? 'bg-slate-50' : 'bg-white'}`}>
-        <input
-          inputMode="decimal"
-          readOnly={readOnly}
-          step={step}
-          value={draft ?? String(Math.round(value * 1000) / 1000)}
-          onChange={e => setDraft(e.target.value)}
-          onBlur={commit}
-          onKeyDown={e => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); if (e.key === 'Escape') setDraft(null) }}
-          className="w-full min-w-0 bg-transparent px-2 py-1 text-xs font-semibold text-slate-900 outline-none"
-        />
-        {suffix && <span className="pr-1.5 text-[10px] text-slate-400">{suffix}</span>}
-      </div>
-    </label>
-  )
+function Num({ suffix = 'mm', step = 0.5, ...props }: ComponentProps<typeof NumberField>) {
+  return <NumberField {...props} suffix={suffix} step={step} />
 }
 
 function Segmented<T extends string>({ value, options, onChange }: { value: T; options: [T, string, string?][]; onChange: (v: T) => void }) {
@@ -301,7 +288,7 @@ export default function SketchEditor({ planeLabel, refs, boundary, resume, panel
     () => ({ past: [], present: resume ?? [], future: [] }),
   )
   const entities = hist.present
-  const commit = useCallback((next: SketchEntity[]) => setHist(h => ({ past: [...h.past.slice(-199), h.present], present: next, future: [] })), [])
+  const commit = useCallback((next: SketchEntity[]) => setHist(h => ({ past: [...h.past.slice(-199), h.present], present: regenerateSketchOperations(h.present, next, boundary), future: [] })), [boundary])
   const undo = () => setHist(h => (h.past.length ? { past: h.past.slice(0, -1), present: h.past[h.past.length - 1], future: [h.present, ...h.future] } : h))
   const redo = () => setHist(h => (h.future.length ? { past: [...h.past, h.present], present: h.future[0], future: h.future.slice(1) } : h))
 
@@ -336,8 +323,9 @@ export default function SketchEditor({ planeLabel, refs, boundary, resume, panel
   const [mirrorKeep, setMirrorKeep] = useState(true)
   const [pat, setPat] = useState<{ mode: PatternMode; nx: number; ny: number; dx: number | null; dy: number | null; count: number; angle: number; centre: P | null }>({ mode: 'rect', nx: 3, ny: 1, dx: null, dy: null, count: 6, angle: 360, centre: null })
   const [patDrag, setPatDrag] = useState<'x' | 'y' | null>(null)
-  const [rev, setRev] = useState<{ axis: RevolveAxis | null; label: string; angle: string; mode: 'solid' | 'cut'; error: string | null; step: 'shape' | 'axis' }>({ axis: null, label: '', angle: '360', mode: 'solid', error: null, step: 'shape' })
+  const [rev, setRev] = useState<{ axis: RevolveAxis | null; axisId?: string; label: string; angle: string; mode: 'solid' | 'cut'; error: string | null; step: 'shape' | 'axis' }>({ axis: null, label: '', angle: '360', mode: 'solid', error: null, step: 'shape' })
   const [marquee, setMarquee] = useState<{ a: P; b: P; moved: boolean } | null>(null)
+  const [operationError, setOperationError] = useState<string | null>(null)
   const [quickEdit, setQuickEdit] = useState<{ id: string; text: string[] } | null>(null)
   const quickRefs = useRef<(HTMLInputElement | null)[]>([])
   const [editDrag, setEditDrag] = useState<{ kind: 'vertex' | 'edge'; id?: string; from: P; to: P } | null>(null)
@@ -590,15 +578,23 @@ export default function SketchEditor({ planeLabel, refs, boundary, resume, panel
       return
     }
     const region = smallestRegionAt(analysis.regions, raw)
-    if (region) setOffsetUi({ ids: [], pts: region.outer, closed: true, at: raw, value: '2', band: false, keep: true })
+    if (region) setOffsetUi({ region: true, ids: region.outerIds ?? [], pts: region.outer, closed: true, at: raw, value: '2', band: false, keep: true })
   }
 
   const offsetValue = offsetUi ? parseNum(offsetUi.value) ?? 0 : 0
-  const offsetPreview = useMemo(() => (offsetUi ? offsetResult(offsetUi, offsetValue) : []), [offsetUi, offsetValue])
+  const offsetPreview = useMemo(() => (offsetUi ? offsetProfile(offsetUi.pts, offsetUi.closed, offsetUi.band, offsetValue, offsetUi.source) : []), [offsetUi, offsetValue])
   const applyOffset = () => {
     if (!offsetUi || !offsetPreview.length) return
     const base = offsetUi.keep ? entities : entities.filter(e => !offsetUi.ids.includes(e.id))
-    commit([...base, ...offsetPreview])
+    const outputs = createSketchOperation({
+      kind: 'offset', distance: offsetValue, closed: offsetUi.closed, band: offsetUi.band,
+      sourceIds: offsetUi.ids,
+      point: offsetUi.region ? offsetUi.at : undefined,
+      originals: offsetUi.keep ? undefined : entities.filter(e => offsetUi.ids.includes(e.id)),
+    }, offsetPreview)
+    commit([...base, ...outputs])
+    setSelected(outputs.map(e => e.id))
+    setTool('select')
     setOffsetUi(null)
   }
 
@@ -666,8 +662,13 @@ export default function SketchEditor({ planeLabel, refs, boundary, resume, panel
   }
   const applyPattern = () => {
     if (!patCopies.length) return
-    commit([...entities, ...patCopies])
-    setSelected(patCopies.map(e => e.id))
+    const sourceIds = patSrc.map(e => e.id)
+    const operation: SketchOperation = pat.mode === 'rect'
+      ? { kind: 'rectPattern', sourceIds, nx: pat.nx, ny: pat.ny, dx: patDx, dy: patDy }
+      : { kind: 'circularPattern', sourceIds, centre: pat.centre!, count: pat.count, angle: pat.angle }
+    const copies = createSketchOperation(operation, patCopies)
+    commit([...entities, ...copies])
+    setSelected(copies.map(e => e.id))
     setTool('select')
   }
 
@@ -679,21 +680,25 @@ export default function SketchEditor({ planeLabel, refs, boundary, resume, panel
     return null
   }
   const applyMirror = (axis: MirrorAxis, exclude: string[] = []) => {
-    commit(mirrorEntities(entities, selected, axis, mirrorKeep, exclude))
+    const source = entities.filter(e => (!selected.length || selected.includes(e.id)) && !exclude.includes(e.id))
+    if (!source.length) return
+    const sourceIds = source.map(e => e.id)
+    const copies = createSketchOperation({ kind: 'mirror', sourceIds, axis, axisId: exclude[0], originals: mirrorKeep ? undefined : source }, source.map(e => mirrorEntity(e, axis)))
+    commit([...(mirrorKeep ? entities : entities.filter(e => !sourceIds.includes(e.id))), ...copies])
   }
 
   // ── Revolve (profile + axis; the solid is made in the scene) ──
   const revolving = tool === 'revolve'
   const revAngle = Math.max(1, Math.min(360, parseNum(rev.angle) ?? 360))
   const revProfile = useMemo(() => (revolving && rev.axis && selected.length ? profileFromSelection(entities, selected, rev.axis) : null), [revolving, rev.axis, selected, entities])
-  const setRevolveAxis = (axis: RevolveAxis, label: string) => setRev(r => ({ ...r, axis, label, error: null }))
-  const revRequest = (): RevolveRequest | null => (rev.axis && selected.length ? { entities, ids: selected, axis: rev.axis, angle: revAngle, mode: rev.mode } : null)
+  const setRevolveAxis = (axis: RevolveAxis, label: string, axisId?: string) => setRev(r => ({ ...r, axis, axisId, label, error: null }))
+  const revRequest = (): RevolveRequest | null => (rev.axis && selected.length ? { entities, ids: selected, axis: rev.axis, axisId: rev.axisId, angle: revAngle, mode: rev.mode } : null)
   // The 3D preview follows the picked shape, the axis and the angle.
   const onPreviewRef = useRef(onPreview)
   onPreviewRef.current = onPreview
   useEffect(() => {
     if (!revolving || !rev.axis || !selected.length) { onPreviewRef.current(null); return }
-    const err = onPreviewRef.current({ entities, ids: selected, axis: rev.axis, angle: revAngle, mode: rev.mode })
+    const err = onPreviewRef.current({ entities, ids: selected, axis: rev.axis, axisId: rev.axisId, angle: revAngle, mode: rev.mode })
     setRev(r => (r.error === err ? r : { ...r, error: err }))
   }, [revolving, rev.axis, rev.mode, selected, entities, revAngle])
   useEffect(() => () => { onPreviewRef.current(null) }, [])
@@ -807,7 +812,7 @@ export default function SketchEditor({ planeLabel, refs, boundary, resume, panel
         return
       }
       if (hit?.type === 'line' && !selected.includes(hit.id)) {
-        setRevolveAxis({ a: hit.a, d: sub(hit.b, hit.a) }, tl("linea ({0}, {1}) → ({2}, {3})", fmt(hit.a[0]), fmt(hit.a[1]), fmt(hit.b[0]), fmt(hit.b[1])))
+        setRevolveAxis({ a: hit.a, d: sub(hit.b, hit.a) }, tl("linea ({0}, {1}) → ({2}, {3})", fmt(hit.a[0]), fmt(hit.a[1]), fmt(hit.b[0]), fmt(hit.b[1])), hit.id)
       } else if (hit) setRev(r => ({ ...r, error: tl("L'asse non può far parte della forma da ruotare: clicca un'altra linea.") }))
       return
     }
@@ -1330,10 +1335,17 @@ export default function SketchEditor({ planeLabel, refs, boundary, resume, panel
 
   // ── Inspector ──
   const single = selected.length === 1 ? entities.find(e => e.id === selected[0]) ?? null : null
-  const updateEntity = (id: string, fn: (e: SketchEntity) => SketchEntity, keepJoined?: { old: P; next: P }[]) => {
-    let next = entities.map(e => (e.id === id ? fn(e) : e))
-    for (const j of keepJoined ?? []) next = moveCoincident(next, j.old, j.next, id)
-    commit(next)
+  const updateEntity = (id: string, fn: (e: SketchEntity) => SketchEntity) => {
+    const current = entities.find(e => e.id === id)
+    if (!current) return
+    const next = fn(current)
+    if (next !== current) commit(replaceStroke(entities, current, next))
+  }
+
+  const updateOperation = (id: string, op: SketchOperation) => {
+    const next = editSketchOperation(entities, id, op, boundary)
+    setOperationError(next ? null : id)
+    if (next) commit(next)
   }
 
   const projectRefs = () => {
@@ -1395,7 +1407,7 @@ export default function SketchEditor({ planeLabel, refs, boundary, resume, panel
               {sectionTitle(tl("Quote del tratto selezionato"))}
               <button type="button" onClick={deleteSelected} title={tl("Elimina (Canc)")} className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"><Trash2 className="h-3.5 w-3.5" /></button>
             </div>
-            <EntityInspector key={single.id + JSON.stringify(single)} e={single} update={updateEntity} />
+            <EntityInspector key={single.id} e={single} update={updateEntity} />
           </div>
         )}
         {selected.length > 1 && tool !== 'revolve' && (
@@ -1403,6 +1415,15 @@ export default function SketchEditor({ planeLabel, refs, boundary, resume, panel
             {tl("{0} tratti selezionati · trascina per spostarli", selected.length)}
             <button type="button" onClick={deleteSelected} className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"><Trash2 className="h-3.5 w-3.5" /></button>
           </div>
+        )}
+
+        {entities.some(e => e.operation) && (
+          <section className="space-y-2">
+            {sectionTitle(tl("Cronologia dello sketch"))}
+            {entities.flatMap(entity => entity.operation ? (
+              <SketchOperationFields key={entity.id} operation={entity.operation} invalid={operationError === entity.id} onChange={op => updateOperation(entity.id, op)} />
+            ) : [])}
+          </section>
         )}
 
         {tool === 'pattern' && (
@@ -1492,10 +1513,10 @@ export default function SketchEditor({ planeLabel, refs, boundary, resume, panel
             <RevStep n={3} state={rev.step === 'axis' && rev.axis ? 'active' : 'todo'} title={tl("Ruota")}>
               {rev.step === 'axis' && rev.axis ? (
                 <>
-                  <label className="block">
-                    <span className="flex justify-between text-[10px] font-semibold text-slate-400">{tl("Angolo")}<span className="text-slate-600">{Math.round(revAngle)}°</span></span>
-                    <input type="range" min={1} max={360} step={1} value={revAngle} onChange={e => setRev(r => ({ ...r, angle: e.target.value }))} className="w-full" />
-                  </label>
+                  <div>
+                    <Num label={tl("Angolo")} value={revAngle} suffix="°" min={1} max={360} step={1} onCommit={v => setRev(r => ({ ...r, angle: String(v) }))} />
+                    <input type="range" min={1} max={360} step={1} aria-label={tl("Angolo di rivoluzione")} value={revAngle} onChange={e => setRev(r => ({ ...r, angle: e.target.value }))} className="w-full" />
+                  </div>
                   <Segmented<'solid' | 'cut'>
                     value={rev.mode}
                     onChange={v => setRev(r => ({ ...r, mode: v }))}
@@ -1713,23 +1734,23 @@ export default function SketchEditor({ planeLabel, refs, boundary, resume, panel
           if (!b || !fields.length) return null
           const anchor = toScreen([(b.min[0] + b.max[0]) / 2, b.max[1]])
           return (
-            <div className="absolute z-20 flex -translate-x-1/2 gap-1 rounded-xl border border-blue-300 bg-white p-1 shadow-lg" style={{ left: Math.max(130, Math.min(anchor[0], size.w - 130)), top: Math.max(8, anchor[1] - 64) }}>
+            <div className="absolute z-20 flex -translate-x-1/2 gap-1 rounded-xl border border-blue-300 bg-white p-1 shadow-lg" style={{ left: Math.max(150, Math.min(anchor[0], size.w - 150)), top: Math.max(8, anchor[1] - 64) }}>
               {fields.map((f, i) => (
                 <label key={f.label} className="flex flex-col px-1">
                   <span className="text-[9px] font-semibold text-slate-400">{f.label}</span>
                   <span className="flex items-center gap-0.5">
-                    <input
+                    <NumericInput
                       ref={el => { quickRefs.current[i] = el }}
-                      inputMode="decimal"
+                      step={f.unit === 'mm' ? 0.5 : 1}
                       value={quickEdit.text[i] ?? String(Math.round(f.value * 1000) / 1000)}
                       onFocus={e => e.currentTarget.select()}
-                      onChange={e => setQuickEdit(q => (q ? { ...q, text: Object.assign([...q.text], { [i]: e.target.value }) } : q))}
+                      onValueChange={text => setQuickEdit(q => (q ? { ...q, text: Object.assign([...q.text], { [i]: text }) } : q))}
                       onKeyDown={e => {
                         if (e.key === 'Enter') { e.preventDefault(); applyQuickEdit() }
                         else if (e.key === 'Escape') { e.preventDefault(); setQuickEdit(null); hostRef.current?.focus() }
                         else if (e.key === 'Tab') { e.preventDefault(); const n = quickRefs.current[(i + (e.shiftKey ? fields.length - 1 : 1)) % fields.length]; n?.focus() }
                       }}
-                      className="w-16 rounded-md bg-slate-50 px-1.5 py-0.5 text-xs font-semibold text-slate-900 outline-none focus:bg-blue-50"
+                      className="w-20"
                     />
                     <span className="text-[10px] text-slate-400">{f.unit}</span>
                   </span>
@@ -1742,17 +1763,18 @@ export default function SketchEditor({ planeLabel, refs, boundary, resume, panel
 
         {/* Live dimension entry */}
         {dimAnchor && pv && pv.labels.length > 0 && !offsetUi && (
-          <div className="pointer-events-auto absolute flex gap-1 rounded-xl border border-blue-200 bg-white/95 p-1 shadow-lg" style={{ left: Math.min(dimAnchor[0] + 18, size.w - 230), top: Math.min(dimAnchor[1] + 18, size.h - 60) }}>
+          <div className="pointer-events-auto absolute flex gap-1 rounded-xl border border-blue-200 bg-white/95 p-1 shadow-lg" style={{ left: Math.min(dimAnchor[0] + 18, size.w - Math.min(115 * pv.labels.length, size.w)), top: Math.min(dimAnchor[1] + 18, size.h - 60) }}>
             {pv.labels.map((l, i) => (
               <label key={l} className="flex flex-col px-1">
                 <span className="text-[9px] font-semibold text-slate-400">{l}</span>
                 <span className="flex items-center gap-0.5">
-                  <input
+                  <NumericInput
                     ref={el => { dimRefs.current[i] = el }}
-                    inputMode="decimal"
+                    fallback={pv.values[i]}
+                    step={pv.units[i] === 'mm' ? 0.5 : 1}
                     value={dimText[i] ?? ''}
                     placeholder={fmt(pv.values[i])}
-                    onChange={e => setDimText(t => { const n = [...t]; n[i] = e.target.value; return n })}
+                    onValueChange={text => setDimText(t => { const n = [...t]; n[i] = text; return n })}
                     onKeyDown={e => {
                       if (e.key === 'Tab') {
                         e.preventDefault()
@@ -1765,7 +1787,7 @@ export default function SketchEditor({ planeLabel, refs, boundary, resume, panel
                         resetDim()
                       }
                     }}
-                    className={`w-16 rounded-md px-1.5 py-0.5 text-xs font-semibold outline-none ${parseNum(dimText[i]) != null ? 'bg-blue-50 text-blue-800' : 'bg-slate-50 text-slate-800'}`}
+                    className="w-20"
                   />
                   <span className="text-[10px] text-slate-400">{pv.units[i]}</span>
                 </span>
@@ -1787,13 +1809,13 @@ export default function SketchEditor({ planeLabel, refs, boundary, resume, panel
             )}
             <label className="flex items-center gap-2 text-[11px] font-semibold text-slate-600">
               {offsetUi.band ? tl("Spessore") : tl("Distanza")}
-              <input
+              <NumericInput
                 autoFocus
-                inputMode="decimal"
+                step={0.5}
                 value={offsetUi.value}
-                onChange={e => setOffsetUi({ ...offsetUi, value: e.target.value })}
+                onValueChange={value => setOffsetUi(ui => ui && { ...ui, value })}
                 onKeyDown={e => { if (e.key === 'Enter') applyOffset(); if (e.key === 'Escape') setOffsetUi(null) }}
-                className="w-20 rounded-md bg-slate-50 px-1.5 py-1 text-xs font-semibold text-slate-900 outline-none focus:ring-2 focus:ring-violet-200"
+                className="w-24"
               /> mm
             </label>
             {!offsetUi.band && <p className="text-[10px] leading-3 text-slate-400">{offsetUi.closed ? tl("Positivo = verso l'esterno, negativo = verso l'interno.") : tl("Positivo = a sinistra del verso di disegno, negativo = a destra.")}</p>}
@@ -1816,13 +1838,14 @@ export default function SketchEditor({ planeLabel, refs, boundary, resume, panel
               <p className="text-[11px] font-semibold text-slate-700">{tl("Raccordo dell'angolo")}</p>
               <label className="flex items-center gap-2 text-[11px] font-semibold text-slate-600">
                 {tl("Raggio")}
-                <input
+                <NumericInput
                   autoFocus
-                  inputMode="decimal"
+                  min={0.01}
+                  step={0.5}
                   value={filletUi.value}
-                  onChange={e => setFilletUi({ ...filletUi, value: e.target.value })}
+                  onValueChange={value => setFilletUi(ui => ui && { ...ui, value })}
                   onKeyDown={e => { if (e.key === 'Enter') applyFillet(); if (e.key === 'Escape') setFilletUi(null) }}
-                  className="w-20 rounded-md bg-slate-50 px-1.5 py-1 text-xs font-semibold text-slate-900 outline-none focus:ring-2 focus:ring-violet-200"
+                  className="w-24"
                 /> mm
               </label>
               <label className="flex items-center gap-1.5 text-[11px] text-slate-600">
@@ -1889,14 +1912,14 @@ function smallestRegionAt(regions: Region[], p: P): Region | null {
 
 // ── Exact parameters of the selected entity ───────────────────────────────
 
-function EntityInspector({ e, update }: { e: SketchEntity; update: (id: string, fn: (e: SketchEntity) => SketchEntity, keepJoined?: { old: P; next: P }[]) => void }) {
+function EntityInspector({ e, update }: { e: SketchEntity; update: (id: string, fn: (e: SketchEntity) => SketchEntity) => void }) {
   const grid = (children: ReactNode) => <div className="grid grid-cols-2 gap-1.5">{children}</div>
   switch (e.type) {
     case 'line': {
       const L = dist(e.a, e.b)
       const ang = Math.atan2(e.b[1] - e.a[1], e.b[0] - e.a[0]) / DEG
-      const setB = (b: P) => update(e.id, x => ({ ...(x as typeof e), b }), [{ old: e.b, next: b }])
-      const setA = (a: P) => update(e.id, x => ({ ...(x as typeof e), a }), [{ old: e.a, next: a }])
+      const setB = (b: P) => update(e.id, x => ({ ...(x as typeof e), b }))
+      const setA = (a: P) => update(e.id, x => ({ ...(x as typeof e), a }))
       return (
         <div className="space-y-1.5">
           {grid(<>
@@ -1985,13 +2008,14 @@ function EntityInspector({ e, update }: { e: SketchEntity; update: (id: string, 
         <Num label={tl("Y")} value={e.p[1]} onCommit={v => update(e.id, x => ({ ...(x as typeof e), p: [e.p[0], v] }))} />
       </>)
     case 'polyline': {
-      const b = entitiesBounds([e])!
+      const b = entitiesBounds([e])
+      if (!b) return null
       return (
         <div className="space-y-1.5">
           <p className="text-[11px] text-slate-500">{tl("Contorno di {0} vertici ({1})", e.pts.length, e.closed ? tl("chiuso") : tl("aperto"))}</p>
           {grid(<>
-            <Num label={tl("Ingombro X")} value={b.max[0] - b.min[0]} readOnly />
-            <Num label={tl("Ingombro Y")} value={b.max[1] - b.min[1]} readOnly />
+            <Num label={tl("Ingombro X")} value={b.max[0] - b.min[0]} min={0.01} readOnly={b.max[0] - b.min[0] < 1e-6} onCommit={v => update(e.id, x => resizePolyline(x as typeof e, 0, v))} />
+            <Num label={tl("Ingombro Y")} value={b.max[1] - b.min[1]} min={0.01} readOnly={b.max[1] - b.min[1] < 1e-6} onCommit={v => update(e.id, x => resizePolyline(x as typeof e, 1, v))} />
             <Num label={tl("Sposta a X (min)")} value={b.min[0]} onCommit={v => update(e.id, x => translateEntity(x, [v - b.min[0], 0]))} />
             <Num label={tl("Sposta a Y (min)")} value={b.min[1]} onCommit={v => update(e.id, x => translateEntity(x, [0, v - b.min[1]]))} />
           </>)}
@@ -1999,4 +2023,48 @@ function EntityInspector({ e, update }: { e: SketchEntity; update: (id: string, 
       )
     }
   }
+}
+
+function SketchOperationFields({ operation, onChange, invalid }: { operation: SketchOperation; onChange: (operation: SketchOperation) => void; invalid: boolean }) {
+  const title = operation.kind === 'offset' ? tl("Offset")
+    : operation.kind === 'mirror' ? tl("Specchia")
+    : operation.kind === 'rectPattern' ? tl("Ripetizione rettangolare") : tl("Ripetizione circolare")
+  const original = operation.originals?.length === 1 ? operation.originals[0] : undefined
+  return (
+    <details className="ds-well space-y-2 rounded-xl p-2 text-xs">
+      <summary className="cursor-pointer font-semibold text-[var(--text-primary)]">{title}</summary>
+      {operation.kind === 'offset' && (
+        <Num label={operation.band ? tl("Spessore") : tl("Distanza")} value={operation.distance} onCommit={distance => onChange({ ...operation, distance })} />
+      )}
+      {operation.kind === 'rectPattern' && (
+        <div className="grid grid-cols-2 gap-2">
+          <Num label={tl("Colonne")} suffix="" min={1} max={50} step={1} value={operation.nx} onCommit={v => onChange({ ...operation, nx: Math.round(v) })} />
+          <Num label={tl("Righe")} suffix="" min={1} max={50} step={1} value={operation.ny} onCommit={v => onChange({ ...operation, ny: Math.round(v) })} />
+          <Num label={tl("Passo X")} value={operation.dx} onCommit={dx => onChange({ ...operation, dx })} />
+          <Num label={tl("Passo Y")} value={operation.dy} onCommit={dy => onChange({ ...operation, dy })} />
+        </div>
+      )}
+      {operation.kind === 'circularPattern' && (
+        <div className="grid grid-cols-2 gap-2">
+          <Num label={tl("Copie totali")} suffix="" min={2} max={MAX_COPIES} step={1} value={operation.count} onCommit={v => onChange({ ...operation, count: Math.round(v) })} />
+          <Num label={tl("Angolo totale")} suffix="°" step={1} value={operation.angle} onCommit={angle => onChange({ ...operation, angle })} />
+          <Num label={tl("Centro X")} value={operation.centre[0]} onCommit={x => onChange({ ...operation, centre: [x, operation.centre[1]] })} />
+          <Num label={tl("Centro Y")} value={operation.centre[1]} onCommit={y => onChange({ ...operation, centre: [operation.centre[0], y] })} />
+        </div>
+      )}
+      {operation.kind === 'mirror' && operation.axis.kind === 'point' && (
+        <div className="grid grid-cols-2 gap-2">
+          <Num label={tl("Centro X")} value={operation.axis.p[0]} onCommit={v => operation.axis.kind === 'point' && onChange({ ...operation, axis: { kind: 'point', p: [v, operation.axis.p[1]] } })} />
+          <Num label={tl("Centro Y")} value={operation.axis.p[1]} onCommit={v => operation.axis.kind === 'point' && onChange({ ...operation, axis: { kind: 'point', p: [operation.axis.p[0], v] } })} />
+        </div>
+      )}
+      {original && (
+        <div className="space-y-1">
+          <p className="text-[var(--text-secondary)]">{tl("Quote del profilo originale")}</p>
+          <EntityInspector e={original} update={(_, update) => onChange({ ...operation, originals: [update(original)] })} />
+        </div>
+      )}
+      {invalid && <p role="status" className="text-[var(--ds-status-attention-ink)]">{tl("Queste quote non producono una geometria valida.")}</p>}
+    </details>
+  )
 }

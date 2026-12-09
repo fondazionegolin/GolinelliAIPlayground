@@ -1,9 +1,9 @@
 {
-  "generated_at": "2026-12-02T20:28:37.187113+00:00",
-  "version_label": "2026.12.02-9a99239d",
-  "title": "Aggiornamenti branch vibeplatform",
-  "summary": "Bozza generata automaticamente da 60 commit dall'ultima release pubblicata.",
-  "git_ref": "9a99239d64d38be8a7dd60dbd09e8eaccb35de80",
+  "generated_at": "2026-12-03T10:41:22.643407+00:00",
+  "version_label": "2026.12.03-e34e9f7d",
+  "title": "Aggiornamenti branch new_pp",
+  "summary": "Bozza generata automaticamente da 61 commit dall'ultima release pubblicata.",
+  "git_ref": "e34e9f7d348f19f516cdf9b24e9eedc5d52aa21f",
   "items": [
     {
       "category": "new",
@@ -304,6 +304,11 @@
       "category": "new",
       "title": "Authenticated writing, Vibe source links, canvas games/3D labels, design primitives",
       "description": "Authenticated writing, Vibe source links, canvas games/3D labels, design primitives"
+    },
+    {
+      "category": "new",
+      "title": "Presentation builder v2 (layout editor, user themes, slide agent) and writing tasks",
+      "description": "Presentation builder v2 (layout editor, user themes, slide agent) and writing tasks"
     }
   ]
 }

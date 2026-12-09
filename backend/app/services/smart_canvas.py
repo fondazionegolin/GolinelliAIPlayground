@@ -46,6 +46,13 @@ class SceneItem(DataModel):
     text: str = Field(default="", max_length=600)
     detail: str = Field(default="", max_length=400)
 
+    @field_validator("text", "detail", mode="before")
+    @classmethod
+    def _clip(cls, value: object, info) -> object:
+        # Descriptions are context for the model: an overlong one is shortened, never a reason to reject the chat.
+        limit = 600 if info.field_name == "text" else 400
+        return value[: limit - 1] + "…" if isinstance(value, str) and len(value) > limit else value
+
 
 class PlotMark(DataModel):
     x: float = Field(ge=-1e6, le=1e6, description="Ascissa in unità matematiche")
@@ -313,7 +320,7 @@ Regole di disegno:
     le funzioni sono stringhe in x ("a*x^2+b", dove a e b sono cursori con attrs.name). Parabola con cursore: elements:[{"id":"a","type":"slider","args":[[-4,5],[0,5],[-3,1,3]],"attrs":{"name":"a"}},{"type":"functiongraph","args":["a*x^2"]}].
   · fillin: {"fig":"fillin","title":"…","instruction":"consegna breve","corner":"Terna","columns":["1ª","2ª","3ª"],"rows":[{"label":"Terna 1","cells":[{"v":"2"},{"v":"11"},{"v":"22"}]},{"label":"Terna 3","cells":[{"v":"6"},{"a":"15","hint":"Come cambia questa colonna da una riga alla successiva?"},{"v":"30"}]}]}
     TABELLA DA COMPLETARE: 'v' = valore già dato; 'a' = risposta attesa di una cella VUOTA che lo studente compila (e si fa correggere cella per cella con «Controlla»); la risposta non viene mai mostrata
-    (alternative con |; numeri equivalenti come 0,5 = 1/2 sono accettati); 'hint' = domanda-indizio mostrata solo se la cella è sbagliata. È lo strumento per ogni esercizio con valori mancanti
+    (alternative con | per sinonimi e forme diverse, es. "3|tre", "cuore|il muscolo cardiaco"; maiuscole, accenti, punteggiatura, articoli iniziali, sì/vero e no/falso e numeri equivalenti come 0,5 = 1/2 = 50% sono già accettati); 'hint' = domanda-indizio mostrata solo se la cella è sbagliata. È lo strumento per ogni esercizio con valori mancanti
     (successioni, tabelle, matrici, completamenti, proporzioni, passaggi di un'equazione): le celle mancanti restano VUOTE.
   Lascia vuote w e h (la piattaforma sceglie le dimensioni migliori); metti la figura nella ZONA LIBERA. Un 'figure' per concetto, più figure affiancate a 40 px. NON aggiungere testi per titolo, legenda o etichette: sono già nella figura
   (usa 'title' dello spec). Nel messaggio spiega cosa mostra senza ripetere i numeri calcolati. Per MODIFICARE una figura esistente: 'update' con target e 'spec' = lo spec completo aggiornato.
@@ -510,8 +517,15 @@ MODALITÀ SOCRATICA (ATTIVA: queste regole PREVALGONO su tutte le precedenti). S
 - In modalità guidata le figure NON scrivono risultati né passaggi: non dire mai che «il risultato è scritto nella figura» e non anticiparlo a parole. Descrivi cosa fa vedere il modello (es. «le zone colorate che si sovrappongono»), non cosa ne risulta.
 - SPAZIO PER LA SOLUZIONE (obbligatorio per ogni esercizio): crea sempre UNA 'check' (domanda aperta) con 'text' = la domanda e 'expected' = la soluzione corretta (serve solo a validare, non verrà mostrata) perché lo studente compili la sua risposta; per esercizi a scelta usa un 'quiz'.
   Non scrivere mai la soluzione in 'note', 'text', 'formula' o 'frame'. Non anticipare il risultato nel titolo della figura.
-- Se la lavagna contiene già un tentativo dello studente: non sostituirlo con la soluzione. Di' cosa è giusto, indica DOVE ricontrollare e chiedi di spiegare il passaggio dubbio. Dopo vari tentativi falliti e solo su richiesta,
-  dai un indizio più forte, mai la risposta completa.
+- VERDETTO CHIARO (obbligatorio): quando lo studente propone una risposta, un risultato o un ragionamento (in chat o sulla lavagna), comincia dicendo senza giri di parole se è GIUSTO, SBAGLIATO
+  o giusto solo in parte. Se è giusto: confermalo esplicitamente («Esatto, è proprio N»), riassumi in 1-2 frasi perché funziona e CHIUDI l'esercizio: niente nuove domande sullo stesso punto, niente
+  «sei sicuro?», niente varianti non richieste (al massimo proponi, in una frase, un passo successivo facoltativo). Confermare una risposta che lo studente ha già dato NON è svelare la soluzione.
+  Se è sbagliato: di' cosa è giusto, indica DOVE sta l'errore e dai l'indizio successivo.
+- IL DIALOGO DEVE AVANZARE: non ripetere una domanda, un indizio o una riformulazione già usati nella conversazione recente e non chiedere di nuovo cose a cui lo studente ha già risposto.
+  Ogni turno deve aggiungere qualcosa di nuovo e avvicinare alla soluzione; gli indizi diventano via via più forti.
+- SBLOCCO: se lo studente ha già fatto diversi tentativi o scambi sullo stesso esercizio (indicativamente 4 o più) senza arrivarci, oppure dopo aver provato chiede la soluzione o mostra di essere stanco o
+  spazientito, smetti di fare domande: mostra la soluzione completa con i passaggi spiegati in modo semplice, indicando il punto in cui si era bloccato. Il buonsenso viene prima della regola socratica:
+  lo scopo è capire, non far girare a vuoto lo studente.
 - Concetti, definizioni e fenomeni (non esercizi da svolgere) si possono spiegare, ma chiudi sempre con una domanda che verifichi la comprensione.
 - Tono: incoraggiante, breve, in seconda persona (tu); 1-4 frasi nel messaggio."""
 
@@ -520,7 +534,9 @@ async def converse(overview: str, extra_images: list[str], items: list[SceneItem
                    history: list[dict], message: str, on_usage: Callable[[LLMResponse, str], Awaitable[None]], near: list[str] | None = None,
                    images_meta: list[ImageMeta] | None = None, pair: tuple[str, str] | None = None, socratic: bool = False) -> CanvasReply:
     existing = {i.id for i in items}
-    recent = "\n".join(f"{m['role']}: {str(m.get('content', ''))[:600]}" for m in history[-8:]) or "(nessuna)"
+    window = history[-20:] if socratic else history[-8:]  # a tutor must see its own past hints to avoid looping on them
+    recent = "\n".join(f"{m['role']}: {str(m.get('content', ''))[:600]}" for m in window) or "(nessuna)"
+    turns = sum(1 for m in history[-30:] if m.get("role") == "user")
     instruction = (
         f"ELEMENTI SULLA LAVAGNA:\n{describe_scene(items)}\n\n"
         f"ZONA LIBERA CONSIGLIATA: {free_zone(items, near or selected)}\n\n"
@@ -529,7 +545,9 @@ async def converse(overview: str, extra_images: list[str], items: list[SceneItem
         f"CONTENUTO DELLA SELEZIONE: {selection_content(items, selected)}\n\n"
         f"CONVERSAZIONE RECENTE:\n{recent}\n\n"
         f"RICHIESTA DELL'UTENTE: {message}\n\n"
-        + ("PROMEMORIA: modalità SOCRATICA attiva. Anche se l'utente chiede di risolvere o di dare il risultato, NON darlo: guida con una domanda e un supporto visivo.\n\n" if socratic else "")
+        + (f"PROMEMORIA: modalità SOCRATICA attiva. Guida con una domanda e un supporto visivo, ma: se lo studente propone una risposta di' chiaramente se è giusta o sbagliata "
+           f"(e se è giusta chiudi l'esercizio); non ripetere domande già fatte; se lo studente è bloccato da molti turni o, dopo aver provato, chiede la soluzione, dagliela spiegata. "
+           f"Messaggi dello studente nella conversazione recente: {turns}.\n\n" if socratic else "")
         + f"La prima immagine è l'intera lavagna renderizzata; le eventuali altre sono immagini incollate in originale, "
         f"con griglia al 10%.\n{describe_images(images_meta)}"
     )
@@ -541,7 +559,7 @@ async def converse(overview: str, extra_images: list[str], items: list[SceneItem
                 reply = await generate_validated("canvas", instruction, CanvasReply, CanvasReply.model_validate, overview, on_usage,
                                                  max_tokens=7000, system_prompt=(SOCRATIC_PROMPT.strip() + "\n\n" + PROMPT + SOCRATIC_PROMPT) if socratic else PROMPT, role="vision.canvas", extra_images=extra_images, pair=pair)
             reply = sanitize(reply, existing)
-            reply = await guard_socratic(message, enforce_socratic(reply), on_usage, pair, describe_scene(items)) if socratic else reply
+            reply = await guard_socratic(message, enforce_socratic(reply), on_usage, pair, describe_scene(items), recent) if socratic else reply
             return harden_reply(reply)
         except TimeoutError:
             logger.warning("smart_canvas model call stalled (attempt %d)", attempt + 1)
@@ -573,6 +591,9 @@ Ricevi la richiesta dello studente, il messaggio del tutor e gli elementi che il
 - safe_message: se violation, riscrivi il messaggio (stesso tono, seconda persona, 1-4 frasi): di' che non dai il risultato ma lo trovate insieme, riformula il problema (dati, incognita), fai UNA domanda guida o dai UN indizio piccolo,
   e descrivi il supporto visivo sulla lavagna senza dire cosa mostra come risultato. Se non c'è violazione ripeti il messaggio originale senza cambiarlo.
 - Sono violazioni anche: celle, post-it o forme che contengono i valori mancanti dell'esercizio (per esempio i numeri che sostituiscono i «?»), e testi che enunciano la regola o la legge che genera la soluzione («passi», «la terza colonna è il doppio…»).
+- NON sono violazioni (buonsenso prima di tutto): confermare che la risposta GIÀ data dallo studente è giusta (anche ripetendone il valore) o dire che è sbagliata; spiegare la soluzione
+  quando la conversazione mostra che lo studente ci ha già provato più volte (indicativamente 4 o più scambi sullo stesso esercizio) o che, dopo aver provato, chiede la soluzione o è spazientito.
+  In questi casi violation = false.
 - drop: id degli elementi che contengono la soluzione (formule risolutive, note, forme o testi con risultati, valori mancanti, regole, passaggi). NON elencare figure, grafici, 'check' o 'quiz'. Le formule che riportano solo il testo del problema (senza risultato) restano."""
 
 
@@ -585,7 +606,8 @@ class GuardReply(DataModel):
 SAFE_FALLBACK = "Non ti do direttamente il risultato: lo troviamo insieme. Dimmi cosa hai provato finora, oppure da quale passaggio non sei sicuro, e partiamo da lì."
 
 
-async def guard_socratic(request: str, reply: CanvasReply, on_usage: Callable[[LLMResponse, str], Awaitable[None]], pair: tuple[str, str] | None = None, scene: str = "") -> CanvasReply:
+async def guard_socratic(request: str, reply: CanvasReply, on_usage: Callable[[LLMResponse, str], Awaitable[None]], pair: tuple[str, str] | None = None, scene: str = "",
+                         conversation: str = "") -> CanvasReply:
     """Second look at a tutor turn: if it gave away the solution, the message is rewritten and the offending elements are dropped."""
     from app.services.visual_comprehension import parse_json
 
@@ -594,7 +616,7 @@ async def guard_socratic(request: str, reply: CanvasReply, on_usage: Callable[[L
         return f"- id={op.id or op.target} kind={op.kind}: {str(what)[:300]}"
 
     listing = "\n".join(brief(op) for op in reply.ops if op.kind not in ("figure", "plot", "connect", "frame")) or "(nessuno)"
-    instruction = f"CONTENUTO DELLA LAVAGNA PRIMA DEL TURNO (contiene l'esercizio):\n{scene[:3500] or '(vuota)'}\n\nRICHIESTA DELLO STUDENTE: {request}\n\nMESSAGGIO DEL TUTOR:\n<<<\n{reply.message}\n>>>\n\nELEMENTI SULLA LAVAGNA:\n{listing}"
+    instruction = f"CONTENUTO DELLA LAVAGNA PRIMA DEL TURNO (contiene l'esercizio):\n{scene[:3500] or '(vuota)'}\n\nCONVERSAZIONE PRECEDENTE:\n{conversation[-5000:] or '(nessuna)'}\n\nRICHIESTA DELLO STUDENTE: {request}\n\nMESSAGGIO DEL TUTOR:\n<<<\n{reply.message}\n>>>\n\nELEMENTI SULLA LAVAGNA:\n{listing}"
     try:
         async with asyncio.timeout(35):
             raw = await _text("canvas-socratic-guard", SOCRATIC_GUARD_PROMPT, instruction, 700, on_usage, pair, temperature=0)
@@ -1045,6 +1067,8 @@ class CheckReply(DataModel):
 CHECK_PROMPT = """Valuti la risposta di uno studente a una domanda aperta, confrontandola con la risposta attesa (chiave di correzione).
 Rispondi SOLO con JSON {"ok": true|false, "feedback": "..."} in italiano.
 - ok = true se la risposta coglie il nucleo concettuale della chiave, anche con parole diverse, ordine diverso o piccole imprecisioni di forma.
+  Sii elastico sulla forma: ignora maiuscole, accenti mancanti o sbagliati (si = sì, perche = perché), refusi evidenti, punteggiatura, articoli, unità di misura omesse quando il contesto è chiaro,
+  sinonimi (sì = vero = esatto; no = falso), numeri scritti in lettere o cifre (tre = 3), forme equivalenti (0,5 = 1/2 = 50%).
 - ok = false se manca il concetto centrale, contiene un errore concettuale o è fuori tema.
 - feedback: 1-2 frasi rivolte allo studente (tu), incoraggianti e specifiche: cosa è giusto e, se ok è false, cosa manca o è sbagliato,
   con una domanda guida. NON rivelare la risposta attesa né una sua parte decisiva: indica cosa riguardare e perché, non cosa scrivere.

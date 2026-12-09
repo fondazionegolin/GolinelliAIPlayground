@@ -15,10 +15,13 @@ import BoardLabelsDialog, { type BoardLabel } from './BoardLabelsDialog'
 import BoardSprintsDialog, { type BoardSprint } from './BoardSprintsDialog'
 import BoardTimeline, { formatSprintDates, sprintStatus } from './BoardTimeline'
 import BoardCardDetail from './BoardCardDetail'
+import BoardImportDialog from './BoardImportDialog'
+import { BoardSourceFiles } from './BoardSourceFiles'
 import PresenceAvatars from '@/components/PresenceAvatars'
 import { useResourcePresence } from '@/hooks/useResourcePresence'
 import { AddColumnTile, AssigneePicker, AssigneeStack, Avatar, DescriptionEditor, DescriptionView, assigneeFields, descriptionHasContent, memberKey, type Member } from './BoardCardParts'
 import { tl } from '@/i18n/tl'
+import { apiErrorText } from '@/lib/apiError'
 import { CARD_RANK, TYPE_META, allowedParentTypes, countDescendants, typeOf, type CardType } from './boardHierarchy'
 
 type BoardColumn = { id: string; label: string; hint: string; color: string }
@@ -96,7 +99,6 @@ const FRAMEWORKS = [
   { id: 'kanban', label: 'Kanban', hint: tl("Task operativi in un flusso continuo") },
   { id: 'scrum', label: 'Scrum / Agile', hint: tl("Epic, user story, story point e sprint") },
 ] as const
-const BACKLOG_FILE_ACCEPT = '.pdf,.docx,.pptx,.txt,.md'
 
 type CardDraft = {
   title: string
@@ -152,7 +154,8 @@ export default function BoardManager({ sessionId, isStudent = false }: { session
   const [createMode, setCreateMode] = useState<'ai' | 'blank'>('ai')
   const [aiFramework, setAiFramework] = useState<'kanban' | 'scrum'>('kanban')
   const [aiPrompt, setAiPrompt] = useState('')
-  const [aiFile, setAiFile] = useState<File | null>(null)
+  const [aiFiles, setAiFiles] = useState<File[]>([])
+  const [importOpen, setImportOpen] = useState(false)
   // Agentic hand-off from the support chat: the AI-backlog form opens with the description (and source text) filled in.
   useEffect(() => {
     const handoff = takeHandoff(['boards'])
@@ -262,7 +265,7 @@ export default function BoardManager({ sessionId, isStudent = false }: { session
         })
       }
     } catch (error: any) {
-      if (!silent) toast({ title: tl("Analisi non riuscita"), description: error?.response?.data?.detail || tl("Riprova tra poco."), variant: 'destructive' })
+      if (!silent) toast({ title: tl("Analisi non riuscita"), description: apiErrorText(error, tl("Riprova tra poco.")), variant: 'destructive' })
     } finally {
       setAutoLabeling(false)
     }
@@ -357,17 +360,17 @@ export default function BoardManager({ sessionId, isStudent = false }: { session
       prompt: aiPrompt.trim(),
       title: title.trim(),
       session_id: sessionId,
-      file: aiFile,
+      files: aiFiles,
     }),
     onSuccess: (res) => {
       setTitle('')
       setAiPrompt('')
-      setAiFile(null)
+      setAiFiles([])
       notifyJobsChanged()
       void followBacklogJob(res.data.job_id)
     },
     onError: (error: any) => {
-      toast({ title: tl("Generazione non riuscita"), description: error?.response?.data?.detail || tl("Riprova tra poco."), variant: 'destructive' })
+      toast({ title: tl("Generazione non riuscita"), description: apiErrorText(error, tl("Riprova tra poco.")), variant: 'destructive' })
     },
   })
 
@@ -400,7 +403,7 @@ export default function BoardManager({ sessionId, isStudent = false }: { session
     onError: (error: any) => {
       toast({
         title: tl("Impossibile creare il task"),
-        description: error?.response?.data?.detail || tl("Non hai i permessi per modificare questa board."),
+        description: apiErrorText(error, tl("Non hai i permessi per modificare questa board.")),
         variant: 'destructive',
       })
     },
@@ -431,7 +434,7 @@ export default function BoardManager({ sessionId, isStudent = false }: { session
     },
     onError: (error: any) => {
       queryClient.invalidateQueries({ queryKey: ['board', board!.id] })
-      toast({ title: tl("Spostamento non riuscito"), description: error?.response?.data?.detail || tl("Riprova tra poco."), variant: 'destructive' })
+      toast({ title: tl("Spostamento non riuscito"), description: apiErrorText(error, tl("Riprova tra poco.")), variant: 'destructive' })
     },
   })
 
@@ -447,7 +450,7 @@ export default function BoardManager({ sessionId, isStudent = false }: { session
     onError: (error: any) => {
       toast({
         title: tl("Modifica non salvata"),
-        description: error?.response?.data?.detail || tl("Riprova tra poco."),
+        description: apiErrorText(error, tl("Riprova tra poco.")),
         variant: 'destructive',
       })
     },
@@ -463,7 +466,7 @@ export default function BoardManager({ sessionId, isStudent = false }: { session
     onError: (error: any) => {
       toast({
         title: tl("Impossibile eliminare il task"),
-        description: error?.response?.data?.detail || tl("Riprova tra poco."),
+        description: apiErrorText(error, tl("Riprova tra poco.")),
         variant: 'destructive',
       })
     },
@@ -750,19 +753,10 @@ export default function BoardManager({ sessionId, isStudent = false }: { session
                           placeholder={tl("Descrivi il progetto: obiettivo, destinatari, vincoli, scadenze…")}
                           className="w-full resize-none rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-slate-300"
                         />
-                        <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-dashed border-slate-300 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-600 hover:border-slate-400">
-                          <FileUp className="h-4 w-4 shrink-0" />
-                          <span className="min-w-0 flex-1 truncate">{aiFile ? aiFile.name : tl("Carica un file di progetto (PDF, DOCX, PPTX, TXT, MD)")}</span>
-                          {aiFile && (
-                            <button type="button" onClick={(e) => { e.preventDefault(); setAiFile(null) }} className="rounded p-0.5 text-slate-400 hover:text-slate-700" aria-label={tl("Rimuovi file")}>
-                              <X className="h-3.5 w-3.5" />
-                            </button>
-                          )}
-                          <input type="file" accept={BACKLOG_FILE_ACCEPT} className="sr-only" onChange={(e) => { setAiFile(e.target.files?.[0] || null); e.target.value = '' }} />
-                        </label>
+                        <BoardSourceFiles files={aiFiles} onChange={setAiFiles} />
                         <button
                           type="button"
-                          disabled={(!aiPrompt.trim() && !aiFile) || generateBoard.isPending || Boolean(backlogJob) || (isStudent && !sessionId)}
+                          disabled={(!aiPrompt.trim() && !aiFiles.length) || generateBoard.isPending || Boolean(backlogJob) || (isStudent && !sessionId)}
                           onClick={() => generateBoard.mutate()}
                           className="inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-full border border-transparent bg-[image:var(--selection-active-bg)] px-3 text-sm font-semibold text-[var(--selection-active-text)] disabled:cursor-not-allowed disabled:opacity-40"
                         >
@@ -850,6 +844,9 @@ export default function BoardManager({ sessionId, isStudent = false }: { session
                 />
                 {board.can_edit && viewMode === 'board' && (
                   <ToolbarButton icon={<ListChecks />} label={tl("Seleziona")} active={selectMode} aria-pressed={selectMode} onClick={() => (selectMode ? exitSelectMode() : setSelectMode(true))} />
+                )}
+                {board.can_edit && (
+                  <ToolbarButton icon={<FileUp />} label={tl("Importa")} title={tl("Importa task da foto di post-it, lavagne o documenti")} onClick={() => setImportOpen(true)} />
                 )}
                 {board.me && (
                   <ToolbarButton icon={<UserRound />} label={tl("I miei task")} active={mineOnly} aria-pressed={mineOnly} onClick={() => setMineOnly((value) => !value)} />
@@ -1169,6 +1166,9 @@ export default function BoardManager({ sessionId, isStudent = false }: { session
           onClose={() => setOpenCardId(null)}
         />
       )}
+      {importOpen && board?.can_edit && (
+        <BoardImportDialog boardId={board.id} columns={columns} labels={labels} onClose={() => setImportOpen(false)} />
+      )}
       {shareOpen && board?.can_manage && (
         <BoardShareDialog
           board={board}
@@ -1176,7 +1176,7 @@ export default function BoardManager({ sessionId, isStudent = false }: { session
           isStudent={isStudent}
           onClose={() => setShareOpen(false)}
           onBoardPatch={(patch) => updateBoard.mutate(patch, {
-            onError: (error: any) => toast({ title: tl("Modifica non salvata"), description: error?.response?.data?.detail || tl("Riprova tra poco."), variant: 'destructive' }),
+            onError: (error: any) => toast({ title: tl("Modifica non salvata"), description: apiErrorText(error, tl("Riprova tra poco.")), variant: 'destructive' }),
           })}
           boardPatchPending={updateBoard.isPending}
         />
@@ -1190,7 +1190,7 @@ export default function BoardManager({ sessionId, isStudent = false }: { session
           onClose={() => setSprintsOpen(false)}
           onSave={(next, automatic) => updateBoard.mutate({ sprints: next, auto_sprint_weekly: automatic }, {
             onSuccess: () => setSprintsOpen(false),
-            onError: (error: any) => toast({ title: tl("Sprint non salvati"), description: error?.response?.data?.detail || tl("Riprova tra poco."), variant: 'destructive' }),
+            onError: (error: any) => toast({ title: tl("Sprint non salvati"), description: apiErrorText(error, tl("Riprova tra poco.")), variant: 'destructive' }),
           })}
         />
       )}

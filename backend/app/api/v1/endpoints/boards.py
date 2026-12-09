@@ -1,4 +1,5 @@
 from typing import Annotated, Optional
+import asyncio
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 import json
@@ -1206,7 +1207,7 @@ async def create_cards_bulk(
     valid_columns = {c["id"] for c in columns}
     actor_name = _actor_name(actor)
     created: list[BoardCard] = []
-    for idx, item in enumerate(body.cards[:30]):
+    for idx, item in enumerate(body.cards[:40]):
         if not item.title.strip():
             continue
         column_id = item.column_id or columns[0]["id"]
@@ -1245,6 +1246,10 @@ def _backlog_system_prompt(framework: str) -> str:
         "evento: Logistica, Comunicazione, Budget, Fornitori, Programma). "
         "Ogni item deve avere da 1 a 3 etichette scelte SOLO tra quelle create. "
         "Priorità: alta, media o bassa. Titoli brevi e azionabili, descrizioni concrete (max 3 frasi). "
+        "Se la fonte contiene già post-it, schede o task scritti (per esempio la trascrizione della foto di una lavagna), OGNI post-it o task "
+        "diventa un item con lo stesso contenuto (titolo ripulito, senza inventarne il senso); la colonna in cui stava (Da fare, In corso, "
+        "Revisione, Fatto…) decide il campo column quando corrisponde a una colonna del framework. Aggiungi altri item solo se la richiesta lo chiede "
+        "o se servono a completare un progetto descritto solo a parole. "
     )
     if framework == "scrum":
         rules = (
@@ -1273,18 +1278,134 @@ def _backlog_system_prompt(framework: str) -> str:
     return common + rules + schema
 
 
-async def _extract_upload_text(upload: UploadFile) -> str:
-    file_bytes = await upload.read()
-    if len(file_bytes) > 15 * 1024 * 1024:
-        raise HTTPException(status_code=413, detail="File troppo grande (max 15 MB)")
+SOURCE_MAX_BYTES = 15 * 1024 * 1024
+SOURCE_MAX_FILES = 8
+SOURCE_MAX_PICTURES = 8  # photos + rendered PDF pages read by the vision model, per request
+PDF_SCAN_TEXT_CHARS = 200  # a PDF page with less text than this is read as a picture (scans, photos, slides as images)
+
+TRANSCRIBE_PROMPT = (
+    "Questa immagine fa parte del materiale di un progetto (foto di una lavagna, post-it, lista di task, appunti, schema, pagina scansionata). "
+    "Trascrivi in italiano TUTTO il testo utile, fedelmente, senza inventare nulla. "
+    "Se ci sono post-it, schede o task: elenca ciascuno su una riga come «- [colonna o gruppo] testo (colore)», mantenendo i raggruppamenti visibili "
+    "(colonne come Da fare / In corso / Fatto, aree della lavagna, colori dei post-it, frecce o dipendenze). "
+    "Se è uno schema o un diagramma descrivi le parti e i collegamenti. Se un testo è illeggibile scrivi [illeggibile]. Solo la trascrizione, niente commenti."
+)
+
+
+def _downscale_png(data: bytes, max_side: int = 1800) -> tuple[bytes, str]:
+    """Photos from a phone are large: shrink them before the vision call (same detail, fewer tokens)."""
     try:
-        text, *_ = await DocumentProcessor()._extract_content(file_bytes, upload.filename or "", upload.content_type or "", [])
+        from PIL import Image, ImageOps
+        import io
+        img = ImageOps.exif_transpose(Image.open(io.BytesIO(data)))
+        img.thumbnail((max_side, max_side))
+        if img.mode not in ("RGB", "L"):
+            img = img.convert("RGB")
+        out = io.BytesIO()
+        img.save(out, format="JPEG", quality=85)
+        return out.getvalue(), "image/jpeg"
+    except Exception:
+        return data, f"image/{_sniff_image(data) or 'png'}".replace("jpg", "jpeg")
+
+
+def _pdf_picture_pages(data: bytes, budget: int) -> list[tuple[int, bytes]]:
+    """Pages of a PDF whose content lives in pictures (scans, photographed post-its, image slides) rendered as PNG."""
+    try:
+        import fitz
+    except ImportError:
+        return []
+    out: list[tuple[int, bytes]] = []
+    with fitz.open(stream=data, filetype="pdf") as doc:
+        for idx, page in enumerate(doc):
+            if len(out) >= budget:
+                break
+            text_len = len((page.get_text() or "").strip())
+            if text_len >= PDF_SCAN_TEXT_CHARS and not page.get_images():
+                continue
+            if text_len >= PDF_SCAN_TEXT_CHARS * 4:
+                continue  # text-heavy page with a decorative picture: the text is enough
+            out.append((idx + 1, page.get_pixmap(matrix=fitz.Matrix(1.6, 1.6)).tobytes("png")))
+    return out
+
+
+async def _transcribe_picture(db: AsyncSession, actor: StudentOrTeacher, data: bytes, label: str) -> str:
+    import base64
+    from app.services import model_roles
+
+    picture, mime = await asyncio.to_thread(_downscale_png, data)
+    try:
+        response = await LLMService().generate(
+            messages=[{"role": "user", "content": [
+                {"type": "text", "text": TRANSCRIBE_PROMPT},
+                {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{base64.b64encode(picture).decode()}"}},
+            ]}],
+            provider=model_roles.provider_for("vision"),
+            model=model_roles.model_for("vision"),
+            temperature=0.1,
+            max_tokens=1800,
+            allow_web_search=False,
+        )
     except Exception as exc:
-        logger.warning("Board backlog: cannot extract %s: %s", upload.filename, exc)
-        text = ""
-    if not text.strip():
-        raise HTTPException(status_code=400, detail="Impossibile leggere il file: usa PDF, DOCX, PPTX, TXT o MD")
-    return text
+        logger.warning("Board source: cannot read picture %s: %s", label, exc)
+        return ""
+    await _track_llm_usage(db, actor, response, "board_backlog_generate")
+    return (response.content or "").strip()
+
+
+async def _upload_payloads(uploads: list[UploadFile]) -> list[tuple[str, str, bytes]]:
+    """Bytes of the uploaded sources, read inside the request (the files are gone once it ends)."""
+    out = []
+    for upload in uploads[:SOURCE_MAX_FILES]:
+        name = upload.filename or "file"
+        data = await upload.read()
+        if len(data) > SOURCE_MAX_BYTES:
+            raise HTTPException(status_code=413, detail=f"«{name}» è troppo grande (max 15 MB)")
+        out.append((name, upload.content_type or "", data))
+    return out
+
+
+async def _read_sources(db: AsyncSession, actor: StudentOrTeacher, uploads: list[tuple[str, str, bytes]]) -> list[str]:
+    """Text of every uploaded source: documents are extracted, photos and the picture pages of PDFs are transcribed
+    by the vision model (post-its, whiteboards, handwritten task lists, scans)."""
+    parts: list[str] = []
+    pictures_left = SOURCE_MAX_PICTURES
+    unreadable: list[str] = []
+    for name, content_type, data in uploads:
+        if _sniff_image(data):
+            if pictures_left <= 0:
+                continue
+            pictures_left -= 1
+            text = await _transcribe_picture(db, actor, data, name)
+            if text:
+                parts.append(f"Immagine «{name}» (trascrizione):\n{text}")
+            else:
+                unreadable.append(name)
+            continue
+        try:
+            text, *_ = await DocumentProcessor()._extract_content(data, name, content_type, [])
+        except Exception as exc:
+            logger.warning("Board backlog: cannot extract %s: %s", name, exc)
+            text = ""
+        pages: list[str] = []
+        if name.lower().endswith(".pdf") or content_type == "application/pdf":
+            try:
+                rendered = await asyncio.to_thread(_pdf_picture_pages, data, pictures_left)
+            except Exception as exc:
+                logger.warning("Board backlog: cannot render %s: %s", name, exc)
+                rendered = []
+            pictures_left -= len(rendered)
+            for number, png in rendered:
+                seen = await _transcribe_picture(db, actor, png, f"{name} p.{number}")
+                if seen:
+                    pages.append(f"[Pagina {number}, contenuto visivo]\n{seen}")
+        body = "\n\n".join(part for part in [text.strip(), *pages] if part)
+        if body:
+            parts.append(f"Documento di progetto «{name}»:\n{body}")
+        else:
+            unreadable.append(name)
+    if unreadable and not parts:
+        raise HTTPException(status_code=400, detail=f"Non riesco a leggere {', '.join('«' + n + '»' for n in unreadable)}: usa PDF, DOCX, PPTX, TXT, MD o immagini PNG/JPG")
+    return parts
 
 
 async def _generate_backlog_board(
@@ -1403,8 +1524,9 @@ async def generate_board(
     title: Annotated[str, Form()] = "",
     session_id: Annotated[Optional[str], Form()] = None,
     file: Annotated[Optional[UploadFile], File()] = None,
+    files: Annotated[list[UploadFile], File()] = [],
 ):
-    """Create a board with an AI task breakdown from a prompt and/or a project file.
+    """Create a board with an AI task breakdown from a prompt and/or project files (documents, PDFs, photos of post-its).
     Runs as a background job (survives page changes): returns the job id to follow."""
     if actor.is_student and not await _student_boards_enabled(db, actor):
         raise HTTPException(status_code=403, detail="Modulo board non abilitato")
@@ -1412,20 +1534,24 @@ async def generate_board(
     source_parts = []
     if prompt.strip():
         source_parts.append(f"Richiesta:\n{prompt.strip()[:6000]}")
-    if file is not None and file.filename:
-        source_parts.append(f"Documento di progetto ({file.filename}):\n{(await _extract_upload_text(file))[:MAX_SOURCE_CHARS]}")
-    if not source_parts:
+    uploads = [u for u in [file, *(files or [])] if u is not None and u.filename]
+    if not source_parts and not uploads:
         raise HTTPException(status_code=400, detail="Descrivi il progetto o carica un file")
     board_session_id = await _resolve_create_session(db, actor, session_id)
     await _require_credits(db, actor, estimated_cost=0.01)
+    payloads = await _upload_payloads(uploads)
 
     request_title = title
-    source_label = prompt.strip()[:300] or (file.filename if file is not None and file.filename else "")
+    source_label = prompt.strip()[:300] or ", ".join(u.filename or "" for u in uploads)[:300]
 
     async def work(ctx: background_jobs.JobContext) -> dict:
-        await ctx.progress(0.1, "Analisi del progetto e scomposizione in task…", force=True)
         async with AsyncSessionLocal() as job_db:
-            board = await _generate_backlog_board(job_db, actor, framework, source_parts, request_title, board_session_id)
+            parts = list(source_parts)
+            if payloads:
+                await ctx.progress(0.05, "Lettura dei file (testo, immagini, pagine scansionate)…", force=True)
+                parts.append("\n\n".join(await _read_sources(job_db, actor, payloads))[:MAX_SOURCE_CHARS])
+            await ctx.progress(0.3, "Analisi del progetto e scomposizione in task…", force=True)
+            board = await _generate_backlog_board(job_db, actor, framework, parts, request_title, board_session_id)
         return {"board_id": board["id"], "title": board["title"], "cards": len(board.get("cards") or [])}
 
     job_id = await background_jobs.start_task_job(
@@ -1438,6 +1564,65 @@ async def generate_board(
         work=work,
     )
     return {"job_id": str(job_id)}
+
+
+@router.post("/{board_id}/ai/import")
+async def board_ai_import(
+    board_id: str,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    actor: Annotated[StudentOrTeacher, Depends(get_student_or_teacher)],
+    files: Annotated[list[UploadFile], File()],
+    prompt: Annotated[str, Form()] = "",
+):
+    """Tasks proposed from photos (post-its, whiteboards, handwritten lists) or documents, for the board's columns.
+    Nothing is created here: the learner reviews the proposal and adds it with /cards/bulk."""
+    board, share = await _get_board_for_actor(db, board_id, actor)
+    if not _can_edit_board(board, actor, share):
+        raise HTTPException(status_code=403, detail="Modifica non consentita")
+    payloads = await _upload_payloads([u for u in files if u.filename])
+    if not payloads:
+        raise HTTPException(status_code=400, detail="Carica almeno un'immagine o un documento")
+    await _require_credits(db, actor, estimated_cost=0.01)
+    source = "\n\n".join(await _read_sources(db, actor, payloads))[:MAX_SOURCE_CHARS]
+    columns = _normalize_columns(board.columns_json)
+    labels = _normalize_labels(board.labels_json)
+    system = (
+        "Trasformi materiale di progetto in task di una board. Rispondi SOLO con JSON valido: "
+        '{"tasks":[{"title":"...","description":"...","column_id":"...","labels":["nome etichetta"]}]}. '
+        "Se il materiale contiene post-it, schede o task già scritti, OGNI post-it o task diventa esattamente un task con lo stesso contenuto "
+        "(titolo breve ripulito, eventuali dettagli in description), senza inventarne altri né accorparli. "
+        "column_id: la colonna della board che corrisponde a dove stava il post-it (Da fare, In corso, Fatto…), altrimenti la prima. "
+        f"Colonne: {json.dumps([{'id': c['id'], 'label': c['label']} for c in columns], ensure_ascii=False)}. "
+        f"Etichette disponibili (usa solo queste, anche nessuna): {json.dumps([l['name'] for l in labels], ensure_ascii=False)}. "
+        "Se il materiale è un documento descrittivo senza task espliciti, estrai da 5 a 20 task operativi. Massimo 40 task, in italiano."
+    )
+    user = (f"Indicazioni: {prompt.strip()[:1500]}\n\n" if prompt.strip() else "") + f"Materiale:\n{source}"
+    try:
+        response = await LLMService().generate(messages=[{"role": "user", "content": user}], system_prompt=system,
+                                               temperature=0.2, max_tokens=5000, allow_web_search=False)
+        await _track_llm_usage(db, actor, response, "board_ai_chat", board.id)
+        data = extract_json(response.content or "")
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.warning("Board import failed: %s", exc)
+        raise HTTPException(status_code=502, detail="Non sono riuscito a ricavare i task, riprova")
+    valid = {c["id"] for c in columns}
+    label_by_name = {l["name"].lower(): l["id"] for l in labels}
+    tasks = []
+    for task in (data.get("tasks") if isinstance(data, dict) else None) or []:
+        if not isinstance(task, dict) or not str(task.get("title") or "").strip():
+            continue
+        col = str(task.get("column_id") or "")
+        tasks.append({
+            "title": str(task["title"]).strip()[:220],
+            "description": str(task.get("description") or "").strip()[:2000],
+            "column_id": col if col in valid else columns[0]["id"],
+            "labels": [label_by_name[str(n).strip().lower()] for n in (task.get("labels") or []) if str(n).strip().lower() in label_by_name][:3],
+        })
+        if len(tasks) >= 40:
+            break
+    return {"tasks": tasks, "source_chars": len(source)}
 
 
 @router.post("/{board_id}/ai/chat")

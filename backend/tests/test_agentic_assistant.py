@@ -3,7 +3,7 @@ import pytest
 from app.services.agentic_assistant import (
     BlueprintError, catalog_for_llm, catalog_text, compile_blueprint, estimate_cost, infer_columns, lint_graph,
 )
-from app.services.agentic_runtime import validate_graph
+from app.services.agentic_runtime import _repeat_until, validate_graph
 
 IMAGE_LOOP = {
     "title": "Galleria fantasy",
@@ -58,6 +58,16 @@ def test_image_dialogue_connects_to_message_trigger_without_copying_base64():
     blueprint["steps"].pop(3)
     bad_loop = compile_blueprint(blueprint, stamp=1)
     assert any(issue["severity"] == "error" and "fa scattare sempre" in issue["message"] for issue in bad_loop["issues"])
+
+
+@pytest.mark.asyncio
+async def test_repeat_without_condition_stops_at_attempt_limit():
+    config = {"mode": "sempre", "max_attempts": 2}
+    state = {}
+    first, *_ = await _repeat_until({"value": "Immagine pronta"}, config, state, "loop")
+    second, *_ = await _repeat_until({"value": "Immagine pronta"}, config, state, "loop")
+    assert first["repeat"] == "Immagine pronta" and first["ok"] is None
+    assert second["exhausted"] == "Immagine pronta" and second["repeat"] is None
 
 
 def test_layout_flows_left_to_right():

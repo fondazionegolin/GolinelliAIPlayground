@@ -156,6 +156,14 @@ class CodingProjectResponse(BaseModel):
     current_version_id: Optional[UUID]
     visibility: str
     thumbnail: Optional[str] = None
+    # Teacher lists only: where the project lives (session title / class name)
+    session_title: Optional[str] = None
+    class_name: Optional[str] = None
+    # Library ⋮ menu: where the project can be reached on the web
+    publication_url: Optional[str] = None
+    platform_id: Optional[UUID] = None
+    platform_active: Optional[bool] = None
+    source_share_url: Optional[str] = None
     created_at: datetime
     updated_at: datetime
 

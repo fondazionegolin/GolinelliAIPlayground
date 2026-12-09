@@ -145,12 +145,14 @@ export const agenticApi = {
   deleteWorkflow: (workflowId: string) => api.delete(`/agentic/workflows/${workflowId}`),
   duplicateWorkflow: (workflowId: string) => api.post(`/agentic/workflows/${workflowId}/duplicate`),
   createRun: (workflowId: string, inputs: Record<string, unknown> = {}, sessionId?: string, signal?: AbortSignal, background = false) =>
-    api.post(`/agentic/workflows/${workflowId}/runs`, { inputs, session_id: sessionId || null, background }, { signal }),
+    api.post(`/agentic/workflows/${workflowId}/runs`, { inputs, session_id: sessionId || null, background }, { signal, params: background ? { studio: true } : undefined }),
   listRuns: (workflowId: string) => api.get(`/agentic/workflows/${workflowId}/runs`),
-  getRun: (runId: string) => api.get(`/agentic/runs/${runId}`),
+  getRun: (runId: string, signal?: AbortSignal) => api.get(`/agentic/runs/${runId}`, { signal, params: { studio: true } }),
+  getRunImage: (runId: string, nodeRunId: string, signal: AbortSignal) =>
+    api.get<Blob>(`/agentic/runs/${runId}/nodes/${nodeRunId}/image`, { signal, responseType: 'blob' }),
   provideInput: (runId: string, content: string, signal?: AbortSignal, background = false) =>
-    api.post(`/agentic/runs/${runId}/input`, { content, background }, { signal }),
-  stopRun: (runId: string) => api.post(`/agentic/runs/${runId}/stop`),
+    api.post(`/agentic/runs/${runId}/input`, { content, background }, { signal, params: background ? { studio: true } : undefined }),
+  stopRun: (runId: string) => api.post(`/agentic/runs/${runId}/stop`, undefined, { params: { studio: true } }),
   listDatasets: () => api.get('/agentic/datasets'),
   createDataset: (data: { title: string; table: Record<string, unknown> }) => api.post('/agentic/datasets', data),
   deleteDataset: (datasetId: string) => api.delete(`/agentic/datasets/${datasetId}`),
@@ -252,8 +254,11 @@ export const studentApi = {
 export const codingApi = {
   listBriefs: (sessionId?: string) =>
     api.get('/coding/briefs', { params: sessionId ? { session_id: sessionId } : undefined }),
-  listProjects: (sessionId?: string) =>
-    api.get('/coding/projects', { params: sessionId ? { session_id: sessionId } : undefined }),
+  listProjects: (sessionId?: string, scope?: 'mine') =>
+    api.get('/coding/projects', { params: scope ? { scope } : sessionId ? { session_id: sessionId } : undefined }),
+  /** Teacher: independent copies of a project in other classes / sessions (optionally announced in their class chat). */
+  copyProjectToSessions: (projectId: string, sessionIds: string[], shareWithClass = false) =>
+    api.post(`/coding/projects/${projectId}/copy-to-sessions`, { session_ids: sessionIds, share_with_class: shareWithClass }),
   getTeam: (projectId: string) => api.get(`/coding/projects/${projectId}/team`),
   listCollaborators: (projectId: string) => api.get(`/coding/projects/${projectId}/collaborators`),
   replaceCollaborators: (projectId: string, studentIds: string[]) =>
@@ -337,6 +342,11 @@ export const codingApi = {
     api.post(`/coding/projects/${projectId}/pull-upstream`),
   publishProject: (projectId: string) =>
     api.post(`/coding/projects/${projectId}/publish`),
+  /** Take the public site offline (and switch off a platform); publishing again restores the same link. */
+  unpublishProject: (projectId: string) => api.post(`/coding/projects/${projectId}/unpublish`),
+  /** Undo «Condividi con la classe». */
+  hideProjectFromClass: (projectId: string) => api.post(`/coding/projects/${projectId}/hide-from-class`),
+  deleteProject: (projectId: string) => api.delete(`/coding/projects/${projectId}`),
   getSourceShare: (projectId: string) => api.get(`/coding/projects/${projectId}/source-share`),
   updateSourceShare: (projectId: string, data: { enabled?: boolean; refresh?: boolean; regenerate?: boolean }) =>
     api.put(`/coding/projects/${projectId}/source-share`, data),
@@ -2051,13 +2061,13 @@ export const boardsApi = {
     visibility?: 'private' | 'session_shared'
     students_can_edit?: boolean
   }) => api.post('/boards', data),
-  generate: (data: { framework: 'scrum' | 'kanban'; prompt?: string; title?: string; session_id?: string; file?: File | null }) => {
+  generate: (data: { framework: 'scrum' | 'kanban'; prompt?: string; title?: string; session_id?: string; files?: File[] }) => {
     const form = new FormData()
     form.append('framework', data.framework)
     if (data.prompt) form.append('prompt', data.prompt)
     if (data.title) form.append('title', data.title)
     if (data.session_id) form.append('session_id', data.session_id)
-    if (data.file) form.append('file', data.file)
+    for (const file of data.files || []) form.append('files', file)
     return api.post<{ job_id: string }>('/boards/generate', form, { headers: { 'Content-Type': 'multipart/form-data' }, timeout: 60000 })
   },
   get: (id: string) => api.get(`/boards/${id}`),
@@ -2084,7 +2094,7 @@ export const boardsApi = {
     api.put(`/boards/${id}/shares`, data),
   createCard: (boardId: string, data: BoardCardFields & { title: string }) =>
     api.post(`/boards/${boardId}/cards`, data),
-  createCardsBulk: (boardId: string, data: { cards: { title: string; description?: string; column_id?: string; color?: string }[] }) =>
+  createCardsBulk: (boardId: string, data: { cards: { title: string; description?: string; column_id?: string; color?: string; labels?: string[] }[] }) =>
     api.post(`/boards/${boardId}/cards/bulk`, data),
   updateCard: (boardId: string, cardId: string, data: BoardCardFields) =>
     api.patch(`/boards/${boardId}/cards/${cardId}`, data),
@@ -2092,6 +2102,13 @@ export const boardsApi = {
     api.delete(`/boards/${boardId}/cards/${cardId}`),
   aiChat: (boardId: string, data: { message: string; history?: { role: string; content: string }[]; generate_tasks?: boolean }) =>
     api.post(`/boards/${boardId}/ai/chat`, data),
+  /** Tasks proposed from photos of post-its/whiteboards or documents (nothing is created until createCardsBulk). */
+  importFromFiles: (boardId: string, files: File[], prompt?: string) => {
+    const form = new FormData()
+    for (const file of files) form.append('files', file)
+    if (prompt) form.append('prompt', prompt)
+    return api.post<{ tasks: { title: string; description: string; column_id: string; labels: string[] }[] }>(`/boards/${boardId}/ai/import`, form, { headers: { 'Content-Type': 'multipart/form-data' }, timeout: 180000 })
+  },
   /** A picture pasted into a task description; returns its public URL. */
   uploadImage: (boardId: string, file: File) => {
     const form = new FormData()
@@ -2316,8 +2333,9 @@ export interface CalendarShareTargets {
 
 export const liveInteractionApi = {
   // Teacher
-  list: (sessionId: string) =>
-    api.get('/teacher/live-interactions', { params: { session_id: sessionId } }),
+  /** One session's activities, or every activity of the teacher (all classes and sessions) when omitted. */
+  list: (sessionId?: string | null) =>
+    api.get('/teacher/live-interactions', { params: sessionId ? { session_id: sessionId } : undefined }),
   create: (data: { session_id: string; title: string; slides_json: object[] }) =>
     api.post('/teacher/live-interactions', data),
   createFromTeacherbot: (data: {

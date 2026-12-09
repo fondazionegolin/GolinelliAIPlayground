@@ -18,7 +18,7 @@ from app.core.database import get_db
 from app.core.security import create_student_join_token, generate_join_code
 from app.core.permissions import teacher_can_access_session
 from app.models.live_interaction import LiveEscapeParticipant, LiveInteraction, LiveInteractionResponse
-from app.models.session import Session, SessionStudent
+from app.models.session import Class, Session, SessionStudent
 from app.models.teacherbot import Teacherbot
 from app.models.tenant import Tenant
 from app.models.user import User
@@ -322,20 +322,36 @@ def _public_escape_state(li: LiveInteraction, participant: LiveEscapeParticipant
 
 @teacher_router.get("/live-interactions")
 async def list_live_interactions(
-    session_id: str,
     db: Annotated[AsyncSession, Depends(get_db)],
     teacher: Annotated[User, Depends(get_current_teacher)],
+    session_id: str | None = None,
 ):
-    if not await teacher_can_access_session(db, teacher, UUID(session_id)):
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Session not found")
+    """One session's activities, or (no session_id) every activity this teacher created, in all classes and sessions."""
+    if session_id:
+        if not await teacher_can_access_session(db, teacher, UUID(session_id)):
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Session not found")
+        condition = LiveInteraction.session_id == UUID(session_id)
+    else:
+        condition = LiveInteraction.created_by == teacher.id
     rows = (await db.execute(
         select(LiveInteraction)
-        .where(LiveInteraction.session_id == UUID(session_id))
+        .where(condition)
         .order_by(LiveInteraction.created_at.desc())
     )).scalars().all()
+    places: dict = {}
+    if rows:
+        place_rows = await db.execute(
+            select(Session.id, Session.title, Class.name)
+            .outerjoin(Class, Class.id == Session.class_id)
+            .where(Session.id.in_({li.session_id for li in rows}))
+        )
+        places = {row[0]: (row[1], row[2]) for row in place_rows.all()}
     return [
         {
             "id": str(li.id),
+            "session_id": str(li.session_id),
+            "session_title": places.get(li.session_id, (None, None))[0],
+            "class_name": places.get(li.session_id, (None, None))[1],
             "title": li.title,
             "interaction_type": li.interaction_type,
             "teacherbot_id": str(li.teacherbot_id) if li.teacherbot_id else None,

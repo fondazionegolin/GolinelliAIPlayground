@@ -1,5 +1,5 @@
 import { SearchPill } from '@/design/primitives/SearchPill'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { Button, Select } from '@/design'
 import LiveSlidePreview, { KIND_META, slideKind, slideText, type PreviewSlide } from '@/components/live/LiveSlidePreview'
@@ -17,6 +17,10 @@ export interface LiveSessionItem {
   public_enabled?: boolean
   started_at?: string | null
   updated_at?: string | null
+  /** Where it lives (teacher «Tutti i miei» view). */
+  session_id?: string
+  session_title?: string | null
+  class_name?: string | null
 }
 
 /** Draft escape room whose public lobby is still open: students can be waiting in it. */
@@ -117,7 +121,7 @@ function ItemMenu({ item, actions }: { item: LiveSessionItem; actions: Actions }
     { label: 'Report', icon: FileBarChart2, run: () => actions.onOpen(item), hidden: item.status === 'DRAFT' || item.status === 'CLOSED' },
     { label: tl("Scarica report PDF"), icon: FileBarChart2, run: () => actions.onDownloadReport(item), hidden: item.status !== 'CLOSED' },
     { label: isOpenLobby(item) ? tl("Chiudi lobby") : tl("Concludi per tutti"), icon: Square, run: () => actions.onEnd(item), danger: true, hidden: !isPending(item) },
-    { label: tl("Duplica"), icon: Copy, run: () => actions.onDuplicate(item) },
+    { label: tl("Duplica in una classe o sessione…"), icon: Copy, run: () => actions.onDuplicate(item) },
     { label: tl("Elimina"), icon: Trash2, run: () => actions.onDelete(item), danger: true, hidden: item.status === 'ACTIVE' },
   ]
   return (
@@ -165,7 +169,7 @@ function summary(item: LiveSessionItem) {
 }
 
 /** Explorer card: cover with the topic emblem, title and one line of content. Everything else lives in the detail. */
-function Card({ item, actions, onOpen }: { item: LiveSessionItem; actions: Actions; onOpen: (item: LiveSessionItem) => void }) {
+function Card({ item, actions, onOpen, showPlace }: { item: LiveSessionItem; actions: Actions; onOpen: (item: LiveSessionItem) => void; showPlace?: boolean }) {
   const { Icon, color, label } = sessionEmblem(item)
   const active = item.status === 'ACTIVE' || isOpenLobby(item)
   return (
@@ -174,9 +178,16 @@ function Card({ item, actions, onOpen }: { item: LiveSessionItem; actions: Actio
         <div className="relative aspect-video overflow-hidden" style={{ background: `linear-gradient(135deg, ${color} 0%, ${color}b3 55%, ${color}66 100%)` }}>
           <Icon className="absolute -bottom-6 -right-4 h-36 w-36 text-white/20" strokeWidth={1.2} aria-hidden />
           <span className="ds-squircle absolute bottom-4 left-4 flex h-12 w-12 items-center justify-center bg-white/20 text-white" aria-hidden><Icon className="h-6 w-6" strokeWidth={1.7} /></span>
-          <span className={`absolute left-3 top-3 flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[10px] font-semibold text-white ${active ? 'bg-emerald-600' : 'bg-black/55'}`}>
-            {active && <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-white" />}
-            {item.status === 'ACTIVE' ? tl("In corso") : isOpenLobby(item) ? tl("Lobby aperta") : item.status === 'CLOSED' ? tl("Conclusa") : tl("Bozza")}
+          <span className="absolute left-3 top-3 flex max-w-[80%] flex-wrap gap-1.5">
+            <span className={`flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[10px] font-semibold text-white ${active ? 'bg-emerald-600' : 'bg-black/55'}`}>
+              {active && <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-white" />}
+              {item.status === 'ACTIVE' ? tl("In corso") : isOpenLobby(item) ? tl("Lobby aperta") : item.status === 'CLOSED' ? tl("Conclusa") : tl("Bozza")}
+            </span>
+            {showPlace && (item.class_name || item.session_title) && (
+              <span className="max-w-full truncate rounded-full bg-black/55 px-2.5 py-1 text-[10px] font-semibold text-white" title={[item.class_name, item.session_title].filter(Boolean).join(' · ')}>
+                {[item.class_name, item.session_title].filter(Boolean).join(' · ')}
+              </span>
+            )}
           </span>
         </div>
         <div className="px-4 pb-4 pt-3">
@@ -267,7 +278,14 @@ type TypeFilter = 'all' | 'slides' | 'escape_room'
 type SortKey = 'recent' | 'oldest' | 'name'
 
 /** Live activities of a session, laid out like the Video Lab library: one filter row, clean cards on a darker well; details open on click. */
-export default function LiveSessionList({ items, ...actions }: { items: LiveSessionItem[]; onNew?: () => void } & Actions) {
+export default function LiveSessionList({ items, filters, showPlace, ...actions }: {
+  items: LiveSessionItem[]
+  onNew?: () => void
+  /** Extra filters beside the search (teacher scope «Questa sessione / Tutti i miei»). */
+  filters?: ReactNode
+  /** Show class · session on each card (items from several sessions). */
+  showPlace?: boolean
+} & Actions) {
   const [query, setQuery] = useState('')
   const [status, setStatus] = useState<StatusFilter>('all')
   const [type, setType] = useState<TypeFilter>('all')
@@ -287,7 +305,7 @@ export default function LiveSessionList({ items, ...actions }: { items: LiveSess
     const list = items.filter((item) =>
       (status === 'all' || item.status === status) &&
       (type === 'all' || (item.interaction_type ?? 'slides') === type) &&
-      (!needle || item.title.toLowerCase().includes(needle) || sessionEmblem(item).label.toLowerCase().includes(needle) || contentText(item).toLowerCase().includes(needle)))
+      (!needle || item.title.toLowerCase().includes(needle) || `${item.class_name || ''} ${item.session_title || ''}`.toLowerCase().includes(needle) || sessionEmblem(item).label.toLowerCase().includes(needle) || contentText(item).toLowerCase().includes(needle)))
     const time = (i: LiveSessionItem) => new Date(i.created_at).getTime()
     return list.sort((a, b) => sort === 'name' ? a.title.localeCompare(b.title, 'it') : sort === 'oldest' ? time(a) - time(b) : time(b) - time(a))
   }, [items, query, status, type, sort])
@@ -302,6 +320,7 @@ export default function LiveSessionList({ items, ...actions }: { items: LiveSess
     <div className="space-y-5">
       <div className="flex flex-wrap items-center gap-3">
         <SearchPill value={query} placeholder={tl("Cerca per titolo, argomento o domanda")} aria-label={tl("Cerca sessioni")} onValueChange={setQuery} className="w-full sm:w-80" />
+        {filters}
         <div className="flex flex-wrap items-center gap-1" role="group" aria-label={tl("Filtra per stato")}>
           {chips.map(([id, label]) => (
             <button key={id} type="button" onClick={() => setStatus(id)} aria-pressed={status === id}
@@ -339,7 +358,7 @@ export default function LiveSessionList({ items, ...actions }: { items: LiveSess
 
       {ordered.length > 0 ? (
         <div className="ds-well grid gap-5 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
-          {ordered.map((item) => <Card key={item.id} item={item} actions={actions} onOpen={(i) => setPreviewId(i.id)} />)}
+          {ordered.map((item) => <Card key={item.id} item={item} actions={actions} showPlace={showPlace} onOpen={(i) => setPreviewId(i.id)} />)}
         </div>
       ) : (
         <div className="ds-well py-14 text-center text-[var(--text-secondary)]">

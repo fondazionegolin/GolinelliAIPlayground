@@ -1,3 +1,4 @@
+import { renderableText } from "@/lib/apiError"
 import * as React from "react"
 import type { ToastActionElement, ToastProps } from "@/components/ui/toast"
 
@@ -133,8 +134,9 @@ function dispatch(action: Action) {
 
 type Toast = Omit<ToasterToast, "id">
 
-function toast({ ...props }: Toast) {
+function toast({ ...raw }: Toast) {
   const id = genId()
+  const props = { ...raw, title: renderableText(raw.title), description: renderableText(raw.description) } as Toast
 
   const update = (props: ToasterToast) =>
     dispatch({

@@ -6,7 +6,7 @@ import {
   ArrowLeft, Download, Film, FolderOpen, Loader2, Pause, Paperclip, Play, RefreshCw, Scissors,
   SkipForward, Sparkles, Trash2, Upload, Volume2, ZoomIn,
 } from '@/components/icons'
-import { Button, IconButton, Input, Select, Textarea, ToolbarButton } from '@/design'
+import { Button, IconButton, Input, Select, Textarea, ToolbarButton, ToolbarFullscreenButton } from '@/design'
 import { adminApi } from '@/lib/api'
 import { useToast } from '@/components/ui/use-toast'
 import { Monitor } from '@/components/videostudio/Monitor'
@@ -342,6 +342,7 @@ export default function VideoStudioEditorPage() {
             {saving ? tl("Salvo…") : formDirty || scriptDirty ? tl("Modifiche non salvate") : tl("Speso {0} crediti", credits(p.cost_credits))}
           </span>
           {hasScript && <IconButton tone="neutral" surface="soft" size="sm" title={tl("Testo del video")} onClick={() => setShowSource((v) => !v)}><Paperclip /></IconButton>}
+          <ToolbarFullscreenButton />
           <Button tone="accent" surface="solid" onClick={primary.run} disabled={primary.disabled}>
             {genScript.isPending || busy ? <Loader2 className="animate-spin" /> : <primary.Icon />}
             {busy ? (p.phase_label || STATUS_LABEL[p.status]) : primary.label}

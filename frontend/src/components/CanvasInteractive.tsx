@@ -2,7 +2,7 @@ import { useState } from 'react'
 import type { CanvasItem } from './CollaborativeCanvas'
 import { shadeTopFor, shapeStrokeFor } from './canvasColors'
 import { tl } from '@/i18n/tl'
-import { answerHash } from './canvasFigures'
+import { answerMatches } from './canvasFigures'
 
 const HAND = "'Patrick Hand', 'Segoe Print', 'Comic Sans MS', cursive"
 
@@ -168,7 +168,7 @@ export function FillInTable({ item, viewer, canRecord, onRecord }: Common & { it
     item.rows.forEach((r, ri) => r.cells.forEach((c, ci) => {
       if (!c.h) return
       const k = `${ri},${ci}`, v = (values[k] || '').trim()
-      next[k] = !!v && c.h.includes(answerHash(item.salt, v))
+      next[k] = !!v && answerMatches(item.salt, v, c.h)
     }))
     setMarks(next)
     const all = blanks.every((k) => next[k])

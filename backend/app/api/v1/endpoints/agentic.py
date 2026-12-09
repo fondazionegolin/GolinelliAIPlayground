@@ -1,15 +1,19 @@
 import asyncio
+import base64
 import json
 import logging
+import re
 from types import SimpleNamespace
 from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import and_, select
+from sqlalchemy import Text, and_, case, cast, func, select
+from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import defer
 
 from app.api.deps import StudentOrTeacher, get_current_teacher, get_student_or_teacher
 from app.models.session import SessionModule
@@ -27,6 +31,8 @@ from app.services.agentic_runtime import (
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+IMAGE_MIME_TYPES = {"image/png", "image/jpeg", "image/webp", "image/gif"}
+INLINE_IMAGE = re.compile(r"data:image/[\w.+-]+;base64,[A-Za-z0-9+/=]+")
 
 
 class WorkflowWrite(BaseModel):
@@ -190,9 +196,40 @@ async def _owned_run(db: AsyncSession, run_id: UUID, teacher: "User | StudentRun
     return row[0], row[1]
 
 
-async def _run_payload(db: AsyncSession, run: AgenticWorkflowRun) -> dict[str, Any]:
-    result = await db.execute(select(AgenticNodeRun).where(AgenticNodeRun.run_id == run.id).order_by(AgenticNodeRun.sequence))
-    node_runs = result.scalars().all()
+def _studio_node_payload(node: AgenticNodeRun, output: dict[str, Any] | None, has_image: bool | None) -> dict[str, Any]:
+    output = output or {}
+    if has_image:
+        output["_studio_image"] = {"run_id": str(node.run_id), "node_run_id": str(node.id)}
+    elif node.node_type == "chatbot.say" or node.node_type.startswith("control."):
+        # Older graphs copied generated image data into messages, then into the selected branch's value.
+        output = {key: INLINE_IMAGE.sub("", value).strip() if isinstance(value, str) and "data:image/" in value else value
+                  for key, value in output.items()}
+    return {
+        "node_instance_id": node.node_instance_id, "visit": node.visit, "label": node.label,
+        "status": node.status, "output": output, "error": node.error_message,
+    }
+
+
+async def _run_payload(db: AsyncSession, run: AgenticWorkflowRun, *, studio: bool = False) -> dict[str, Any]:
+    query = select(AgenticNodeRun).where(AgenticNodeRun.run_id == run.id).order_by(AgenticNodeRun.sequence)
+    if studio:
+        output = AgenticNodeRun.output_json
+        has_image = and_(
+            AgenticNodeRun.node_type == "platform.images",
+            output["image_mime"].astext.in_(IMAGE_MIME_TYPES),
+            func.jsonb_typeof(output["image_data"]) == "string",
+        )
+        display_output = case((has_image, output.op("-")(cast(["image_data", "data_uri"], ARRAY(Text)))), else_=output)
+        rows = await db.execute(query.add_columns(display_output, has_image).options(
+            defer(AgenticNodeRun.input_json), defer(AgenticNodeRun.output_json),
+        ))
+        waiting = run.output_json or {}
+        return {
+            "id": str(run.id), "status": run.status, "error": run.error_message,
+            "output": {key: waiting[key] for key in ("waiting_for", "kind", "options") if key in waiting},
+            "nodes": [_studio_node_payload(node, value, has_image) for node, value, has_image in rows],
+        }
+    node_runs = (await db.scalars(query)).all()
     return {
         "id": str(run.id), "workflow_id": str(run.workflow_id), "status": run.status,
         "input": run.input_json, "output": run.output_json, "artifacts": run.artifacts_json,
@@ -762,6 +799,7 @@ async def create_run(
     request: RunCreate,
     db: Annotated[AsyncSession, Depends(get_db)],
     teacher: Runner,
+    studio: bool = False,
 ):
     workflow = await _owned_workflow(db, workflow_id, teacher)
     if isinstance(teacher, StudentRunActor):
@@ -788,12 +826,12 @@ async def create_run(
         run.status = "running"
         await db.commit()
         _spawn_run(workflow.id, run.id, teacher)
-        return await _run_payload(db, run)
+        return await _run_payload(db, run, studio=studio)
     if _has_chatbot_nodes(workflow):
         await advance_conversation(db, workflow, run, teacher)
     else:
         await execute_run(db, workflow, run, teacher)
-    return await _run_payload(db, run)
+    return await _run_payload(db, run, studio=studio)
 
 
 @router.get("/workflows/{workflow_id}/runs")
@@ -814,9 +852,32 @@ async def get_run(
     run_id: UUID,
     db: Annotated[AsyncSession, Depends(get_db)],
     teacher: Runner,
+    studio: bool = False,
 ):
     run, _ = await _owned_run(db, run_id, teacher)
-    return await _run_payload(db, run)
+    return await _run_payload(db, run, studio=studio)
+
+
+@router.get("/runs/{run_id}/nodes/{node_run_id}/image")
+async def get_run_image(
+    run_id: UUID,
+    node_run_id: UUID,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    teacher: Runner,
+):
+    await _owned_run(db, run_id, teacher)
+    output = await db.scalar(select(AgenticNodeRun.output_json).where(
+        AgenticNodeRun.id == node_run_id, AgenticNodeRun.run_id == run_id,
+        AgenticNodeRun.node_type == "platform.images", AgenticNodeRun.status == "completed",
+    ))
+    if output and output.get("image_mime") in IMAGE_MIME_TYPES and isinstance(output.get("image_data"), str):
+        try:
+            data = base64.b64decode(output["image_data"], validate=True)
+        except ValueError:
+            pass
+        else:
+            return Response(data, media_type=output["image_mime"], headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
+    raise HTTPException(status_code=404, detail="Immagine non disponibile")
 
 
 @router.post("/runs/{run_id}/stop")
@@ -824,13 +885,14 @@ async def stop_run(
     run_id: UUID,
     db: Annotated[AsyncSession, Depends(get_db)],
     teacher: Runner,
+    studio: bool = False,
 ):
     run, _ = await _owned_run(db, run_id, teacher)
     if run.status in {"running", "waiting"}:
         run.status = "cancelled"
         await db.commit()
         await db.refresh(run)
-    return await _run_payload(db, run)
+    return await _run_payload(db, run, studio=studio)
 
 
 @router.post("/runs/{run_id}/input")
@@ -839,6 +901,7 @@ async def provide_chat_input(
     request: ChatInput,
     db: Annotated[AsyncSession, Depends(get_db)],
     teacher: Runner,
+    studio: bool = False,
 ):
     run, workflow = await _owned_run(db, run_id, teacher)
     if request.background:
@@ -847,6 +910,8 @@ async def provide_chat_input(
         run.status = "running"
         await db.commit()
         _spawn_run(workflow.id, run.id, teacher, request.content)
+        if studio:
+            return {"id": str(run.id), "status": run.status}
         return await _run_payload(db, run)
     return await _resume_chat_run(db, run, workflow, request.content, teacher)
 

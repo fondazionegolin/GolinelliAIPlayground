@@ -3,7 +3,7 @@ import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRe
 import { ColorPicker } from '@/components/ui/ColorPicker'
 import * as XLSX from 'xlsx'
 import { Button } from '@/components/ui/button'
-import { Button as DsButton, IconButton as DsIconButton, ToolbarButton } from '@/design'
+import { Button as DsButton, IconButton as DsIconButton, ToolbarButton, ToolbarFullscreenButton } from '@/design'
 import { Input } from '@/components/ui/input'
 import { chatApi, teacherApi, studentApi } from '@/lib/api'
 import {
@@ -1466,6 +1466,8 @@ export const CollaborativeCanvas = forwardRef<CanvasHandle, CollaborativeCanvasP
         startTextEditingRef.current(selected.id, e.key.length === 1 ? e.key : '')
         return
       }
+      // Esc first clears what is selected / the active tool; with nothing left it reaches «Tutta pagina» (exits it).
+      if (e.key === 'Escape' && (selected || tool !== 'select')) e.preventDefault()
       if (e.key === 'Escape') { setAskArea(null); lassoRef.current = null; setLassoPts([]); setSelectedId(null); setSelectedIds([]); setEditingId(null); setTool('select'); setContextMenu(null) }
       if ((e.key === 'Delete' || e.key === 'Backspace') && canEdit) deleteSelectedRef.current()
       if (!e.ctrlKey && !e.metaKey) {
@@ -2749,6 +2751,7 @@ export const CollaborativeCanvas = forwardRef<CanvasHandle, CollaborativeCanvasP
           <DsIconButton type="button" tone="neutral" surface="ghost" size="sm" className="rounded-full text-base" onClick={zoomIn} aria-label={tl("Ingrandisci")} title={tl("Ingrandisci")}>+</DsIconButton>
         </div>
 
+        {fill && !isFullscreen && <ToolbarFullscreenButton />}
         <ToolbarButton iconOnly icon={isFullscreen ? <Minimize /> : <Maximize />} label={isFullscreen ? tl("Esci da schermo intero") : tl("Schermo intero")} active={isFullscreen} onClick={() => setIsFullscreen((v) => !v)} />
 
         {/* Everything else lives in one menu */}

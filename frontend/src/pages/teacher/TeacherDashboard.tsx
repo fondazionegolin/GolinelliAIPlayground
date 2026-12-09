@@ -42,6 +42,7 @@ const ToyLMPage = lazy(() => import('./ToyLMPage'))
 const TeacherFeedbackBoardPage = lazy(() => import('./FeedbackBoardPage'))
 const BoardManagerPage = lazy(() => import('./BoardManagerPage'))
 const StudentCodingLabModule = lazy(() => import('../student/StudentCodingLabModule'))
+const TeacherVibeLabAllProjects = lazy(() => import('@/components/coding/TeacherVibeLabAllProjects'))
 const VibePlatformAdminPage = lazy(() => import('./VibePlatformAdminPage'))
 const AgenticWorkflowStudioPage = lazy(() => import('./AgenticWorkflowStudioPage'))
 const AgenticWorkflowLibraryPage = lazy(() => import('./AgenticWorkflowLibraryPage'))
@@ -57,7 +58,6 @@ const CHAT_DOCK_WIDTH = 52
 import { TeacherNavbar } from '@/components/TeacherNavbar'
 import ChatSidebar from '@/components/ChatSidebar'
 import { PageFrame } from '@/components/ui/PageFrame'
-import { SectionHeading } from '@/design/primitives/SectionHeading'
 import { teacherApi } from '@/lib/api'
 import { AppBackground } from '@/components/ui/AppBackground'
 import { getTeacherAccentTheme, type TeacherAccentId } from '@/lib/teacherAccent'
@@ -76,6 +76,7 @@ import { useAuthStore } from '@/stores/auth'
 import { useUiThemeScope } from '@/stores/uiTheme'
 import { ThemeToggleMenuItem } from '@/components/ThemeToggleMenuItem'
 import { tl } from '@/i18n/tl'
+import { useToast } from '@/components/ui/use-toast'
 
 type SessionStudentSummary = { id: string; nickname: string; is_frozen: boolean }
 
@@ -85,6 +86,7 @@ export default function TeacherDashboard() {
   const navigate = useNavigate()
   const { isMobile } = useMobile()
   const authStore = useAuthStore()
+  const { toast } = useToast()
 
   const { data: teacherProfileData } = useTeacherProfile()
   useUiThemeScope(teacherProfileData?.uiTheme)
@@ -178,6 +180,27 @@ export default function TeacherDashboard() {
     }
   }, [teacherProfileData])
 
+  // Make another session current (e.g. opening, from «Tutti i miei», a project that lives in another session).
+  const switchToSession = useCallback(async (sessionId: string) => {
+    if (sessionId === currentSession?.id) return
+    try {
+      const res = await teacherApi.getSessionLive(sessionId)
+      const session = res.data.session || {}
+      const sessionInfo = {
+        id: sessionId,
+        name: session.name || session.title || t('navbar.no_session'),
+        className: session.class_name || t('navbar.nav_classes'),
+        joinCode: session.join_code,
+      }
+      setCurrentSession(sessionInfo)
+      setActiveSessionId(sessionId)
+      setSessionStudents(res.data.students || [])
+      localStorage.setItem('teacher_selected_session', JSON.stringify(sessionInfo))
+    } catch {
+      toast({ title: tl("Non riesco ad aprire la sessione del progetto"), variant: 'destructive' })
+    }
+  }, [currentSession?.id, t, toast])
+
   const teacherTheme = getTeacherAccentTheme(teacherProfile?.uiAccent)
   const bgGradient = getAppBackgroundGradient(teacherTheme)
   const isTeacherHomeRoute = location.pathname === '/teacher' || location.pathname === '/teacher/'
@@ -257,7 +280,7 @@ export default function TeacherDashboard() {
 
         {/* ── Session rail (left, desktop only): hover = preview, click = open ── */}
         {!isMobile && currentSession && (
-          <div className="flex-shrink-0 flex items-center pl-4 py-4 z-10 ml-auto">
+          <div className="shell-session-rail flex-shrink-0 flex items-center pl-4 py-4 z-10 ml-auto">
           <div
             className="flex flex-col items-center py-1.5 px-1.5 gap-1.5 rounded-full shadow-lg border backdrop-blur-md"
             style={{
@@ -333,7 +356,7 @@ export default function TeacherDashboard() {
           </FloatingWindow>
         )}
 
-        <main className={`teacher-ui relative min-w-0 w-full overscroll-contain ${isTeacherAssistantRoute && !showMobileHome ? 'hidden' : `flex-1 ${isMobile ? '' : `max-w-[calc(1800px+2*var(--ds-frame-gutter))] ${currentSession ? '' : 'ml-auto'}`}`} ${isMobile ? (selfScrollingRoute ? 'overflow-hidden flex flex-col' : 'overflow-y-auto') : 'overflow-hidden flex flex-col'}`}>
+        <main className={`shell-main teacher-ui relative min-w-0 w-full overscroll-contain ${isTeacherAssistantRoute && !showMobileHome ? 'hidden' : `flex-1 ${isMobile ? '' : `max-w-[calc(1800px+2*var(--ds-frame-gutter))] ${currentSession ? '' : 'ml-auto'}`}`} ${isMobile ? (selfScrollingRoute ? 'overflow-hidden flex flex-col' : 'overflow-y-auto') : 'overflow-hidden flex flex-col'}`}>
           {showMobileHome && (
             <MobileTeacherHome
               teacherName={teacherProfile?.name}
@@ -382,16 +405,13 @@ export default function TeacherDashboard() {
               <Route path="coding" element={
                 activeSessionId ? (
                   <div className="h-full min-h-0 overflow-hidden">
-                    <StudentCodingLabModule sessionId={activeSessionId} isTeacher />
+                    <StudentCodingLabModule sessionId={activeSessionId} isTeacher onSwitchSession={(id) => void switchToSession(id)} />
                   </div>
                 ) : (
-                  <div className="flex h-full items-center justify-center p-8">
-                    <div className="max-w-sm rounded-2xl border border-slate-200 bg-white p-6 text-center shadow-sm">
-                      <SectionHeading section="/teacher/coding" as="h2" compact className="justify-center text-sm font-semibold text-slate-900" subtitle={<>
-                        {tl("Il Vibe Lab docente usa la sessione corrente per condividere app, versioni e commit con la classe.")}
-                      </>} subtitleClassName="mt-2 text-xs leading-relaxed text-slate-500">{tl("Seleziona una sessione")}</SectionHeading>
-                    </div>
-                  </div>
+                  <TeacherVibeLabAllProjects
+                    onOpenInSession={(sessionId, projectId) => { navigate(`/teacher/coding?project=${projectId}`, { replace: true }); void switchToSession(sessionId) }}
+                    onNeedSession={() => toast({ title: tl("Seleziona una sessione dalla navbar"), description: tl("Il Vibe Lab usa la sessione corrente per condividere app, versioni e commit con la classe.") })}
+                  />
                 )
               } />
               <Route path="desktop" element={
