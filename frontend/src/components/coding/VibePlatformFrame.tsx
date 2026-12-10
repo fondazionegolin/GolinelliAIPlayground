@@ -3,6 +3,8 @@ import { createVibePlatformApi, platformError, platformRequestId, type FieldValu
 import { tl } from '@/i18n/tl'
 import { codingApi, llmApi } from '@/lib/api'
 import { documentSource, marker } from './vibePlatformSrcdoc'
+import { fetchMapTile } from './vibeMapTiles'
+import { handleDeviceAction, stopAllDevices } from './vibeDevice'
 
 const keyPattern = /^[a-z][a-z0-9_-]{0,47}$/
 const idPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i
@@ -42,7 +44,7 @@ async function aiCall(action: 'chat' | 'json', payload: Record<string, unknown>)
   let lastError = ''
   for (let attempt = 0; attempt < 2; attempt++) {
     const content = attempt === 0 ? instruction : `${instruction}\n\nIl tentativo precedente non era JSON valido (${lastError}). Restituisci solo il JSON.`
-    const response = await codingApi.aiChat({ content, history: history(payload.history) })
+    const response = await codingApi.aiChat({ content, history: history(payload.history), json: true })
     const parsed = parseLooseJson(String((response.data as { response?: string })?.response || ''))
     if (parsed.ok) return parsed.value
     lastError = parsed.error
@@ -128,6 +130,13 @@ export default function VibePlatformFrame({ launch }: { launch: PlatformLaunch }
         const text = (value: unknown, max: number) => (typeof value === 'string' ? value.slice(0, max) : undefined)
         return (await codingApi.aiPlaces({ query: text(payload.query, 200), lat: num(payload.lat), lon: num(payload.lon), limit: num(payload.limit), country: text(payload.country, 8), zoom: num(payload.zoom) })).data
       }
+      if (action === 'device') return handleDeviceAction(payload)
+      if (action === 'tile') {
+        const num = (value: unknown) => (typeof value === 'number' && Number.isInteger(value) ? value : NaN)
+        const z = num(payload.z), x = num(payload.x), y = num(payload.y)
+        if (!(z >= 0 && z <= 19 && x >= 0 && y >= 0)) throw new Error('Tile non valido')
+        return { data: await fetchMapTile(z, x, y) }
+      }
       if (action === 'generateImage') {
         if (!manage) throw new Error('Generazione immagini disponibile solo nel pannello docente')
         const prompt = String(payload.prompt || '').trim().slice(0, 2000)
@@ -192,11 +201,13 @@ export default function VibePlatformFrame({ launch }: { launch: PlatformLaunch }
       port.onmessage = async ({ data }) => {
         if (!Number.isSafeInteger(data?.id) || typeof data?.action !== 'string' || !data.payload || typeof data.payload !== 'object') return
         const reply = (result: Record<string, unknown>) => port?.postMessage({ id: data.id, ...result })
-        if (active >= 6) {
+        // Map tiles and device calls are cheap/independent: they must not starve (or be starved by) data operations.
+        const light = data.action === 'tile' || data.action === 'device'
+        if (!light && active >= 6) {
           reply({ ok: false, error: tl('Troppe operazioni in corso.') })
           return
         }
-        active += 1
+        if (!light) active += 1
         try {
           reply({ ok: true, result: await run(data.action, data.payload) })
         } catch (cause) {
@@ -204,7 +215,7 @@ export default function VibePlatformFrame({ launch }: { launch: PlatformLaunch }
           const status = (cause as { response?: { status?: number } })?.response?.status
           reply({ ok: false, error: `${status ? `[${status}] ` : ''}${platformError(cause, tl('Operazione non riuscita o non consentita.'))}` })
         } finally {
-          active -= 1
+          if (!light) active -= 1
         }
       }
       child.postMessage({ source: marker, nonce }, '*', [channel.port2])
@@ -212,6 +223,7 @@ export default function VibePlatformFrame({ launch }: { launch: PlatformLaunch }
     window.addEventListener('message', link)
     return () => {
       window.removeEventListener('message', link)
+      stopAllDevices()
       port?.close()
     }
   }, [launch, nonce, manage, platformApi, onBlockedLink])

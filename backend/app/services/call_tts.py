@@ -28,6 +28,7 @@ OPENROUTER_SPEECH_URL = "https://openrouter.ai/api/v1/audio/speech"
 OPENROUTER_MODELS_URL = "https://openrouter.ai/api/v1/models?output_modalities=speech"
 ELEVEN_CHUNK = 3500
 OPENROUTER_CHUNK = 3000
+LIVE_MODEL_PREFERENCE = ("eleven_flash_v2_5", "eleven_turbo_v2_5", "eleven_multilingual_v2")  # low latency for conversations
 ELEVEN_MODEL_PREFERENCE = ("eleven_multilingual_v2", "eleven_v3", "eleven_flash_v2_5", "eleven_turbo_v2_5")
 SPEECH_CHARS_PER_SECOND = 15.0  # estimate used to price models that bill by generated audio tokens
 AUDIO_TOKENS_PER_SECOND = 25
@@ -109,10 +110,10 @@ async def _ffmpeg_mp3(data: bytes, *, pcm: bool) -> bytes:
 
 # ── ElevenLabs ────────────────────────────────────────────────────────────────
 
-async def eleven_model_for(language: str) -> tuple[str, int]:
+async def eleven_model_for(language: str, preference: tuple[str, ...] = ELEVEN_MODEL_PREFERENCE) -> tuple[str, int]:
     """(model id, max characters per request) of the first preferred ElevenLabs model that speaks `language`."""
     catalogue = [m for m in await eleven.models() if m["tts"]]
-    for wanted in ELEVEN_MODEL_PREFERENCE:
+    for wanted in preference:
         for model in catalogue:
             codes = {str(l.get("language_id", "")).lower() for l in model.get("languages") or []}
             if model["model_id"] == wanted and (not codes or language.lower() in codes):
@@ -274,3 +275,50 @@ async def synthesize(
         seconds = await billing.duration(audio)
         return SpeechResult(audio=audio, provider=name, model=model, voice=voice, characters=characters, seconds=seconds)
     raise HTTPException(502, "Sintesi vocale non riuscita (" + "; ".join(errors) + ")")
+
+
+@dataclass
+class TimedSpeech:
+    audio: bytes
+    alignment: dict
+    model: str
+    voice: str
+    characters: int
+
+
+async def synthesize_timed(db, teacher, text: str, language: str, *, voice_id: Optional[str] = None, stability: float = 0.5, similarity: float = 0.75) -> TimedSpeech:
+    """One short MP3 plus ElevenLabs' per-character timings (for lip sync). No fallback: other providers give no timings."""
+    import base64
+
+    text = clean_for_speech(text)
+    if not text:
+        raise HTTPException(422, "Non c'è testo da leggere")
+    if not settings.ELEVENLABS_API_KEY:
+        raise HTTPException(503, "ElevenLabs non configurato")
+    model, limit = await eleven_model_for(language, LIVE_MODEL_PREFERENCE)
+    if len(text) > limit:
+        raise HTTPException(422, "Testo troppo lungo")
+    voice = eleven.identifier(voice_id) if voice_id else await default_eleven_voice()
+    tx = await billing.reserve(db, teacher, billing.quote("tts", characters=len(text), model=model), model, provider="elevenlabs")
+    body = {"text": text, "model_id": model, "voice_settings": {"stability": stability, "similarity_boost": similarity}}
+    if model != "eleven_multilingual_v2":
+        body["language_code"] = language
+    try:
+        response = await eleven.request("POST", f"/v1/text-to-speech/{voice}/with-timestamps",
+                                        params={"output_format": "mp3_44100_128"}, json=body)
+        payload = response.json()
+        audio = base64.b64decode(payload["audio_base64"])
+        alignment = payload.get("alignment") or {}
+        if len(audio) < 500 or not alignment.get("characters"):
+            raise HTTPException(502, "ElevenLabs non ha restituito audio con i tempi")
+    except asyncio.CancelledError:
+        await asyncio.shield(billing.settle(db, tx.id, status="refunded"))
+        raise
+    except Exception as exc:
+        await billing.settle(db, tx.id, status="refunded")
+        if isinstance(exc, HTTPException):
+            raise
+        logger.warning("Timed TTS failed: %s", exc)
+        raise HTTPException(502, "Sintesi vocale non riuscita") from exc
+    await billing.settle(db, tx.id, billing.quote("tts", characters=len(text), model=model))
+    return TimedSpeech(audio=audio, alignment=alignment, model=model, voice=voice, characters=len(text))

@@ -1,0 +1,153 @@
+.bot-companion {
+  --bot-companion-size: 6.175rem;
+  --bot-companion-offset: 0.625rem;
+  position: relative;
+  flex: none;
+  width: var(--bot-companion-size);
+  height: 4.25rem;
+}
+
+.bot-companion-compact {
+  --bot-companion-size: 5.0375rem;
+  --bot-companion-offset: 0.5625rem;
+  height: 3rem;
+}
+
+.bot-companion-bubble {
+  position: absolute;
+  top: calc(50% + var(--bot-companion-offset));
+  left: 0;
+  width: var(--bot-companion-size);
+  height: var(--bot-companion-size);
+  transform: translateY(-50%);
+  overflow: hidden;
+  border-radius: 50%;
+  background: var(--ds-avatar-bubble);
+  box-shadow: var(--ds-shadow-1);
+}
+
+.bot-companion-trigger {
+  position: absolute;
+  inset: 0;
+  cursor: pointer;
+  border-radius: inherit;
+}
+
+.bot-companion-trigger:focus-visible {
+  outline: 2px solid var(--ds-avatar-bubble-ink);
+  outline-offset: -3px;
+}
+
+.bot-companion-bubble-docked {
+  visibility: hidden;
+}
+
+.bot-companion .bot-companion-phone {
+  position: absolute;
+  right: 0;
+  bottom: -0.75rem;
+  z-index: 1;
+}
+
+.teacher-support-header:has(.bot-companion-header-avatar) {
+  --support-avatar-bar-height: 5.5rem;
+  block-size: var(--support-avatar-bar-height);
+}
+
+.teacher-support-header:has(.bot-companion-header-avatar.bot-companion-compact) {
+  --support-avatar-bar-height: 4.25rem;
+}
+
+/* The round frame fits inside the bar with a small margin; the character inside is framed head and torso. */
+.bot-companion-header-avatar {
+  --bot-companion-size: calc(var(--support-avatar-bar-height) - 0.75rem);
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  width: auto;
+  height: var(--bot-companion-size);
+}
+
+/* The personal assistant sits in the same dark circular frame as the teacherbot mascots. */
+.bot-companion-header-avatar .bot-companion-bubble {
+  position: relative;
+  top: auto;
+  transform: none;
+  flex: none;
+}
+
+.bot-companion-header-avatar .bot-companion-trigger:focus-visible {
+  outline-color: var(--ds-avatar-bubble-ink);
+}
+
+.bot-companion-header-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.bot-companion-compact .bot-companion-header-actions button {
+  width: 1.75rem;
+  height: 1.75rem;
+}
+
+.bot-companion-floating {
+  position: fixed;
+  inset: 0 auto auto 0;
+  z-index: 100;
+}
+
+.bot-companion-floating-avatar {
+  filter: drop-shadow(0 10px 12px rgb(0 0 0 / 28%));
+}
+
+.bot-companion-drag {
+  position: absolute;
+  inset: 0;
+  cursor: grab;
+  touch-action: none;
+  border-radius: var(--ds-radius-panel);
+}
+
+.bot-companion-drag:active {
+  cursor: grabbing;
+}
+
+.bot-companion-drag:focus-visible {
+  outline: 2px solid var(--text-secondary);
+}
+
+.bot-companion-pill {
+  position: absolute;
+  left: 50%;
+  bottom: 0.25rem;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  padding: 0.25rem;
+  border-radius: 999px;
+  transform: translateX(-50%);
+}
+
+.bot-companion-pill-actions {
+  display: flex;
+  gap: 0.25rem;
+  max-width: 0;
+  overflow: hidden;
+  opacity: 0;
+  transition: max-width 200ms ease, opacity 150ms ease, margin 200ms ease;
+}
+
+.bot-companion-pill:hover .bot-companion-pill-actions,
+.bot-companion-pill:has(:focus-visible) .bot-companion-pill-actions,
+.bot-companion-pill-open .bot-companion-pill-actions {
+  max-width: 12rem;
+  margin-left: 0.25rem;
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bot-companion-pill-actions {
+    transition: none;
+  }
+}

@@ -1,5 +1,7 @@
 /** srcdoc of the published platform sandbox: the app bundle plus the `window.GolinelliAI` bridge (MessagePort to the host).
  *  Kept dependency-free so a test can parse the generated scripts (an escaping slip here breaks every published app). */
+import { MAP_RUNTIME_JS } from './vibeMapRuntime'
+import { DEVICE_RUNTIME_JS } from './vibeDevice'
 export const marker = 'golinelli-vibe-platform'
 
 export function documentSource(bundle: { js: string; css: string }, nonce: string, hostOrigin: string = window.location.origin) {
@@ -81,6 +83,16 @@ export function documentSource(bundle: { js: string; css: string }, nonce: strin
   };
   window.GolinelliAI.vision = ({image, prompt} = {}) => call("vision", {image, prompt}, 90000);
   window.GolinelliAI.places = ({query, lat, lon, limit, country, zoom} = {}) => call("places", {query, lat, lon, limit, country, zoom}, 30000).then(r => (r && r.places) || []);
+  // Real interactive map: tiles are fetched by the host through the platform tile proxy and arrive as data URLs.
+  ${MAP_RUNTIME_JS}
+  window.GolinelliAI.map = (container, options = {}) => golinelliMap(container, options, (z, x, y) => call("tile", {z, x, y}, 25000).then(r => (r && r.data) || ""));
+  // Device access (GPS, motion sensors, camera frames, permissions) is done by the host page: this sandbox has an opaque origin.
+  ${DEVICE_RUNTIME_JS}
+  const device = golinelliDevice((op, payload, ms) => call("device", {op, payload}, ms));
+  window.GolinelliAI.geo = device.geo;
+  window.GolinelliAI.sensors = device.sensors;
+  window.GolinelliAI.camera = device.camera;
+  window.GolinelliAI.permissions = device.permissions;
   // Speech synthesis runs in the browser: no server round trip, no credits.
   window.GolinelliAI.speak = (text, options = {}) => new Promise((resolve, reject) => {
     const synth = window.speechSynthesis;

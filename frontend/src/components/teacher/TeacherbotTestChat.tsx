@@ -2,12 +2,13 @@ import remarkMath from 'remark-math'
 import rehypeKatex from 'rehype-katex'
 import 'katex/dist/katex.min.css'
 import { normalizeMathMarkdown } from '@/lib/mathMarkdown'
-import { useState, useRef, useEffect } from 'react'
+import { lazy, Suspense, useState, useRef, useEffect } from 'react'
 import { usePromptHistory } from '@/hooks/usePromptHistory'
 import { useAutoGrow } from '@/hooks/useAutoGrow'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Button } from '@/components/ui/button'
 import { ArrowLeft, Send, Loader2, RefreshCw } from '@/components/icons'
+import { BotCompanion } from '@/components/teacherbots/BotCompanion'
 import { useToast } from '@/components/ui/use-toast'
 import { teacherbotsApi } from '@/lib/api'
 import { TeacherbotGlyph, teacherbotHue } from '@/lib/teacherbotIcons'
@@ -17,6 +18,10 @@ import { markdownCodeComponents } from '@/components/CodeBlock'
 import EnvironmentalImpactPill from '@/components/chat/EnvironmentalImpactPill'
 import type { TokenUsageJson } from '@/lib/environmentalImpact'
 import { tl } from '@/i18n/tl'
+import { getTeacherAccentTheme } from '@/lib/teacherAccent'
+import { useTranslation } from 'react-i18next'
+
+const RealtimeInterrogationPanel = lazy(() => import('@/components/student/RealtimeInterrogationPanel'))
 
 interface TeacherbotTestChatProps {
   teacherbotId: string
@@ -41,6 +46,7 @@ interface Message {
 
 export default function TeacherbotTestChat({ teacherbotId, onBack, mode = 'test', conversationId: requestedConversationId, onConversationChange, backLabel }: TeacherbotTestChatProps) {
   const { toast } = useToast()
+  const { i18n } = useTranslation()
   const queryClient = useQueryClient()
   const [messages, setMessages] = useState<Message[]>([])
   const [conversationId, setConversationId] = useState<string | null>(null)
@@ -49,6 +55,7 @@ export default function TeacherbotTestChat({ teacherbotId, onBack, mode = 'test'
   useAutoGrow(composerRef, inputText)
   const { remember: rememberPrompt, onHistoryKey } = usePromptHistory('teacherbot_test_prompt_history', inputText, setInputText)
   const [isLoading, setIsLoading] = useState(false)
+  const [voiceOpen, setVoiceOpen] = useState(false)
   const messagesEndRef = useRef<HTMLDivElement>(null)
 
   // Load teacherbot info
@@ -175,14 +182,26 @@ export default function TeacherbotTestChat({ teacherbotId, onBack, mode = 'test'
 
   return (
     <div className={`flex h-full flex-col ${mode === 'chat' ? 'gap-3 p-3 md:p-4' : ''}`}>
+      {voiceOpen && teacherbot && <Suspense fallback={null}>
+        <RealtimeInterrogationPanel language={i18n.language.startsWith('en') ? 'en' : 'it'} accent={getTeacherAccentTheme()}
+          sessionSource={{ kind: teacherbot.enable_inquiry ? 'inquiry' : 'teacherbot', teacherbotId,
+            botName: teacherbot.name, avatarStyle: teacherbot.avatar_style }}
+          conversationHistory={messages}
+          onClose={() => setVoiceOpen(false)}
+          onTurn={(role, content) => setMessages(previous => [...previous, {
+            id: `voice-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, role, content, timestamp: new Date(),
+          }])} />
+      </Suspense>}
       {/* Header */}
-      <div className={`flex items-center gap-3 ${mode === 'test' ? 'mb-4' : ''}`}>
+      <header className={`relative z-10 flex min-h-14 shrink-0 items-center gap-3 ${mode === 'test' ? 'mb-4' : ''}`}>
         <Button variant="ghost" onClick={onBack} className="text-[var(--text-secondary)]">
           <ArrowLeft className="h-4 w-4 mr-2" />
           {backLabel || tl("Indietro")}
         </Button>
         <div className="flex min-w-0 flex-1 items-center gap-3">
-          {avatar('md')}
+          {teacherbot ? <BotCompanion name={teacherbot.name} appearance={teacherbot.avatar_style} working={isLoading}
+            onVoice={teacherbot.enable_live_voice ? () => setVoiceOpen(true) : undefined}
+            voiceDisabled={isLoading} inquiry={teacherbot.enable_inquiry} compact /> : avatar('md')}
           <div className="min-w-0">
             <h2 className="truncate font-semibold text-[var(--text-primary)]">{mode === 'test' ? 'Test: ' : ''}{teacherbot?.name}</h2>
             <p className="truncate text-xs text-[var(--text-secondary)]">{mode === 'test' ? tl("Prova il tuo teacherbot prima di pubblicarlo") : teacherbot?.synopsis || tl("Conversazione privata salvata nel tuo account")}</p>
@@ -192,12 +211,12 @@ export default function TeacherbotTestChat({ teacherbotId, onBack, mode = 'test'
           <RefreshCw className="h-4 w-4 mr-2" />
           {mode === 'chat' ? tl("Nuova chat") : tl("Ricomincia")}
         </Button>
-      </div>
+      </header>
 
       {/* Chat Area */}
       <div className="flex flex-1 flex-col overflow-hidden rounded-[var(--card-radius)] bg-[var(--ds-surface-raised)] shadow-[var(--ds-shadow-1)]">
         {/* Messages */}
-        <div className="flex-1 space-y-4 overflow-y-auto p-4">
+        <div className="min-h-0 min-w-0 flex-1 space-y-4 overflow-y-auto p-4">
           {messages.length === 0 ? (
             <div className="flex h-full flex-col items-center justify-center gap-2 text-center">
               <div className="mb-2">{avatar('md')}</div>

@@ -63,6 +63,47 @@ AI_TRANSFORM_TASKS = {
 }
 
 
+# Text understanding tasks: labels used when the user gives none (Dataflow «Genera testi etichettati» / «Analizza testi con AI»).
+TEXT_TASK_LABELS = {
+    "sentiment": ["positivo", "negativo", "neutro"],
+    "emotion": ["gioia", "tristezza", "rabbia", "paura", "sorpresa", "disgusto", "nessuna"],
+    "topic": ["scuola", "sport", "tecnologia", "ambiente", "cultura"],
+    "intent": ["domanda", "richiesta", "lamentela", "ringraziamento", "saluto"],
+    "spam": ["spam", "non_spam"],
+    "toxicity": ["rispettoso", "offensivo"],
+    "custom": [],
+}
+TEXT_TASK_MEANING = {
+    "sentiment": "il sentiment (opinione positiva, negativa o neutra) espresso dal testo",
+    "emotion": "l'emozione principale espressa dal testo",
+    "topic": "l'argomento principale del testo",
+    "intent": "l'intento comunicativo di chi scrive",
+    "spam": "se il messaggio è spam (pubblicità indesiderata, truffa) oppure no",
+    "toxicity": "se il testo è rispettoso oppure offensivo verso qualcuno",
+    "custom": "la categoria indicata dalle istruzioni",
+}
+# Free-text analyses: the answer is not one of a fixed set of labels.
+TEXT_FREE_TASKS = {
+    "language": "la lingua in cui è scritto il testo (nome in italiano, es. «inglese»)",
+    "entities": "le entità nominate nel testo, nel formato «persone: …; luoghi: …; organizzazioni: …; date: …» (ometti i gruppi vuoti; «nessuna» se non ce ne sono)",
+    "keywords": "da 2 a 5 parole chiave del testo, separate da virgole",
+}
+
+STOPWORDS = set("""
+a ad agli ai al alla alle allo anche ancora avere aveva c che chi ci con cosa cui da dagli dai dal dalla dalle dallo degli dei del della delle dello di
+dove e è ed era essere fa fra gli ha hai hanno ho i il in io la le lei li lo loro lui ma mi mia mie miei mio molto ne negli nei nel nella nelle
+nello noi non nostro o per perché più poi quando quanto quella quelle quelli quello questa queste questi questo se sei si sia siamo siete sono
+sto su sua sue sui sul sulla sulle suo suoi ti tra tu tua tue tuo tuoi tutti tutto un una uno vi voi già così solo stato
+the and of to in is it that this for on with as was are be at by an or from but not have has had you he she they we i my me your our their its
+""".split())
+
+
+def text_task_labels(task: str, raw: Any) -> list[str]:
+    """Labels chosen by the user (comma separated) or the default ones of the task, without duplicates."""
+    labels = [item.strip() for item in str(raw or "").split(",") if item.strip()] or list(TEXT_TASK_LABELS.get(task, []))
+    return list(dict.fromkeys(labels))
+
+
 NODE_SPECS = [
     spec("ai.generate_dataset", "Genera dataset con AI", "Sorgenti", [], [port("table", "TABLE"), port("metadata", "METRICS")], [
         param("prompt", "CODE", "Descrizione dataset", "Dataset realistico sui consumi energetici mensili di edifici scolastici"),
@@ -125,10 +166,44 @@ NODE_SPECS = [
          "Trasforma le colonne testuali in numeri scegliendo la codifica giusta per ciascuna: numeri scritti come testo, intervalli («18-25» → 21,5), sì/no → 0/1, scale ordinate "
          "(basso<medio<alto, mesi, giorni, livelli di studio, taglie, Likert…) → 0…n con minimo e massimo, date → giorni, poche categorie → one-hot, molte → frequenza o media del target. "
          "Il report spiega cosa è stato fatto a ogni colonna."),
+    spec("ai.text_dataset", "Genera testi etichettati con AI", "Sorgenti", [], [port("table", "TABLE"), port("metadata", "METRICS")], [
+        param("task", "SELECT", "Compito", "sentiment", options=list(TEXT_TASK_LABELS)),
+        param("labels", "STRING", "Etichette (vuoto = quelle del compito)", ""),
+        param("context", "CODE", "Argomento e contesto dei testi", "Recensioni della mensa scolastica scritte da studenti delle superiori"),
+        param("per_label", "INTEGER", "Testi per etichetta", 15, min=2, max=100),
+        param("length", "SELECT", "Lunghezza", "miste", options=["brevi", "medie", "miste"]),
+        param("hard_examples", "BOOLEAN", "Includi casi difficili (ironia, negazioni, ambiguità)", True),
+        param("language", "STRING", "Lingua", "italiano"),
+        param("provider", "STRING", "Provider (opzionale)", ""), param("model", "STRING", "Modello (opzionale)", "")],
+         "Genera un dataset sintetico di frasi con etichetta (colonne testo, etichetta), bilanciato tra le classi e senza doppioni: "
+         "base per sentiment analysis, riconoscimento di emozioni, argomenti, intenti o spam. Viene salvato nella libreria dataset.", "never"),
     spec("nlp.clean_text", "Pulisci testo", "Testo", [port("table", "TABLE")], [port("table", "TABLE")], [
         param("column", "COLUMN", "Colonna", "text"), param("lowercase", "BOOLEAN", "Minuscolo", True), param("remove_numbers", "BOOLEAN", "Rimuovi numeri", False)], "Normalizza una colonna testuale."),
-    spec("nlp.sentiment", "Analisi del sentiment", "Testo", [port("table", "TABLE")], [port("table", "TABLE"), port("metrics", "METRICS")], [
-        param("column", "COLUMN", "Colonna", "text"), param("neutral_threshold", "SLIDER", "Soglia neutra", .1, min=0, max=.5, step=.05)], "Calcola polarità e classe positive/negative/neutral."),
+    spec("nlp.sentiment", "Sentiment lessicale (solo inglese)", "Testo", [port("table", "TABLE")], [port("table", "TABLE"), port("metrics", "METRICS")], [
+        param("column", "COLUMN", "Colonna", "text"), param("neutral_threshold", "SLIDER", "Soglia neutra", .1, min=0, max=.5, step=.05)],
+         "Calcola polarità e classe positive/negative/neutral con un dizionario di parole INGLESI (TextBlob), senza AI. "
+         "Per testi in italiano usa «Analizza testi con AI» o addestra un «Classificatore di testi»."),
+    spec("nlp.ai_classify", "Analizza testi con AI", "Testo", [port("table", "TABLE")], [port("table", "TABLE"), port("metrics", "METRICS")], [
+        param("column", "COLUMN", "Colonna di testo", "testo"),
+        param("task", "SELECT", "Compito", "sentiment", options=[*TEXT_TASK_LABELS, *TEXT_FREE_TASKS]),
+        param("labels", "STRING", "Etichette ammesse (vuoto = quelle del compito)", ""),
+        param("instruction", "CODE", "Istruzioni (obbligatorie per «custom»)", ""),
+        param("output_column", "STRING", "Nome nuova colonna", "analisi_ai"),
+        param("confidence", "BOOLEAN", "Aggiungi la sicurezza (0-1)", True),
+        param("explain", "BOOLEAN", "Aggiungi una breve motivazione", False),
+        param("compare_column", "COLUMN", "Confronta con etichetta vera (opzionale)", "", required=False),
+        param("batch_size", "INTEGER", "Testi per chiamata", 25, min=1, max=50),
+        param("provider", "STRING", "Provider (opzionale)", ""), param("model", "STRING", "Modello (opzionale)", "")],
+         "Comprensione del linguaggio (NLU) con un modello AI, in qualunque lingua: sentiment, emozioni, argomento, intento, spam, tossicità, "
+         "lingua, entità (persone, luoghi, organizzazioni, date) o parole chiave. Aggiunge una colonna a ogni riga; con un'etichetta vera "
+         "calcola anche l'accuratezza dell'AI.", "never"),
+    spec("nlp.word_frequency", "Frequenza parole", "Testo", [port("table", "TABLE")], [port("table", "TABLE"), port("metrics", "METRICS")], [
+        param("column", "COLUMN", "Colonna di testo", "testo"),
+        param("group_column", "COLUMN", "Separa per (es. etichetta, opzionale)", "", required=False),
+        param("top", "INTEGER", "Parole da mostrare", 20, min=3, max=200),
+        param("remove_stopwords", "BOOLEAN", "Ignora parole vuote (il, di, the…)", True),
+        param("min_length", "INTEGER", "Lunghezza minima parola", 3, min=1, max=10)],
+         "Conta le parole più frequenti (anche per etichetta): tabella parola, conteggio pronta per un grafico a barre."),
     spec("ai.transform", "Elabora con AI", "Testo", [port("input", "ANY", "Input (testo, tabella, risposta…)", required=False), port("extra", "ANY", "Contesto aggiuntivo", required=False)],
          [port("text", "ANY", "Testo"), port("table", "TABLE", "Tabella"), port("slides", "ANY", "Slide / quiz (JSON)")], [
         param("task", "SELECT", "Compito", "custom", options=list(AI_TRANSFORM_TASKS)),
@@ -169,6 +244,18 @@ NODE_SPECS = [
         param("target_column", "COLUMN", "Target", "target"), param("feature_columns", "COLUMNS", "Feature", ""), param("algorithm", "SELECT", "Algoritmo", "linear", options=["linear", "ridge", "lasso", "random_forest", "gradient_boosting", "svr", "knn"]), param("cv_folds", "INTEGER", "Cross validation", 5, min=2, max=10)], "Addestra un regressore e calcola MAE, RMSE e R²."),
     spec("ml.classification", "Classificazione", "Machine Learning", [port("train", "TABLE")], [port("model", "MODEL"), port("metrics", "METRICS"), port("predictions", "TABLE")], [
         param("target_column", "COLUMN", "Target", "target"), param("feature_columns", "COLUMNS", "Feature", ""), param("algorithm", "SELECT", "Algoritmo", "logistic", options=["logistic", "random_forest", "gradient_boosting", "svc", "knn", "naive_bayes"]), param("cv_folds", "INTEGER", "Cross validation", 5, min=2, max=10)], "Addestra un classificatore e calcola accuracy, precision, recall e F1."),
+    spec("ml.text_classifier", "Classificatore di testi", "Machine Learning",
+         [port("train", "TABLE", "Testi di addestramento"), port("test", "TABLE", "Testi di prova (opzionale)", required=False)],
+         [port("model", "MODEL"), port("metrics", "METRICS"), port("predictions", "TABLE"), port("words", "TABLE", "Parole indicative")], [
+        param("text_column", "COLUMN", "Colonna di testo", "testo"), param("target_column", "COLUMN", "Etichetta", "etichetta"),
+        param("algorithm", "SELECT", "Algoritmo", "naive_bayes", options=["naive_bayes", "logistic", "linear_svm"]),
+        param("features", "SELECT", "Come leggere il testo", "parole", options=["parole", "parole_e_coppie", "lettere"]),
+        param("test_size", "SLIDER", "Quota di prova (senza ingresso test)", .25, min=.1, max=.5, step=.05),
+        param("top_words", "INTEGER", "Parole indicative per classe", 10, min=3, max=30),
+        param("seed", "INTEGER", "Seed", 42)],
+         "Addestra un modello che impara a classificare testi (sentiment, argomenti, spam…) dagli esempi: TF-IDF + Naive Bayes, regressione "
+         "logistica o SVM lineare. Valuta su testi mai visti (accuracy, F1, matrice di confusione) e mostra le parole che pesano di più per "
+         "ogni classe. Il modello si usa poi con «Applica modello» su frasi nuove."),
     spec("ml.predict", "Applica modello", "Machine Learning", [port("model", "MODEL"), port("data", "TABLE")], [port("predictions", "TABLE")], [], "Applica un modello addestrato a nuovi dati."),
     spec("ml.forecast", "Previsione serie temporale", "Machine Learning", [port("table", "TABLE", "Serie storica")],
          [port("forecast", "TABLE", "Storico + previsione"), port("metrics", "METRICS", "Accuratezza (backtest)"), port("plot", "ANY", "Grafico")], [
@@ -876,6 +963,121 @@ def value_to_text(value: Any, max_rows: int = 50) -> str:
     return str(value)
 
 
+WORD_PATTERN = re.compile(r"[^\W\d_]+(?:['’][^\W\d_]+)?", re.UNICODE)
+
+
+def text_words(text: Any, min_length: int = 1, stopwords: bool = False) -> list[str]:
+    words = [word.lower().split("'")[-1].split("’")[-1] for word in WORD_PATTERN.findall(str(text or ""))]
+    return [word for word in words if len(word) >= min_length and not (stopwords and word in STOPWORDS)]
+
+
+def word_frequency(df: pd.DataFrame, config: dict[str, Any]) -> dict[str, Any]:
+    name = preferred_column(df, config.get("column"), label="colonna testuale")
+    group = str(config.get("group_column") or "").strip()
+    group = resolve_column(df.columns, group) if group else ""
+    if group and group not in df.columns:
+        raise ValueError(f"Colonna «{config.get('group_column')}» non trovata per separare le parole")
+    top = min(200, max(3, int(config.get("top", 20))))
+    minimum = max(1, int(config.get("min_length", 3)))
+    drop = bool(config.get("remove_stopwords", True))
+    from collections import Counter
+    rows: list[dict[str, Any]] = []
+    groups = [(None, df)] if not group else [(key, part) for key, part in df.groupby(group, sort=True)]
+    totals: dict[str, int] = {}
+    for key, part in groups:
+        counts = Counter(word for text in part[name] for word in text_words(text, minimum, drop))
+        totals[str(key) if key is not None else "tutti"] = sum(counts.values())
+        for word, count in counts.most_common(top):
+            rows.append({**({group: key} if group else {}), "parola": word, "conteggio": int(count)})
+    table_columns = [*([group] if group else []), "parola", "conteggio"]
+    return {"table": json_value(pd.DataFrame(rows, columns=table_columns)),
+            "metrics": {"testi": int(len(df)), "parole_contate": totals, "parole_distinte": len({row["parola"] for row in rows})}}
+
+
+def text_classifier(inputs: dict[str, Any], config: dict[str, Any]) -> dict[str, Any]:
+    """TF-IDF + a linear classifier trained on labelled texts, evaluated on texts it never saw."""
+    from sklearn.feature_extraction.text import TfidfVectorizer
+    from sklearn.linear_model import LogisticRegression
+    from sklearn.metrics import accuracy_score, confusion_matrix, f1_score
+    from sklearn.model_selection import train_test_split
+    from sklearn.naive_bayes import MultinomialNB
+    from sklearn.pipeline import Pipeline
+    from sklearn.svm import LinearSVC
+
+    train = table_frame(inputs["train"])
+    text = preferred_column(train, config.get("text_column"), label="colonna di testo")
+    target = resolve_column(train.columns, str(config.get("target_column") or "").strip())
+    if target not in train.columns:
+        target = next((str(c) for c in train.columns if re.search(r"etichett|label|target|class|sentiment|categoria", str(c), re.I) and str(c) != text), "")
+    if not target or target == text:
+        raise ValueError("Indica la colonna con l'etichetta da imparare (es. etichetta)")
+    train = train[[text, target]].dropna()
+    train[text] = train[text].astype(str)
+    train[target] = train[target].astype(str)
+    if train[target].nunique() < 2:
+        raise ValueError("Servono almeno due etichette diverse per addestrare un classificatore")
+    seed = int(config.get("seed", 42))
+    if inputs.get("test") is not None:
+        test = table_frame(inputs["test"])
+        test_text = resolve_column(test.columns, text)
+        test_target = resolve_column(test.columns, target)
+        if test_text not in test.columns or test_target not in test.columns:
+            raise ValueError(f"I testi di prova devono avere le colonne «{text}» e «{target}»")
+        test = test[[test_text, test_target]].dropna().rename(columns={test_text: text, test_target: target})
+        test[text] = test[text].astype(str)
+        test[target] = test[target].astype(str)
+    else:
+        size = min(.5, max(.1, float(config.get("test_size", .25))))
+        counts = train[target].value_counts()
+        stratify = train[target] if counts.min() >= 2 and len(train) * size >= len(counts) else None
+        train, test = train_test_split(train, test_size=size, random_state=seed, stratify=stratify)
+    if len(train) < 4 or test.empty:
+        raise ValueError("Pochi testi: servono almeno una decina di esempi etichettati")
+    features = str(config.get("features") or "parole")
+    vectorizer = (TfidfVectorizer(analyzer="char_wb", ngram_range=(2, 4), sublinear_tf=True) if features == "lettere"
+                  else TfidfVectorizer(lowercase=True, ngram_range=(1, 2) if features == "parole_e_coppie" else (1, 1),
+                                       token_pattern=r"(?u)\b[^\W\d_]{2,}\b", sublinear_tf=True))
+    algorithm = str(config.get("algorithm") or "naive_bayes")
+    classifier = {"naive_bayes": MultinomialNB(alpha=.5), "logistic": LogisticRegression(max_iter=2000),
+                  "linear_svm": LinearSVC()}.get(algorithm)
+    if classifier is None:
+        raise ValueError("Algoritmo non valido: usa naive_bayes, logistic o linear_svm")
+    model = Pipeline([("tfidf", vectorizer), ("classifier", classifier)])
+    model.fit(train[text], train[target])
+    predicted = model.predict(test[text])
+    classes = [str(c) for c in model.classes_]
+    matrix = confusion_matrix(test[target], predicted, labels=classes)
+    handle = f"model:{uuid.uuid4()}"
+    MODEL_STORE[handle] = {"model": model, "features": [text], "text": True}
+    out = test.copy()
+    out["prediction"] = predicted
+    out["corretto"] = out["prediction"] == out[target]
+    if hasattr(model, "predict_proba"):
+        out["sicurezza"] = np.round(model.predict_proba(test[text]).max(axis=1), 3)
+    # The words that push a text towards each class (linear weights, or log-probability gap for Naive Bayes).
+    names = model.named_steps["tfidf"].get_feature_names_out()
+    fitted = model.named_steps["classifier"]
+    if algorithm == "naive_bayes":
+        logp = fitted.feature_log_prob_
+        weights = np.vstack([logp[k] - np.delete(logp, k, axis=0).mean(axis=0) for k in range(len(classes))])
+    else:
+        coef = fitted.coef_
+        weights = np.vstack([-coef[0], coef[0]]) if coef.shape[0] == 1 else coef
+    top = min(30, max(3, int(config.get("top_words", 10))))
+    words = [{"classe": cls, "parola": str(names[index]).strip(), "peso": round(float(weights[k][index]), 4)}
+             for k, cls in enumerate(classes) for index in np.argsort(weights[k])[::-1][:top]]
+    metrics = {
+        "accuracy": accuracy_score(test[target], predicted),
+        "f1_macro": f1_score(test[target], predicted, average="macro", zero_division=0),
+        "testi_addestramento": int(len(train)), "testi_prova": int(len(test)), "classi": classes,
+        "matrice_confusione": {f"vero {cls}": {f"previsto {other}": int(matrix[i][j]) for j, other in enumerate(classes)} for i, cls in enumerate(classes)},
+        "per_classe": {cls: f1_score(test[target], predicted, labels=[cls], average="macro", zero_division=0) for cls in classes},
+    }
+    return {"model": {"handle": handle, "algorithm": algorithm, "features": [text], "target": target, "kind": "text"},
+            "metrics": json_value(metrics), "predictions": json_value(out.reset_index(drop=True)),
+            "words": json_value(pd.DataFrame(words, columns=["classe", "parola", "peso"]))}
+
+
 async def execute_data_node(node_type: str, inputs: dict[str, Any], config: dict[str, Any], state: dict[str, Any]) -> dict[str, Any]:
     from sklearn.cluster import KMeans
     from sklearn.datasets import make_blobs, make_circles, make_classification, make_moons, make_regression
@@ -943,6 +1145,8 @@ async def execute_data_node(node_type: str, inputs: dict[str, Any], config: dict
         else: x, y = make_circles(n_samples=n, noise=.08, factor=.5, random_state=seed)
         df = pd.DataFrame(x, columns=[f"feature_{i+1}" for i in range(x.shape[1])]); df["target"] = y
         return {"table": json_value(df)}
+    if node_type == "nlp.word_frequency":
+        return word_frequency(table_frame(inputs["table"]), config)
     if node_type.startswith("data.") or node_type.startswith("nlp."):
         source = inputs.get("table") or inputs.get("table_1")
         df = table_frame(source)
@@ -1098,10 +1302,26 @@ async def execute_data_node(node_type: str, inputs: dict[str, Any], config: dict
             metrics["cv_mean"] = None
         out = df.copy(); out["prediction"] = pred
         return {"model": {"handle": handle, "algorithm": algo, "features": feats, "target": target}, "metrics": json_value(metrics), "predictions": json_value(out)}
+    if node_type == "ml.text_classifier":
+        return text_classifier(inputs, config)
     if node_type == "ml.predict":
         descriptor = inputs["model"]; stored = MODEL_STORE.get(descriptor.get("handle") if isinstance(descriptor, dict) else descriptor)
         if not stored: raise ValueError("Il modello non è più disponibile: riesegui il nodo di training")
-        df = table_frame(inputs["data"]); features = require_columns(df, stored["features"], label="feature richieste dal modello")
+        df = table_frame(inputs["data"])
+        if stored.get("text"):
+            # A text model reads one column: the one it was trained on, or the only text column of the new table.
+            wanted = resolve_column(df.columns, stored["features"][0])
+            if wanted not in df.columns:
+                texts = [str(name) for name in df.columns if df[name].dtype == object]
+                if len(texts) != 1:
+                    raise ValueError(f"Il modello legge la colonna «{stored['features'][0]}»: la nuova tabella deve avere una colonna con questo nome")
+                wanted = texts[0]
+            series = df[wanted].fillna("").astype(str)
+            df["prediction"] = stored["model"].predict(series)
+            if hasattr(stored["model"], "predict_proba"):
+                df["sicurezza"] = np.round(stored["model"].predict_proba(series).max(axis=1), 3)
+            return {"predictions": json_value(df)}
+        features = require_columns(df, stored["features"], label="feature richieste dal modello")
         df["prediction"] = stored["model"].predict(df[features]); return {"predictions": json_value(df)}
     if node_type == "ml.forecast":
         from app.services.dataflow_forecast import forecast_table

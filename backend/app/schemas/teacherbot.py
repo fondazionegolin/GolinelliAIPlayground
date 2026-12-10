@@ -1,5 +1,5 @@
-from pydantic import BaseModel, Field, model_validator
-from typing import Optional, Any
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from typing import Annotated, Optional, Any, Literal
 from uuid import UUID
 from datetime import datetime
 
@@ -75,16 +75,54 @@ class InquiryConfig(BaseModel):
 
 # ==================== Teacherbot Schemas ====================
 
+AvatarColor = Annotated[str, StringConstraints(pattern=r"^#[0-9a-fA-F]{6}$")]
+AvatarAccessory = Literal["antenna", "visor", "headphones", "scarf", "backpack"]
+
+
+class BotAvatarAppearance(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    body_color: AvatarColor = "#8c75e9"
+    accent_color: AvatarColor = "#fbc66f"
+    eye_color: AvatarColor = "#bdf7ea"
+    mascot: Literal["robot", "fox", "alien"] = "robot"
+    head: Literal["rounded", "square", "helmet"] = "rounded"
+    build: Literal["standard", "compact", "slender"] = "standard"
+    finish: Literal["matte", "plastic", "metal"] = "plastic"
+    accessories: list[AvatarAccessory] = Field(default_factory=list, max_length=3)
+
+
+class BotAvatarStyle(BotAvatarAppearance):
+    model_config = ConfigDict(protected_namespaces=())
+    model_id: Optional[UUID] = None
+
+
+class BotAvatarStyleRequest(BaseModel):
+    instructions: Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=600)]
+    current: BotAvatarStyle = Field(default_factory=BotAvatarStyle)
+
+
+RealtimeVoice = Literal["alloy", "ash", "ballad", "coral", "echo", "sage", "shimmer", "verse", "marin", "cedar"]
+
+
+class BotLiveVoiceSettings(BaseModel):
+    voice: Optional[RealtimeVoice] = None
+    style: Literal["warm", "natural", "strict"] = "warm"
+    pace: Literal["slow", "normal", "fast"] = "normal"
+
+
 class TeacherbotCreate(BaseModel):
     name: str = Field(..., max_length=100)
     synopsis: Optional[str] = Field(None, max_length=255)
     description: Optional[str] = None
     icon: str = Field(default="bot", max_length=50)
     color: str = Field(default="indigo", max_length=20)
+    avatar_style: Optional[BotAvatarStyle] = None
     system_prompt: str
     is_proactive: bool = False
     proactive_message: Optional[str] = None
     enable_live_voice: bool = False
+    live_voice_settings: Optional[BotLiveVoiceSettings] = None
     enable_inquiry: bool = False
     inquiry_config: Optional[InquiryConfig] = None
     enable_escape_room: bool = False
@@ -102,10 +140,12 @@ class TeacherbotUpdate(BaseModel):
     description: Optional[str] = None
     icon: Optional[str] = Field(None, max_length=50)
     color: Optional[str] = Field(None, max_length=20)
+    avatar_style: Optional[BotAvatarStyle] = None
     system_prompt: Optional[str] = None
     is_proactive: Optional[bool] = None
     proactive_message: Optional[str] = None
     enable_live_voice: Optional[bool] = None
+    live_voice_settings: Optional[BotLiveVoiceSettings] = None
     enable_inquiry: Optional[bool] = None
     inquiry_config: Optional[InquiryConfig] = None
     enable_escape_room: Optional[bool] = None
@@ -128,10 +168,12 @@ class TeacherbotResponse(BaseModel):
     description: Optional[str]
     icon: str
     color: str
+    avatar_style: Optional[BotAvatarStyle] = None
     system_prompt: str
     is_proactive: bool
     proactive_message: Optional[str]
     enable_live_voice: bool
+    live_voice_settings: Optional[BotLiveVoiceSettings] = None
     enable_inquiry: bool = False
     inquiry_config: Optional[dict[str, Any]] = None
     enable_escape_room: bool
@@ -157,6 +199,9 @@ class TeacherbotListResponse(BaseModel):
     synopsis: Optional[str]
     icon: str
     color: str
+    avatar_style: Optional[BotAvatarStyle] = None
+    enable_live_voice: bool = False
+    enable_inquiry: bool = False
     status: str
     is_proactive: bool
     enable_reporting: bool
@@ -332,6 +377,7 @@ class StudentTeacherbotResponse(BaseModel):
     description: Optional[str]
     icon: str
     color: str
+    avatar_style: Optional[BotAvatarStyle] = None
     is_proactive: bool
     proactive_message: Optional[str] = None
     enable_live_voice: bool = False

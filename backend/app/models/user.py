@@ -31,6 +31,7 @@ class User(Base):
     # preferences_json stores: { default_model, last_session_id, last_chat_session_id, ui_settings }
     support_chat_system_prompt = Column(Text, nullable=True)
     # Custom system prompt for teacher's own AI assistant (overrides default if set)
+    support_chat_settings = Column(JSONB, nullable=True)
     is_school_owner = Column(Boolean, default=False, nullable=False, server_default="false")
 
     # ── Licenza ──────────────────────────────────────────────────────────────

@@ -87,6 +87,8 @@ async def test_every_local_node_executor_smoke():
         "db.random_pick", "db.update", "db.delete_rows", "db.count",
         "random.values", "data.join", "data.distinct", "data.parse_text",
         "data.validate", "chatbot.check_answer", "text.extract",
+        # Text understanding nodes: test_dataflow_text_nlu.py (the two AI ones run in the async workflow runtime).
+        "ai.text_dataset", "nlp.ai_classify", "nlp.word_frequency", "ml.text_classifier",
     }
     rows = [{"x": i, "y": i * 2 + 1, "target": i % 2, "text": "great lesson" if i % 2 else "bad lesson"} for i in range(30)]
     table = {"columns": ["x", "y", "target", "text"], "rows": rows}

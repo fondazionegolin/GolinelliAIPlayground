@@ -70,7 +70,7 @@ ARTIFACT_INSTRUCTIONS = (
     "Choose calendar whenever the user wants events added, moved, repeated or removed in the calendar, a free slot found, "
     "or the dates of an attached document put in the calendar. Use none for plain conversation. "
     "When the user wants to START a project that is made in a dedicated platform section (a software project or website with several parts = vibe_lab; "
-    "a p5.js / python / micro:bit project; a machine-learning classifier of images, poses, gestures or facial expressions = ml_lab; a text document; a spreadsheet; "
+    "a p5.js / python / micro:bit project; a machine-learning classifier of images, poses, gestures or facial expressions = ml_lab; sentiment analysis, text classification/NLU or synthetic labelled text datasets = dataflow (never ml_lab); a text document; a spreadsheet; "
     "a 3D model; a dataflow; a whiteboard; a video; music; a live poll), choose that section with action create. A single simple interactive page, simulation or game is html_page."
 )
 
@@ -116,7 +116,9 @@ def fallback_tool_decision(text: str, allowed: Optional[list[str]], artifacts: l
         "spreadsheet": r"\b(?:excel|fogli[oa]\s+di\s+calcolo|spreadsheet|tabella\s+excel)\b",
         "document": r"\b(?:documento\s+(?:di\s+testo|word)|relazione|verbale|word\s+document)\b",
         "vibe_lab": r"\b(?:sito\s+web|web\s*app|app\s+web|applicazione\s+web|website)\b",
-        "ml_lab": r"\b(?:classificatore|classifier|riconosc\w+\s+(?:de\w+\s+)?(?:immagin\w+|espression\w+|gest\w+|postur\w+))\b",
+        "ml_lab": r"\b(?:classificatore(?!\s+(?:di|dei|delle|per)\s+(?:test|fras|recension|messagg|comment|parol|email|tweet))|classifier(?!\s+(?:of|for)\s+(?:text|sentence|review|message))|riconosc\w+\s+(?:de\w+\s+)?(?:immagin\w+|espression\w+|gest\w+|postur\w+))\b",
+        # Text understanding (sentiment, text classifiers) lives in Dataflow Studio, not in ML Lab.
+        "dataflow": r"\b(?:sentiment(?:\s+analysis)?|analisi\s+del\s+sentiment|classificator\w*\s+(?:di|dei|delle|per)\s+(?:testi|frasi|recensioni|messaggi|commenti|email)|text\s+classifier|dataflow)\b",
     }
     available = set(allowed) if allowed is not None else ARTIFACT_VALUES
     named = [kind for kind, pattern in patterns.items() if re.search(pattern, text, re.I)]

@@ -30,7 +30,7 @@ from app.models.inquiry import InquirySession
 from app.models.session import Class, Session
 from app.models.teacherbot import Teacherbot
 from app.models.user import User
-from app.schemas.teacherbot import InquiryConfig
+from app.schemas.teacherbot import BotLiveVoiceSettings, InquiryConfig
 from app.services import inquiry_service as svc
 from app.services.credit_service import credit_service
 
@@ -183,7 +183,6 @@ def _append_transcript(sess: InquirySession, turns: list[dict]) -> None:
 class InquirySessionRequest(BaseModel):
     teacherbot_id: UUID
     language: str = "it"
-    voice: Optional[str] = None
     restart: bool = False
     suspect_id: Optional[str] = None
 
@@ -261,13 +260,14 @@ async def create_inquiry_session(
         if t.get("role") in ("user", "assistant") and t.get("text")
         and (t.get("suspect") or cfg_first_id(cfg)) == suspect.id
     ][-24:]
+    preferences = BotLiveVoiceSettings.model_validate(bot.live_voice_settings or {"style": "natural"})
     instructions = _voice_mode_wrapper(
-        svc.build_npc_instructions(cfg, suspect, request.language), request.language, "natural", "normal",
+        svc.build_npc_instructions(cfg, suspect, request.language), request.language, preferences.style, preferences.pace,
         exam_mode=False, history=history,
         opening=None if history else svc.build_opening(cfg, request.language),
     )
     minted = await _mint_realtime_voice_secret(
-        instructions, suspect.voice or request.voice, str(_actor_id(auth)),
+        instructions, suspect.voice or preferences.voice, str(_actor_id(auth)),
         model=settings.OPENAI_REALTIME_INQUIRY_MODEL or settings.OPENAI_REALTIME_MODEL,
     )
     await db.commit()

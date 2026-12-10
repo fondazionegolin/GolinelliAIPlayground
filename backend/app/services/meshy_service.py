@@ -73,7 +73,7 @@ class MeshyService:
             )
             resp.raise_for_status()
             data = resp.json()
-            task_id = data.get("result")
+            task_id = data.get("id") or data.get("result")
             if not task_id:
                 raise ValueError(f"Unexpected Meshy response: {data}")
             return task_id

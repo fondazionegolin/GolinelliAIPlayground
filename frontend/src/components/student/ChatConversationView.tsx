@@ -42,6 +42,7 @@ interface ChatConversationViewProps {
   profileName: string
   profileDescription?: string
   profileIcon?: React.ReactNode
+  headerAvatar?: ReactNode
   profileColor?: string
   messages: Message[]
   onSend: (content: string, files?: File[]) => void
@@ -63,6 +64,7 @@ export function ChatConversationView({
   profileName,
   profileDescription,
   profileIcon,
+  headerAvatar,
   profileColor = 'bg-slate-700',
   messages,
   onSend,
@@ -196,7 +198,7 @@ export function ChatConversationView({
         </div>
       )}
       {/* Mobile Header */}
-      <div className="flex h-16 flex-shrink-0 items-center gap-2.5 bg-[var(--ds-surface-raised)] px-3">
+      <header className="relative z-10 flex h-16 flex-shrink-0 items-center gap-2.5 bg-[var(--ds-surface-raised)] px-3">
         <Button
           variant="ghost"
           size="sm"
@@ -210,7 +212,7 @@ export function ChatConversationView({
         >
           {leftDrawer ? <PanelLeftOpen className="h-4 w-4 text-slate-700" /> : <ArrowLeft className="h-4 w-4 text-slate-700" />}
         </Button>
-        <SectionIllustration section="/teacher/teacherbots" compact />
+        {headerAvatar ?? <SectionIllustration section="/teacher/teacherbots" compact />}
         <div className="flex-1 min-w-0">
           <h3 className="font-semibold text-slate-900 text-sm truncate">{profileName}</h3>
           {isLoading && (
@@ -231,7 +233,7 @@ export function ChatConversationView({
             <Minimize2 className="h-4 w-4 text-slate-700" />
           </Button>
         )}
-      </div>
+      </header>
 
       {headerContent && <div className="shrink-0 border-b border-slate-100 bg-white px-4 py-2">{headerContent}</div>}
 
@@ -249,6 +251,7 @@ export function ChatConversationView({
           <div className="py-3">
             <ChatWelcome
               name={profileName}
+              showIllustration={!headerAvatar}
               description={profileDescription}
               suggestedPrompts={suggestedPrompts}
               onSelectPrompt={(prompt) => {

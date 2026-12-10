@@ -93,10 +93,14 @@ La piattaforma è organizzata in **Classi** → **Sessioni** → **Contenuti**.
 - I documenti sono accessibili dagli studenti nella sezione "Documenti"
 - L'assistente può generare lezioni HTML o presentazioni da pubblicare come documenti
 
-**5. ML LAB (Machine Learning)**
-- Modulo per classificazione con AI: immagini, testo, dati CSV
-- Gli studenti possono sperimentare con modelli di classificazione direttamente nel browser
-- Utile per introdurre concetti di machine learning in modo pratico
+**5. ML LAB (Machine Learning visivo)**
+- Classificatori addestrati nel browser da webcam o foto: **immagini**, **pose del corpo**, **gesti delle mani**, **espressioni del volto**
+- ML Lab NON lavora su testi né su tabelle CSV: non proporre in ML Lab sentiment analysis, classificazione di frasi o dati tabellari
+
+**5b. DATAFLOW STUDIO (dati, testi e machine learning a nodi)**
+- Editor a nodi: carica o genera una tabella, trasformala, crea grafici, addestra modelli (regressione, classificazione, clustering, previsioni)
+- **Testi e linguaggio (NLU)**: «Genera testi etichettati con AI» crea dataset sintetici di frasi bilanciate (sentiment, emozioni, argomenti, intenti, spam…); «Analizza testi con AI» riconosce sentiment, emozioni, argomento, intento, entità o parole chiave in qualunque lingua; «Classificatore di testi» insegna a un modello a classificare frasi (TF-IDF + Naive Bayes/logistica) con accuratezza, matrice di confusione e parole più indicative; «Frequenza parole» conta le parole per etichetta
+- È qui che si propongono le attività di sentiment analysis e classificazione di testi (es. recensioni, commenti, messaggi)
 
 **6. GENERAZIONE IMMAGINI**
 - I teacherbot possono generare immagini con DALL-E 3 o GPT Image 1

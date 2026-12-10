@@ -4,6 +4,7 @@ import { useNavigate } from 'react-router-dom'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, SearchPill, Button } from '@/design'
 import { Loader2, Plus } from '@/components/icons'
 import { teacherbotsApi } from '@/lib/api'
+import type { BotAvatarStyle } from '@/lib/botAvatar'
 import { TeacherbotGlyph, teacherbotHue } from '@/lib/teacherbotIcons'
 import { tl } from '@/i18n/tl'
 
@@ -13,6 +14,9 @@ export interface TeacherbotChoice {
   synopsis?: string | null
   color?: string | null
   icon?: string | null
+  avatar_style?: BotAvatarStyle | null
+  enable_live_voice?: boolean
+  enable_inquiry?: boolean
   status?: string
   shared_by?: string | null
 }

@@ -3,7 +3,7 @@ from pydantic import BaseModel, Field
 from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import or_, select, update
-from typing import Annotated, Optional, List, Literal
+from typing import Annotated, Optional, List, Literal, get_args
 from datetime import datetime, timezone
 from uuid import UUID
 import logging
@@ -35,6 +35,8 @@ from app.schemas.llm import (
     LLMProfileResponse, ConversationCreate, ConversationResponse,
     MessageCreate, ConversationMessageResponse, ExplainRequest, ExplainResponse,
 )
+from app.schemas.teacherbot import BotLiveVoiceSettings, RealtimeVoice
+from app.schemas.support_chat import SupportChatSettings
 from app.services.llm_service import DEFAULT_OPENAI_CHAT_MODEL, default_model_for, llm_service, normalize_llm_model
 from app.services import teacher_memory
 from app.services.credit_service import credit_service
@@ -454,7 +456,7 @@ async def list_chatbot_profiles(db: Annotated[AsyncSession, Depends(get_db)]):
 
 
 # Voices supported by gpt-realtime; marin/cedar are the most natural/expressive.
-REALTIME_VOICES = {"alloy", "ash", "ballad", "coral", "echo", "sage", "shimmer", "verse", "marin", "cedar"}
+REALTIME_VOICES = frozenset(get_args(RealtimeVoice))
 
 
 class RealtimeHistoryMessage(BaseModel):
@@ -574,10 +576,10 @@ def _voice_mode_wrapper(
             "- You are speaking out loud with the student in real time. Keep a natural, conversational tone.\n"
             "- Do NOT use markdown, headings, asterisks, emoji or any formatting symbols: everything you say is read aloud.\n"
             "- Keep your turns short (1–3 sentences) so the conversation stays lively.\n"
-            "- Speak in English.\n"
         )
         if exam_mode:
             voice_guidance += (
+                "- Speak in English.\n"
                 "- Ask one question at a time and wait for the student's spoken answer before continuing.\n"
                 "\nAFTER EVERY STUDENT ANSWER, stay concise and terse (no preambles, short sentences) and always:\n"
                 "1. React briefly to the answer (correct / partial / to review).\n"
@@ -593,6 +595,12 @@ def _voice_mode_wrapper(
                 else "\n\nStart by warmly greeting the student and asking which topic they want to be examined on."
             )
         else:
+            voice_guidance += (
+                "- LANGUAGE: follow the bot's language rules above for every spoken turn, including the first greeting. "
+                "When the bot has no language rule, use the language of the latest substantive user turn. Before the user "
+                "speaks, use the conversation language implied by the bot's own wording, falling back to English. "
+                "A language used in examples, names or quoted material does not set the reply language.\n"
+            )
             topic_line = "\n\nStart by warmly greeting the student out loud and inviting them to ask their first question or say what they need help with."
     else:
         voice_guidance = (
@@ -600,10 +608,10 @@ def _voice_mode_wrapper(
             "- Stai parlando a voce con lo studente in tempo reale. Usa un tono naturale e colloquiale.\n"
             "- NON usare markdown, titoli, asterischi, emoji o simboli di formattazione: tutto ciò che dici viene letto ad alta voce.\n"
             "- Mantieni interventi brevi (1–3 frasi) per una conversazione viva e dinamica.\n"
-            "- Parla in italiano.\n"
         )
         if exam_mode:
             voice_guidance += (
+                "- Parla in italiano.\n"
                 "- Fai una domanda alla volta e aspetta la risposta parlata dello studente prima di proseguire.\n"
                 "\nDOPO OGNI RISPOSTA DELLO STUDENTE, resta asciutto e conciso (niente preamboli, frasi brevi) e sempre:\n"
                 "1. Reagisci brevemente alla risposta (corretto / parziale / da rivedere).\n"
@@ -619,6 +627,12 @@ def _voice_mode_wrapper(
                 else "\n\nInizia salutando con cortesia lo studente e chiedendogli su quale argomento desidera essere interrogato."
             )
         else:
+            voice_guidance += (
+                "- LINGUA: rispetta le istruzioni linguistiche del bot qui sopra in ogni intervento a voce, compreso il primo saluto. "
+                "Se il bot non impone una lingua, usa quella dell'ultimo intervento sostanziale dell'utente. Prima che "
+                "l'utente parli, segui la lingua della conversazione suggerita dal testo del bot, con l'italiano come predefinito. "
+                "Esempi, nomi e citazioni non determinano la lingua della risposta.\n"
+            )
             topic_line = "\n\nInizia salutando a voce lo studente e invitandolo a fare la prima domanda o a dirti di cosa ha bisogno."
 
     if opening is not None:
@@ -669,7 +683,7 @@ async def create_realtime_interrogation_session(
 
 
 async def _mint_realtime_voice_secret(
-    instructions: str, voice_pref: Optional[str], actor_id: str, model: Optional[str] = None
+    instructions: str, voice_pref: Optional[str], actor_id: str, model: Optional[str] = None, *, text_only: bool = False
 ) -> dict:
     """POST to OpenAI for a short-lived realtime client secret. Shared by all voice sessions."""
     voice = voice_pref if voice_pref in REALTIME_VOICES else settings.OPENAI_REALTIME_VOICE
@@ -690,6 +704,8 @@ async def _mint_realtime_voice_secret(
                 },
                 "output": {"voice": voice},
             },
+            # Text-only: the reply is spoken by another synthesizer (ElevenLabs, for lip-synced avatars).
+            **({"output_modalities": ["text"]} if text_only else {}),
         }
     }
 
@@ -738,9 +754,6 @@ async def _mint_realtime_voice_secret(
 class RealtimeTeacherbotSessionRequest(BaseModel):
     teacherbot_id: UUID
     language: str = "it"
-    voice: Optional[str] = None
-    style: str = "warm"
-    pace: str = "normal"
     history: list[RealtimeHistoryMessage] = Field(default_factory=list, max_length=24)
 
 
@@ -829,12 +842,76 @@ async def create_realtime_teacherbot_session(
             detail="La voce live non è abilitata per questo assistente",
         )
 
+    preferences = BotLiveVoiceSettings.model_validate(bot.live_voice_settings or {})
     instructions = _voice_mode_wrapper(
-        bot.system_prompt or "", request.language, request.style, request.pace,
+        bot.system_prompt or "", request.language, preferences.style, preferences.pace,
         exam_mode=False, history=request.history,
     )
     actor_id = str(auth.teacher.id if auth.is_teacher else auth.student.id)
-    return await _mint_realtime_voice_secret(instructions, request.voice, actor_id)
+    return await _mint_realtime_voice_secret(instructions, preferences.voice, actor_id)
+
+
+class RealtimeSupportChatSessionRequest(BaseModel):
+    language: str = "it"
+    history: list[RealtimeHistoryMessage] = Field(default_factory=list, max_length=24)
+
+
+@router.post("/realtime/support-chat-session")
+async def create_realtime_support_chat_session(
+    request: RealtimeSupportChatSessionRequest,
+    teacher: Annotated[User, Depends(get_current_teacher)],
+):
+    if not settings.OPENAI_API_KEY:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "L'interazione vocale non è configurata")
+
+    settings_ = SupportChatSettings.model_validate(teacher.support_chat_settings or {})
+    preferences = settings_.live_voice_settings
+    text_only = settings_.voice_engine == "elevenlabs" and bool(settings.ELEVENLABS_API_KEY)
+    prompt = teacher.support_chat_system_prompt or get_profile("teacher_support")["system_prompt"]
+    voice_scope = (
+        "Durante la chiamata non puoi consultare i dati della piattaforma o eseguire azioni. "
+        "Se l'utente ne ha bisogno, indirizzalo alla chat testuale senza dichiarare di aver agito."
+    )
+    instructions = _voice_mode_wrapper(
+        f"{prompt}\n\n{voice_scope}", request.language, preferences.style, preferences.pace,
+        exam_mode=False, history=request.history,
+    )
+    interaction = {
+        "concise": "Rispondi brevemente e lascia spazio al docente, senza aggiungere domande non necessarie.",
+        "balanced": "Alterna spiegazioni e domande quando sono utili.",
+        "proactive": "Coinvolgi attivamente il docente con domande pertinenti e proposte concrete, senza interromperlo.",
+    }
+    instructions += "\n\n" + interaction[settings_.interaction]
+    secret = await _mint_realtime_voice_secret(instructions, preferences.voice, str(teacher.id), text_only=text_only)
+    return {**secret, "voice_engine": "elevenlabs" if text_only else "openai"}
+
+
+class SupportSpeechRequest(BaseModel):
+    text: str = Field(..., min_length=1, max_length=1200)
+    language: str = Field(default="it", pattern=r"^[a-zA-Z]{2,3}$")
+
+
+@router.post("/realtime/support-chat-speech")
+async def synthesize_support_chat_speech(
+    request: SupportSpeechRequest,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    teacher: Annotated[User, Depends(get_current_teacher)],
+):
+    """ElevenLabs speech for one sentence of the support assistant, with viseme timings for the avatar's lips."""
+    from app.services import call_tts, viseme_timeline
+
+    preferences = SupportChatSettings.model_validate(teacher.support_chat_settings or {})
+    if preferences.eleven_voice_id:
+        from app.services import voice_lab
+        if preferences.eleven_voice_id not in {voice["voice_id"] for voice in await voice_lab.visible_voices(db, teacher)}:
+            raise HTTPException(404, "Voce non disponibile")
+    speech = await call_tts.synthesize_timed(db, teacher, request.text, request.language.lower(),
+        voice_id=preferences.eleven_voice_id, stability=preferences.eleven_stability, similarity=preferences.eleven_similarity)
+    return {
+        "audio": base64.b64encode(speech.audio).decode("ascii"),
+        "mime": "audio/mpeg",
+        "visemes": viseme_timeline.timeline(speech.alignment),
+    }
 
 
 @router.get("/environmental-footprint")

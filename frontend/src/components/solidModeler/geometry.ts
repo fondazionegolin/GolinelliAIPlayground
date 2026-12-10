@@ -10,6 +10,7 @@ import fontData from 'three/examples/fonts/helvetiker_bold.typeface.json'
 import { ADDITION, Brush, Evaluator, SUBTRACTION } from 'three-bvh-csg'
 import { analyzeSketch, tessellate, type Region } from './sketch/geom2d'
 import { revolveGeometry } from './sketch/revolve'
+import { tubeGeometry } from './sketch/tube'
 import type { GroupObject, PrimitiveKind, PrimitiveObject, PrimitiveParams, SceneObject, Vec3 } from './types'
 
 const DEG = Math.PI / 180
@@ -91,6 +92,7 @@ function buildUnit(kind: PrimitiveKind, p: PrimitiveParams, size: Vec3): THREE.B
       return normalize(new THREE.TorusGeometry(0.5 - r, r, 20, 48))
     }
     case 'tube': {
+      if (p.tubePath?.paths.length) return normalize(tubeGeometry(p.tubePath.paths, p.tubePath.diameter))
       const wall = Math.max(0.05, Math.min(0.45, p.wall ?? 0.12))
       const s = new THREE.Shape()
       s.absarc(0, 0, 0.5, 0, Math.PI * 2, false)

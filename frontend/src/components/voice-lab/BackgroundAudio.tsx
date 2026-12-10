@@ -18,7 +18,7 @@ import { safeMediaUrl } from '@/lib/media'
 import { type AudioTrack, type AudioLoader } from '@/lib/audioPlayback'
 import { tl } from '@/i18n/tl'
 
-const NavbarMusicComposer = lazy(() => import('./NavbarMusicComposer').then(module => ({ default: module.NavbarMusicComposer })))
+const MusicComposer = lazy(() => import('./MusicComposer').then(module => ({ default: module.MusicComposer })))
 
 interface AudioContextValue {
   open: () => void
@@ -140,14 +140,19 @@ export function BackgroundAudioProvider({ children }: { children: ReactNode }) {
   useEffect(() => { if (audio.current) audio.current.volume = volume }, [volume])
   useEffect(() => {
     if (!panelOpen) return
-    const outside = (event: MouseEvent) => {
-      if (!(event.target as Element)?.closest('[data-audio-panel], [data-music-trigger], [data-audio-overlay]')) setPanelOpen(false)
+    const outside = (event: PointerEvent) => {
+      const inside = event.composedPath().some(node => node instanceof Element && node.matches('[data-audio-panel], [data-music-trigger], [data-audio-overlay]'))
+      if (!inside && !document.querySelector('[data-audio-panel] [data-audio-composing]')) setPanelOpen(false)
     }
     const escape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !event.defaultPrevented) { setPanelOpen(false); document.querySelector<HTMLButtonElement>('[data-music-trigger]')?.focus() }
+      if (event.key === 'Escape' && !event.defaultPrevented && !event.isComposing) {
+        event.preventDefault()
+        setPanelOpen(false)
+        document.querySelector<HTMLButtonElement>('[data-music-trigger]')?.focus()
+      }
     }
-    document.addEventListener('click', outside, true); document.addEventListener('keydown', escape)
-    return () => { document.removeEventListener('click', outside, true); document.removeEventListener('keydown', escape) }
+    document.addEventListener('pointerdown', outside, true); document.addEventListener('keydown', escape)
+    return () => { document.removeEventListener('pointerdown', outside, true); document.removeEventListener('keydown', escape) }
   }, [panelOpen])
 
 
@@ -376,7 +381,7 @@ function NavbarAudioPanel() {
       {!studentSession && <Button tone="neutral" surface="ghost" density="compact" aria-expanded={creatingMusic} onClick={() => setCreatingMusic(v => !v)}><Music className="h-4 w-4" />{tl('Crea musica')}</Button>}
       {player.playback && !player.following && <Button tone="neutral" surface="ghost" density="compact" onClick={player.follow}>{tl('Ascolta la playlist di classe')}</Button>}
     </div>
-    {creatingMusic && !studentSession && <Suspense fallback={<p role="status" className="text-xs">{tl('Caricamento…')}</p>}><NavbarMusicComposer onGenerated={item => { void player.addIds([item.id], true) }} onPlay={item => player.playTracks([{ id: item.id, item_id: item.id, lyrics: item.details.lyrics, title: item.title, artist_name: item.artist_name, mime_type: item.mime_type, cover_url: item.cover_url }], async (track, signal) => (await voiceLabApi.content(track.id, signal)).data)} /></Suspense>}
+    {creatingMusic && !studentSession && <div data-audio-composing><Suspense fallback={<p role="status" className="text-xs">{tl('Caricamento…')}</p>}><MusicComposer compact onGenerated={item => { void player.addIds([item.details.drive_item_id || item.id], true) }} onPlay={item => player.playTracks([{ id: item.id, item_id: item.id, lyrics: item.details.lyrics, title: item.title, artist_name: item.artist_name, mime_type: item.mime_type, cover_url: item.cover_url }], async (track, signal) => (await voiceLabApi.content(track.id, signal)).data)} /></Suspense></div>}
     {player.busy && <p role="status" className="text-xs">{tl('Caricamento audio…')}</p>}
   </div>
 }

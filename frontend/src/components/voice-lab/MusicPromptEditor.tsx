@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import CodeMirror, { type ReactCodeMirrorRef } from '@uiw/react-codemirror'
 import { EditorState } from '@codemirror/state'
@@ -8,6 +8,8 @@ import { musicCategories, musicSuggestions, parseMusicPrompt, type MusicToken } 
 import { tl } from '@/i18n/tl'
 import './music-prompt.css'
 
+const promptEditorSetup = { lineNumbers: false, foldGutter: false, highlightActiveLine: false, highlightActiveLineGutter: false, autocompletion: false, bracketMatching: false, closeBrackets: false, highlightSelectionMatches: false }
+
 export function MusicPromptEditor({ value, onChange, disabled = false, compact = false }: {
   value: string; onChange: (value: string) => void; disabled?: boolean; compact?: boolean
 }) {
@@ -16,6 +18,7 @@ export function MusicPromptEditor({ value, onChange, disabled = false, compact =
   const [position, setPosition] = useState<{ top: number; left: number; maxHeight: number; width: number } | null>(null)
   const tokens = useMemo(() => parseMusicPrompt(value), [value])
   const options = active ? musicSuggestions(active, tokens) : []
+  const handleChange = useCallback((text: string) => { setActive(null); onChange(text) }, [onChange])
   const extensions = useMemo(() => [
     EditorView.lineWrapping,
     EditorView.contentAttributes.of({ 'aria-label': tl('Descrizione musicale'), 'aria-describedby': `${id}-hint`, 'aria-multiline': 'true' }),
@@ -67,8 +70,8 @@ export function MusicPromptEditor({ value, onChange, disabled = false, compact =
   }
   return <div className="space-y-2">
     <span className="block text-sm font-semibold">{tl('Descrivi il brano')}</span>
-    <CodeMirror ref={editor} value={value} onChange={text => { setActive(null); onChange(text) }} extensions={extensions}
-      editable={!disabled} readOnly={disabled} basicSetup={{ lineNumbers: false, foldGutter: false, highlightActiveLine: false, highlightActiveLineGutter: false, autocompletion: false, bracketMatching: false, closeBrackets: false, highlightSelectionMatches: false }}
+    <CodeMirror ref={editor} value={value} onChange={handleChange} extensions={extensions}
+      editable={!disabled} readOnly={disabled} basicSetup={promptEditorSetup}
       className={`music-prompt-editor ${disabled ? 'opacity-50' : ''}`} minHeight={compact ? '88px' : '140px'} maxHeight="240px"
       placeholder={tl('Jazz caldo, pianoforte e contrabbasso, 60 bpm…')} />
     <p id={`${id}-hint`} className="sr-only">{tl('Clicca un termine colorato per le alternative, oppure premi Alt + freccia giù sul termine. Usa le frecce per scegliere ed Esc per chiudere.')}</p>

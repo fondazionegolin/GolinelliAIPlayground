@@ -191,7 +191,7 @@ type UpstreamStatus = {
 type PreviewApiRequest = {
   source?: 'golinelli-coding-preview'
   id?: string
-  action?: 'chat' | 'chatStream' | 'json' | 'vision' | 'places' | 'me' | 'sharedGet' | 'sharedSet' | 'sharedAppend' | 'captureResult' | 'mediaStatus' | 'mlStatus' | 'generateImage' | 'saveData' | 'loadData' | 'deleteData' | 'askAgent' | 'openExternalLink' | 'reportError' | 'platformPreview' | 'teacherbotPreview'
+  action?: 'chat' | 'chatStream' | 'json' | 'vision' | 'places' | 'tile' | 'device' | 'me' | 'sharedGet' | 'sharedSet' | 'sharedAppend' | 'captureResult' | 'mediaStatus' | 'mlStatus' | 'generateImage' | 'saveData' | 'loadData' | 'deleteData' | 'askAgent' | 'openExternalLink' | 'reportError' | 'platformPreview' | 'teacherbotPreview'
   payload?: Record<string, unknown>
 }
 
@@ -1290,7 +1290,7 @@ export default function StudentCodingLabModule({ sessionId, sharedProject, isTea
           let lastError = ''
           for (let attempt = 0; attempt < 2; attempt++) {
             const content = attempt === 0 ? instruction : `${instruction}\n\nIl tentativo precedente non era JSON valido (${lastError}). Restituisci solo il JSON.`
-            const response = await codingApi.aiChat({ content, history })
+            const response = await codingApi.aiChat({ content, history, json: true })
             const parsed = parseLooseJson(String(response.data?.response || ''))
             if (parsed.ok) { reply({ ok: true, result: parsed.value }); return }
             lastError = parsed.error
@@ -1302,6 +1302,19 @@ export default function StudentCodingLabModule({ sessionId, sharedProject, isTea
           const payload = data.payload || {}
           const response = await codingApi.aiVision({ image: String(payload.image || ''), prompt: typeof payload.prompt === 'string' ? payload.prompt : undefined })
           reply({ ok: true, result: response.data })
+          return
+        }
+
+        if (data.action === 'device') {
+          const { handleDeviceAction } = await import('@/components/coding/vibeDevice')
+          reply({ ok: true, result: await handleDeviceAction(data.payload || {}) })
+          return
+        }
+
+        if (data.action === 'tile') {
+          const payload = data.payload || {}
+          const { fetchMapTile } = await import('@/components/coding/vibeMapTiles')
+          reply({ ok: true, result: { data: await fetchMapTile(Number(payload.z), Number(payload.x), Number(payload.y)) } })
           return
         }
 

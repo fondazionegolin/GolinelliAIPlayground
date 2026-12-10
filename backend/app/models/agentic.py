@@ -97,6 +97,19 @@ class AgenticNodeRun(Base):
     )
 
 
+class AgenticDatasetCache(Base):
+    """Last generated dataset for one node, isolated to its workflow."""
+
+    __tablename__ = "agentic_dataset_cache"
+    __table_args__ = (UniqueConstraint("workflow_id", "node_instance_id", name="uq_agentic_dataset_cache_node"),)
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    workflow_id = Column(UUID(as_uuid=True), ForeignKey("agentic_workflows.id", ondelete="CASCADE"), nullable=False, index=True)
+    node_instance_id = Column(String(160), nullable=False)
+    definition_hash = Column(String(64), nullable=False)
+    output_json = Column(JSONB, nullable=False)
+
+
 class AgenticWorkflowTable(Base):
     """Named table owned by a workflow: it survives across runs and chat turns (db.* nodes read and write it)."""
 

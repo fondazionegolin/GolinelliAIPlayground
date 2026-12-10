@@ -24,7 +24,7 @@ ROW_HEIGHT = 280
 ORIGIN = (80, 80)
 KEY_PATTERN = re.compile(r"^[a-z][a-z0-9_]{0,30}$")
 CREDIT_EFFECTS = {"spends_credits"}
-LLM_NODES = {"ai.generate_dataset", "ai.transform", "ai.add_column", "llm_chatbot"}
+LLM_NODES = {"ai.generate_dataset", "ai.transform", "ai.add_column", "llm_chatbot", "ai.text_dataset", "nlp.ai_classify"}
 
 # Preview-only answers make a chatbot node answer by itself: generated nodes must always wait for the real person.
 INTERACTIVE_DEFAULTS = {"chatbot.ask": {"test_response": ""}, "chatbot.multi_choice": {"test_choice": 0}}
@@ -800,6 +800,29 @@ def infer_columns(graph: dict[str, Any], node_id: str, port: str, _seen: frozens
     if kind == "nlp.sentiment":
         columns = upstream()
         return None if columns is None else columns + ["polarity", "sentiment"]
+    if kind == "ai.text_dataset":
+        return ["testo", "etichetta"]
+    if kind == "nlp.ai_classify":
+        columns = upstream()
+        extra = [str(config.get("output_column") or "analisi_ai")]
+        if config.get("confidence", True) and config.get("task") not in {"language", "entities", "keywords"}:
+            extra.append("sicurezza")
+        if config.get("explain"):
+            extra.append("motivazione")
+        return None if columns is None else columns + extra
+    if kind == "nlp.word_frequency":
+        group = str(config.get("group_column") or "").strip()
+        return [*([group] if group else []), "parola", "conteggio"]
+    if kind == "ml.text_classifier":
+        if port == "words":
+            return ["classe", "parola", "peso"]
+        if port == "predictions":
+            columns = upstream("train")
+            if columns is None:
+                return None
+            text, target = str(config.get("text_column") or "testo"), str(config.get("target_column") or "etichetta")
+            return [text, target, "prediction", "corretto", *(["sicurezza"] if config.get("algorithm") != "linear_svm" else [])]
+        return None
     if kind == "ml.kmeans_clustering":
         columns = upstream()
         return None if columns is None else columns + ["cluster"]
@@ -920,6 +943,7 @@ COMPOSITION_RULES = [
     "I nodi chatbot.*, control.* e llm_chatbot formano un dialogo lineare: una porta di uscita porta a UN solo nodo del dialogo; serve un solo nodo iniziale.",
     "Qualunque output si può usare come testo (tabelle → Markdown, risposte AI → messaggio): non servono nodi di conversione.",
     "Valutazione ML onesta: data.split → addestra su train → ml.predict su test. Le metriche del nodo di training sono sul training set.",
+    "Testi e linguaggio (NLU): dataset di frasi etichettate inventate → ai.text_dataset (task sentiment/emotion/topic/intent/spam/toxicity/custom, labels, context, per_label; uscita colonne testo, etichetta). Riconoscere sentiment, emozioni, argomenti, intenti, entità o parole chiave con l'AI → nlp.ai_classify (column, task, labels; compare_column per misurare l'accuratezza dell'AI contro un'etichetta vera). Insegnare a un modello a classificare testi → ml.text_classifier (train con text_column e target_column; senza test fa da sé lo split; uscite model, metrics con matrice di confusione, predictions, words = parole indicative per classe da mostrare con plot.bar x=parola y=peso) e poi ml.predict su frasi nuove. Parole più frequenti → nlp.word_frequency (group_column=etichetta per confrontare le classi). nlp.sentiment funziona SOLO su testi inglesi: per l'italiano non usarlo.",
     "I nodi platform.* con effetti (creano file, spendono crediti) non si eseguono durante la revisione.",
 ]
 

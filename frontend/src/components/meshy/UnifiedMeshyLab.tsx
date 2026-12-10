@@ -13,7 +13,9 @@ import {
 } from '@/lib/api'
 import { cancelJob, notifyJobsChanged, useTicker } from '@/lib/backgroundJobs'
 import { Button } from '@/design/primitives/Button'
+import { Switch } from '@/components/ui/switch'
 import { tl } from '@/i18n/tl'
+import { MeshyModelPreview } from './MeshyModelPreview'
 
 type TaskStatus = 'PENDING' | 'IN_PROGRESS' | 'SUCCEEDED' | 'FAILED' | 'EXPIRED'
 type TaskType = 'text' | 'image'
@@ -98,6 +100,21 @@ function errorMessage(error: unknown) {
   return (error as { response?: { data?: { detail?: string } } })?.response?.data?.detail || tl("Generazione non riuscita")
 }
 
+function assetFromJob(job: BackgroundJob, mode: 'txt23d' | 'img23d' | 'remesh'): Asset3D | null {
+  const urls = job.result?.model_urls
+  const id = job.result?.task_id || job.resource_id
+  if (job.status !== 'succeeded' || typeof id !== 'string' || typeof urls?.glb !== 'string') return null
+  return {
+    id,
+    label: job.description || tl('Modello 3D'),
+    mode,
+    glbUrl: urls.glb,
+    modelUrls: urls,
+    thumbnailUrl: job.result?.thumbnail_url ?? undefined,
+    createdAt: job.finished_at || job.created_at,
+  }
+}
+
 export default function UnifiedMeshyLab({ sessionId, student = false }: Props) {
   const assetKey = student ? `student_3d_assets_${sessionId || 'session'}` : 'teacher_3d_assets'
   const fileRef = useRef<HTMLInputElement>(null)
@@ -105,6 +122,7 @@ export default function UnifiedMeshyLab({ sessionId, student = false }: Props) {
   const [prompt, setPrompt] = useState(() => (student ? null : takeHandoff(['models3d_ai']))?.brief.slice(0, 600) ?? '')
   const [reference, setReference] = useState<ReferenceImage | null>(null)
   const [options, setOptions] = useState<MeshyGenerationOptions>(DEFAULT_OPTIONS)
+  const [asAvatar, setAsAvatar] = useState(() => new URLSearchParams(window.location.search).get('avatar') === '1')
   const [task, setTask] = useState<Task3D | null>(null)
   const [taskId, setTaskId] = useState<string | null>(null)
   const [taskType, setTaskType] = useState<TaskType>('text')
@@ -123,6 +141,7 @@ export default function UnifiedMeshyLab({ sessionId, student = false }: Props) {
   const estimatedCredits = (() => {
     let value = actualModel === 'meshy-6-lite' || actualModel === 'meshy-t2' ? 5 : 20
     if (reference && options.should_texture) value += options.texture_resolution === '8k' ? 15 : 10
+    if (asAvatar && !reference) value += 10
     if (options.geometry_resolution !== 'standard') value += 5
     return value
   })()
@@ -188,6 +207,7 @@ export default function UnifiedMeshyLab({ sessionId, student = false }: Props) {
         prompt: prompt.trim() || undefined,
         image_data: reference?.base64,
         image_mime: reference?.mime,
+        as_avatar: asAvatar,
         options,
       })
       setTaskId(response.data.task_id)
@@ -207,20 +227,34 @@ export default function UnifiedMeshyLab({ sessionId, student = false }: Props) {
   useEffect(() => {
     if (!taskId || ['SUCCEEDED', 'FAILED', 'EXPIRED'].includes(task?.status || '')) return
     const fetchStatus = taskType === 'image' ? meshyApi.getImageTo3DStatus : meshyApi.getTextTo3DStatus
+    let active = true
     const poll = async () => {
-      if (jobId) {
-        void jobsApi.get(jobId).then((res) => setJobInfo((current) => ({ startedAt: current?.startedAt ?? new Date(res.data.created_at).getTime(), label: res.data.progress_label }))).catch(() => undefined)
-      }
       try {
+        if (jobId) {
+          const { data: job } = await jobsApi.get(jobId)
+          if (!active) return
+          setJobInfo({ startedAt: new Date(job.created_at).getTime(), label: job.progress_label })
+          if (job.status === 'running') {
+            setTask({ id: taskId, status: 'IN_PROGRESS', progress: Math.round((job.progress || 0) * 100) })
+          } else if (job.status === 'succeeded') {
+            setTask({ id: taskId, status: 'SUCCEEDED', progress: 100, model_urls: job.result?.model_urls, thumbnail_url: job.result?.thumbnail_url })
+          } else {
+            setTask({ id: taskId, status: 'FAILED', progress: 0, task_error: { message: job.error ?? undefined } })
+          }
+          return
+        }
         const response = await fetchStatus(taskId)
-        setTask(response.data as Task3D)
+        if (active) setTask(response.data as Task3D)
       } catch {
-        // The navbar background job remains the source of truth if a poll is temporarily unavailable.
+        // A temporary network error is retried on the next poll.
       }
     }
     void poll()
     pollRef.current = setInterval(poll, 5000)
-    return () => { if (pollRef.current) clearInterval(pollRef.current) }
+    return () => {
+      active = false
+      if (pollRef.current) clearInterval(pollRef.current)
+    }
   }, [taskId, taskType, task?.status, jobId])
 
   useEffect(() => {
@@ -245,31 +279,24 @@ export default function UnifiedMeshyLab({ sessionId, student = false }: Props) {
   useEffect(() => {
     let cancelled = false
     void (async () => {
-      for (const [kind, type] of [['meshy_text_to_3d', 'text'], ['meshy_image_to_3d', 'image']] as const) {
+      for (const [kind, type] of [['meshy_text_to_3d', 'text'], ['meshy_image_to_3d', 'image'], ['meshy_remesh', 'remesh']] as const) {
         let jobs: BackgroundJob[] = []
         try { jobs = (await jobsApi.list({ kind })).data } catch { continue }
         if (cancelled) return
         const running = jobs.find(job => job.status === 'running' && job.resource_id)
         const runningTaskId = running?.resource_id
-        if (runningTaskId && !taskId) {
+        if (runningTaskId && !taskId && type !== 'remesh') {
           setJobId(running.id)
           setJobInfo({ label: running.progress_label, startedAt: new Date(running.created_at).getTime() })
           setTaskId(runningTaskId)
           setTaskType(type)
           setTask({ id: runningTaskId, status: 'IN_PROGRESS', progress: Math.round((running.progress || 0) * 100) })
         }
-        const finished: Asset3D[] = jobs
-          .filter(job => job.status === 'succeeded' && job.result?.model_urls?.glb)
-          .map(job => ({
-            id: String(job.result?.task_id || job.resource_id),
-            label: job.description || tl("Modello 3D"),
-            mode: type === 'image' ? 'img23d' : 'txt23d',
-            glbUrl: String(job.result!.model_urls.glb),
-            modelUrls: job.result!.model_urls as Record<string, string | undefined>,
-            thumbnailUrl: job.result?.thumbnail_url as string | undefined,
-            createdAt: job.finished_at || job.created_at,
-          }))
+        const mode = type === 'image' ? 'img23d' : type === 'text' ? 'txt23d' : 'remesh'
+        const finished = jobs.map(job => assetFromJob(job, mode)).filter((asset): asset is Asset3D => !!asset)
         if (finished.length) {
+          const linked = finished.find(asset => asset.id === linkedAsset)
+          if (linked) setViewingAsset(current => current ?? linked)
           setAssets(current => {
             const fresh = finished.filter(asset => !current.some(item => item.id === asset.id))
             if (!fresh.length) return current
@@ -281,7 +308,19 @@ export default function UnifiedMeshyLab({ sessionId, student = false }: Props) {
       }
     })()
     return () => { cancelled = true }
-  }, [assetKey, taskId])
+  }, [assetKey, linkedAsset, taskId])
+
+  function openRemeshedAsset(job: BackgroundJob) {
+    const asset = assetFromJob(job, 'remesh')
+    if (!asset) return
+    setAssets(current => {
+      if (current.some(item => item.id === asset.id)) return current
+      const next = [asset, ...current]
+      saveAssets(assetKey, next)
+      return next
+    })
+    setViewingAsset(asset)
+  }
 
   function deleteAsset(id: string) {
     setAssets(current => {
@@ -320,6 +359,7 @@ export default function UnifiedMeshyLab({ sessionId, student = false }: Props) {
 
   const activeUrls = viewingAsset?.modelUrls || (task?.status === 'SUCCEEDED' ? task.model_urls : undefined)
   const activeGlb = viewingAsset?.glbUrl || activeUrls?.glb
+  const activeTaskId = viewingAsset?.id ?? task?.id
   const isRunning = loading || task?.status === 'PENDING' || task?.status === 'IN_PROGRESS'
   useTicker(isRunning, 1000)
   const elapsedSeconds = jobInfo ? Math.max(0, Math.round((Date.now() - jobInfo.startedAt) / 1000)) : 0
@@ -380,6 +420,17 @@ export default function UnifiedMeshyLab({ sessionId, student = false }: Props) {
               )}
             </div>
 
+            <div className="mt-4 flex items-center justify-between gap-3 rounded-[var(--control-radius)] bg-[var(--ds-well)] px-4 py-3">
+              <div>
+                <span id="meshy-avatar-label" className="text-sm font-semibold text-[var(--text-primary)]">{tl('Avatar per chatbot')}</span>
+                <p className="text-xs text-[var(--text-secondary)]">{tl('Salva automaticamente il modello nella tua libreria avatar.')}</p>
+              </div>
+              <Switch role="switch" aria-labelledby="meshy-avatar-label" checked={asAvatar} disabled={isRunning}
+                onCheckedChange={checked => {
+                  setAsAvatar(checked)
+                  if (checked && options.model_type === 'standard') setOption('should_remesh', true)
+                }} />
+            </div>
             <details className="group mt-4 rounded-xl border border-slate-200 bg-slate-50/70">
               <summary className="flex cursor-pointer list-none items-center justify-between px-4 py-3 text-sm font-semibold text-slate-700">
                 {tl("Opzioni avanzate Meshy")}
@@ -435,10 +486,10 @@ export default function UnifiedMeshyLab({ sessionId, student = false }: Props) {
                   <div className="flex flex-wrap gap-2">
                     {FORMAT_OPTIONS.map(format => {
                       const active = options.target_formats.includes(format)
-                      return <button key={format} type="button" onClick={() => {
+                      return <button key={format} type="button" disabled={asAvatar && format === 'glb'} onClick={() => {
                         if (active && options.target_formats.length === 1) return
                         setOption('target_formats', active ? options.target_formats.filter(item => item !== format) : [...options.target_formats, format])
-                      }} className={`rounded-lg border px-2.5 py-1.5 text-xs font-semibold ${active ? 'border-violet-300 bg-violet-100 text-violet-800': 'border-slate-200 bg-white text-slate-500'}`}>{format}</button>
+                      }} className={`rounded-lg border px-2.5 py-1.5 text-xs font-semibold ${active || (asAvatar && format === 'glb') ? 'border-violet-300 bg-violet-100 text-violet-800': 'border-slate-200 bg-white text-slate-500'}`}>{format}</button>
                     })}
                   </div>
                 </div>
@@ -449,15 +500,20 @@ export default function UnifiedMeshyLab({ sessionId, student = false }: Props) {
             <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
               <p className="text-xs font-semibold text-slate-500">{tl("Costo Meshy stimato:")} <span className="font-semibold text-slate-800">{estimatedCredits} {tl("crediti")}</span></p>
               <Button onClick={generate} disabled={isRunning || (!prompt.trim() && !reference)} tone="accent" surface="solid" density="default">
-                {isRunning ? <Loader2 className="animate-spin" /> : <Sparkles />}{isRunning ? tl("Generazione…") : tl("Genera modello 3D")}
+                {isRunning ? <Loader2 className="animate-spin" /> : <Sparkles />}{tl(isRunning ? 'Generazione…' : asAvatar ? 'Genera avatar 3D' : 'Genera modello 3D')}
               </Button>
             </div>
           </section>
 
-          <section className="min-h-[420px] overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
-            <div className="flex items-center justify-between border-b border-slate-100 px-4 py-3">
-              <div><p className="text-sm font-semibold text-slate-900">{tl("Anteprima")}</p><p className="text-[11px] font-semibold text-slate-400">{selectedModel}</p></div>
-              {(task || viewingAsset) && <button type="button" onClick={resetResult} className="inline-flex items-center gap-1 text-xs font-semibold text-slate-500"><RotateCcw className="h-3.5 w-3.5" /> {tl("Pulisci")}</button>}
+          <section className="ui-card min-h-[420px] overflow-hidden">
+            <div className="flex items-center justify-between gap-3 px-4 py-3">
+              <div className="min-w-0">
+                <h2 className="text-sm font-semibold text-[var(--text-primary)]">{tl('Anteprima')}</h2>
+                <p className="truncate text-xs text-[var(--text-secondary)]">{viewingAsset?.label || selectedModel}</p>
+              </div>
+              {(task || viewingAsset) && <Button type="button" tone="neutral" onClick={resetResult} density="compact" surface="ghost">
+                <RotateCcw />{tl('Pulisci')}
+              </Button>}
             </div>
             <div className="relative flex min-h-[360px] items-center justify-center" style={STAGE_BACKGROUND}>
               {!activeGlb && !isRunning && !taskError && <div className="max-w-xs px-8 text-center"><div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-white shadow-sm"><Box className="h-7 w-7 text-violet-400" /></div><p className="mt-4 text-sm font-semibold text-slate-700">{tl("Il modello apparirà qui")}</p><p className="mt-1 text-xs leading-5 text-slate-400">{tl("Puoi continuare a usare la piattaforma: la generazione resta visibile anche nella navbar.")}</p></div>}
@@ -482,13 +538,9 @@ export default function UnifiedMeshyLab({ sessionId, student = false }: Props) {
                 </div>
               )}
               {(task?.status === 'FAILED' || task?.status === 'EXPIRED') && <div className="max-w-sm p-6 text-center text-sm font-semibold text-rose-700"><AlertCircle className="mx-auto mb-2 h-7 w-7" />{taskError || tl("Meshy non ha completato la generazione")}</div>}
-              {activeGlb && <>
-                {/* @ts-expect-error model-viewer is a registered custom element */}
-                <model-viewer src={meshyApi.proxyAssetUrl(activeGlb)} camera-controls auto-rotate environment-image="neutral" shadow-intensity="1.4" shadow-softness="0.6" exposure="1.05" style={{ width: '100%', height: '420px', background: 'transparent' }} />
-                <div className="absolute bottom-3 left-3 flex flex-wrap gap-2">
-                  {Object.entries(activeUrls || { glb: activeGlb }).filter((entry): entry is [string, string] => Boolean(entry[1])).map(([format, url]) => <a key={format} href={url} target="_blank" rel="noreferrer" download className="inline-flex items-center gap-1 rounded-lg bg-white/90 px-2.5 py-1.5 text-xs font-semibold text-slate-700 shadow"><Download className="h-3.5 w-3.5" />{format}</a>)}
-                </div>
-              </>}
+              {activeTaskId && activeGlb && <MeshyModelPreview key={activeTaskId} taskId={activeTaskId} glb={activeGlb}
+                urls={activeUrls || { glb: activeGlb }} label={viewingAsset?.label || tl('Modello 3D')}
+                onRemeshed={openRemeshedAsset} />}
             </div>
           </section>
         </div>

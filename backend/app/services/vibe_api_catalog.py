@@ -42,6 +42,18 @@ CATALOG: dict[str, Api] = {a.name: a for a in [
     Api("vision", "vision({image, prompt?})", "{response: string}", "analizza/descrive/legge una foto: image = data URL (FileReader o canvas.toDataURL, meglio ≤1600px) oppure URL https.", _ALL),
     Api("generateImage", "generateImage({prompt})", "{image_url: string}", "nelle piattaforme pubblicate SOLO in Admin.tsx (docente): restituisce un data URL JPEG da salvare in un campo type image.", _ADMIN),
     Api("places", "places({query?, lat?, lon?, limit?, country?, zoom?})", "Array<{name,label,lat,lon,type}>", "ricerca luoghi e geocodifica inversa (OpenStreetMap). Le coordinate vengono sempre da qui.", _ALL),
+    Api("map", "map(container, {center?:[lat,lon], zoom?, markers?:[{lat,lon,label,popup,color,icon}], route?:[[lat,lon]], fitBounds?, onclick?, onmarkerclick?})", "oggetto mappa (setView, setMarkers, addMarker, setRoute, fitBounds, destroy)", "mappa OpenStreetMap interattiva servita dalla piattaforma (nessuna libreria, funziona in bozza e pubblicato). Mai leaflet/tile esterni.", _ALL),
+    Api("geo.get", "geo.get({highAccuracy?, maxAgeMs?})", "Promise<{lat,lon,accuracy,altitude,heading,speed,timestamp}>", "posizione GPS attuale (il browser chiede il permesso). Errori in italiano con istruzioni.", _ALL, "device"),
+    Api("geo.watch", "geo.watch(cb, {intervalMs?, onError?})", "funzione di stop", "aggiorna la posizione ogni ~2 s. Helper: geo.distance(a,b) in metri, geo.bearing(a,b) in gradi.", _ALL, "device"),
+    Api("geo.distance", "geo.distance({lat,lon}, {lat,lon})", "metri", "distanza tra due punti.", _ALL, "device"),
+    Api("geo.bearing", "geo.bearing({lat,lon}, {lat,lon})", "gradi 0-360", "direzione dal primo al secondo punto.", _ALL, "device"),
+    Api("sensors.orientation", "sensors.orientation.read() | sensors.orientation.watch(cb, {intervalMs?, onError?})", "{alpha,beta,gamma,heading} / funzione di stop", "bussola e inclinazione (solo telefoni/tablet; heading = gradi dal nord).", _ALL, "device"),
+    Api("sensors.motion", "sensors.motion.read() | sensors.motion.watch(cb, {intervalMs?, onError?})", "{acceleration, accelerationIncludingGravity, rotationRate} / funzione di stop", "accelerometro e giroscopio.", _ALL, "device"),
+    Api("camera.attach", "camera.attach(canvasEl, {facingMode?:'environment'|'user', fps?, mirror?, maxWidth?, onFrame?(ctx,canvas), onError?})", "Promise<{stop()}>", "mostra la fotocamera su un <canvas>; in onFrame disegni sopra (realta' aumentata, mirini, marker). Chiama stop() quando esci.", _ALL, "device"),
+    Api("camera.frame", "camera.frame({maxWidth?, quality?})", "Promise<dataURL JPEG>", "un fotogramma (da passare a vision()).", _ALL, "device"),
+    Api("camera.start", "camera.start({facingMode?})", "Promise", "", _ALL, "device"),
+    Api("camera.stop", "camera.stop()", "Promise", "", _ALL, "device"),
+    Api("permissions.request", "permissions.request(['geo','camera','sensors'])", "Promise<{geo?,camera?,sensors?}>", "mostra UN pulsante «Consenti» e chiede tutti i permessi insieme (necessario su iPhone per i sensori). Chiamala al clic su «Inizia».", _ALL, "device"),
     Api("me", "me()", "{name, role, key?}", "utente collegato.", _ALL),
     # --- persistence ---
     Api("saveData", "saveData({key, value})", "Promise", "stato privato dell'utente per questa app (valore JSON ≤200 KB).", _ALL, "data"),
@@ -83,7 +95,7 @@ CATALOG: dict[str, Api] = {a.name: a for a in [
     Api("ml.tracker", "ml.tracker(kind, options?)", "tracker", "", _DRAFT, "device"),
 ]}
 
-NAMESPACES = {"platform", "teacherbot", "canvas", "ml", "media", "shared"}
+NAMESPACES = {"platform", "teacherbot", "canvas", "ml", "media", "shared", "geo", "sensors", "camera", "permissions"}
 TOP_LEVEL = {name.split(".")[0] for name in CATALOG}
 
 # What models reach for first: the real API that does the job.
@@ -93,11 +105,11 @@ ALIASES: dict[str, str] = {
     "createImage": "generateImage", "imagine": "generateImage", "draw": "generateImage", "generateImages": "generateImage", "dalle": "generateImage",
     "ask": "chat", "complete": "chat", "generateText": "chat", "llm": "chat", "ai": "chat", "prompt": "chat", "message": "chat", "chatbot": "chat",
     "stream": "chatStream", "streamChat": "chatStream", "structured": "json", "generateJson": "json", "generateJSON": "json", "parse": "json",
-    "geocode": "places", "search": "places", "maps": "places", "location": "places", "searchPlaces": "places",
+    "geocode": "places", "search": "places", "maps": "map", "createMap": "map", "showMap": "map", "renderMap": "map", "location": "places", "searchPlaces": "places",
     "tts": "speak", "say": "speak", "textToSpeech": "speak", "stt": "listen", "transcribe": "listen", "speechToText": "listen", "dictate": "listen",
     "user": "me", "currentUser": "me", "whoami": "me", "getUser": "me",
     "storage": "saveData", "save": "saveData", "load": "loadData", "get": "loadData", "set": "saveData", "setData": "saveData", "getData": "loadData",
-    "camera": "media.camera", "microphone": "media.microphone", "face": "ml.face", "hands": "ml.hand", "pose": "ml.pose",
+    "gps": "geo.get", "position": "geo.get", "geolocation": "geo.get", "compass": "sensors.orientation", "gyro": "sensors.orientation", "microphone": "media.microphone", "face": "ml.face", "hands": "ml.hand", "pose": "ml.pose",
     "bot": "teacherbot.chat", "tutor": "teacherbot.chat",
 }
 
@@ -166,6 +178,11 @@ def _hint(name: str, parent: str = "") -> str:
     return " Le API sono solo quelle dell'elenco «API DELLA PIATTAFORMA»: se manca una funzione, realizzala nel codice dell'app senza inventare chiamate."
 
 
+_DIRECT_DEVICE = re.compile(r"navigator\s*\.\s*geolocation|\bDeviceOrientationEvent\b|\bDeviceMotionEvent\b|['\"]device(?:orientation|motion)(?:absolute)?['\"]")
+_DIRECT_CAMERA = re.compile(r"getUserMedia")
+_EXTERNAL_MAP = re.compile(r"""(?:from\s+['\"](?:react-)?leaflet(?:/[^'\"]*)?['\"]|require\(\s*['\"](?:react-)?leaflet|tile\.openstreetmap\.org|maps\.googleapis\.com|google\.com/maps/embed|openstreetmap\.org/export/embed)""")
+
+
 def issues(files: list[dict], platform: bool = False) -> list[tuple[str, int, str]]:
     """(path, line, message) for every use of an API that does not exist, or does not exist in the runtime that file runs in."""
     by_path = {str(f.get("path") or ""): str(f.get("content") or "") for f in files}
@@ -173,7 +190,22 @@ def issues(files: list[dict], platform: bool = False) -> list[tuple[str, int, st
     app_files = _reachable("App.tsx", by_path) if platform else set()
     found: list[tuple[str, int, str]] = []
     for path, content in by_path.items():
-        if not path.lower().endswith((".ts", ".tsx", ".js", ".jsx")) or "GolinelliAI" not in content:
+        if not path.lower().endswith((".ts", ".tsx", ".js", ".jsx")):
+            continue
+        if path not in {"hooks/useAsset.ts", "hooks/useCollection.ts"}:
+            for match in _EXTERNAL_MAP.finditer(content):
+                found.append((path, content.count("\n", 0, match.start()) + 1,
+                              "Mappa con libreria/tile esterni (leaflet, Google Maps, tile.openstreetmap.org): nel sandbox i tile esterni sono bloccati e la mappa resta grigia. "
+                              "Usa `window.GolinelliAI.map(containerEl, {center:[lat,lon], zoom, markers:[{lat,lon,label}], route, fitBounds})` e rimuovi leaflet/react-leaflet da package.json."))
+                break
+        if path not in {"hooks/useAsset.ts", "hooks/useCollection.ts"}:
+            direct = _DIRECT_DEVICE.search(content) or (_DIRECT_CAMERA.search(content) if platform else None)
+            if direct:
+                found.append((path, content.count("\n", 0, direct.start()) + 1,
+                              "Accesso diretto a GPS/sensori/fotocamera del browser: nel sandbox dell'app il browser lo rifiuta (\"non autorizzato\"). "
+                              "Usa le API della piattaforma: `await GolinelliAI.permissions.request(['geo','camera','sensors'])` al clic su «Inizia», poi "
+                              "`GolinelliAI.geo.get()/watch(cb)`, `GolinelliAI.sensors.orientation.watch(cb)`, `GolinelliAI.camera.attach(canvas, {onFrame})`."))
+        if "GolinelliAI" not in content:
             continue
         if path in {"hooks/useAsset.ts", "hooks/useCollection.ts"}:
             continue
@@ -205,7 +237,7 @@ def issues(files: list[dict], platform: bool = False) -> list[tuple[str, int, st
             if not allowed:
                 seen.add(full)
                 where = {"app": "nell'app studenti (App.tsx)", "admin": "nel pannello docente (Admin.tsx)", None: "nelle piattaforme pubblicate"}[effective]
-                alt = {"shared": "usa le raccolte di platform.json con GolinelliAI.platform", "media": "la camera non è disponibile in una piattaforma pubblicata: usa <input type=\"file\" accept=\"image/*\" capture> e platform.upload",
+                alt = {"shared": "usa le raccolte di platform.json con GolinelliAI.platform", "media": "in una piattaforma pubblicata usa GolinelliAI.camera.attach(canvas) (o camera.frame()) al posto di media.camera",
                        "ml": "il riconoscimento in tempo reale non è disponibile in una piattaforma pubblicata: per analizzare una foto usa GolinelliAI.vision({image, prompt})",
                        "listen": "la dettatura non è disponibile in una piattaforma pubblicata: usa un campo di testo",
                        "generateImage": "gli studenti non generano immagini: le genera il docente da Admin.tsx e le salva in un campo type image della raccolta (gli studenti leggono il record)",

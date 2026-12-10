@@ -32,10 +32,12 @@ class Teacherbot(Base):
     description = Column(Text, nullable=True)  # Full description of bot functionality
     icon = Column(String(50), default="bot", nullable=False)  # Lucide icon name
     color = Column(String(20), default="indigo", nullable=False)  # Theme color
+    avatar_style = Column(JSONB, nullable=True)
     system_prompt = Column(Text, nullable=False)  # The core system prompt
     is_proactive = Column(Boolean, default=False, nullable=False)
     proactive_message = Column(Text, nullable=True)  # Initial message if proactive
     enable_live_voice = Column(Boolean, default=False, nullable=False)  # Realtime voice chat with this bot
+    live_voice_settings = Column(JSONB, nullable=True)
     enable_inquiry = Column(Boolean, default=False, nullable=False)  # Investigative NPC interrogation (implies live voice)
     inquiry_config = Column(JSONB, nullable=True)  # Persona, hidden truth, tiered clues, flag tuning
     enable_escape_room = Column(Boolean, default=False, nullable=False)

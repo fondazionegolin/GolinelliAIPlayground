@@ -1257,7 +1257,7 @@ function StudentMobileShell({
       <div
         className={
           isChatModule
-            ? 'fixed inset-x-0 bottom-0 top-[calc(env(safe-area-inset-top)+3.6rem)] z-40 overflow-hidden bg-white'
+            ? 'fixed inset-x-0 bottom-0 top-[calc(env(safe-area-inset-top)+3.6rem)] z-[60] overflow-hidden bg-white'
             : studentChatSidebarOpen
               ? 'fixed inset-y-0 right-0 z-40 w-[min(92vw,420px)] overflow-hidden border-l border-slate-200 bg-white shadow-2xl'
               : 'pointer-events-none fixed bottom-0 right-0 h-px w-px overflow-hidden opacity-0'

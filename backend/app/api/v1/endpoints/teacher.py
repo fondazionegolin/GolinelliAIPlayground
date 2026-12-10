@@ -37,6 +37,8 @@ from app.models.task import Task, TaskSubmission, TaskStatus, TaskType, TaskInsi
 from app.models.document_draft import DocumentDraft, DocumentDraftVersion
 from app.models.session_canvas import SessionCanvas, normalize_canvas_key
 from app.schemas.document_draft import DocumentDraftCreate, DocumentDraftUpdate
+from app.schemas.support_chat import SupportChatSettings, SupportChatSettingsResponse, SupportChatSettingsUpdate
+from app.services.bot_avatar_assets import require_owned_avatar
 from app.realtime.gateway import sio
 from app.schemas.session import (
     ClassCreate, ClassResponse,
@@ -4473,7 +4475,8 @@ async def _conversation_bot_info(db: AsyncSession, conversations: list) -> dict:
             continue
         bot = bots.get(conv.teacherbot_id)
         out[conv.id] = (
-            {"id": str(bot.id), "name": bot.name, "color": bot.color, "icon": bot.icon, "available": True}
+            {"id": str(bot.id), "name": bot.name, "color": bot.color, "icon": bot.icon, "avatar_style": bot.avatar_style,
+             "enable_live_voice": bot.enable_live_voice, "enable_inquiry": bot.enable_inquiry, "available": True}
             if bot else {"id": str(conv.teacherbot_id), "name": "Teacherbot eliminato", "color": None, "icon": None, "available": False}
         )
     return out
@@ -4950,6 +4953,33 @@ async def update_support_chat_prompt(
     teacher.support_chat_system_prompt = body.prompt or None
     await db.commit()
     return {"status": "ok", "custom_prompt": teacher.support_chat_system_prompt}
+
+
+@router.get("/support-chat/settings", response_model=SupportChatSettingsResponse)
+async def get_support_chat_settings(
+    teacher: Annotated[User, Depends(get_current_teacher)],
+):
+    from app.services.chatbot_profiles import get_profile
+
+    preferences = SupportChatSettings.model_validate(teacher.support_chat_settings or {})
+    return SupportChatSettingsResponse(
+        **preferences.model_dump(),
+        custom_prompt=teacher.support_chat_system_prompt,
+        default_prompt=get_profile("teacher_support")["system_prompt"],
+    )
+
+
+@router.put("/support-chat/settings", response_model=SupportChatSettingsResponse)
+async def update_support_chat_settings(
+    body: SupportChatSettingsUpdate,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    teacher: Annotated[User, Depends(get_current_teacher)],
+):
+    await require_owned_avatar(db, body.avatar_style, teacher.tenant_id, teacher_id=teacher.id)
+    teacher.support_chat_settings = body.model_dump(mode="json", exclude={"custom_prompt"})
+    teacher.support_chat_system_prompt = body.custom_prompt or None
+    await db.commit()
+    return await get_support_chat_settings(teacher)
 
 
 # ---------------------------------------------------------------------------

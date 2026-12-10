@@ -556,6 +556,9 @@ export default function AgenticWorkflowStudioPage({ sessionId, embedded }: { ses
       return [...Array.from({ length: count }, (_, index) => `feature_${index + 1}`), 'target']
     }
     if (node.id === 'ai.generate_dataset') return String(node.config.columns || '').split(',').map((value) => value.trim()).filter(Boolean)
+    if (node.id === 'ai.text_dataset') return ['testo', 'etichetta']
+    if (node.id === 'nlp.word_frequency') return [...(node.config.group_column ? [String(node.config.group_column)] : []), 'parola', 'conteggio']
+    if (node.id === 'ml.text_classifier' && sourcePort === 'words') return ['classe', 'parola', 'peso']
     if (node.id === 'data.custom_input') {
       try {
         const parsed = JSON.parse(String(node.config.data || '[]'))
@@ -578,6 +581,11 @@ export default function AgenticWorkflowStudioPage({ sessionId, embedded }: { ses
     if (node.id === 'data.rename_columns') names = renamed(names, node.config.rename)
     if (node.id === 'data.compute_column' || node.id === 'ai.add_column') names = [...names, String(node.config.name || (node.id === 'ai.add_column' ? 'valutazione' : 'nuova_colonna'))]
     if (node.id === 'nlp.sentiment') names = [...names, 'polarity', 'sentiment']
+    if (node.id === 'nlp.ai_classify') {
+      const free = ['language', 'entities', 'keywords'].includes(String(node.config.task))
+      names = [...names, String(node.config.output_column || 'analisi_ai'), ...(node.config.confidence !== false && !free ? ['sicurezza'] : []), ...(node.config.explain ? ['motivazione'] : [])]
+    }
+    if (node.id === 'ml.text_classifier' && sourcePort === 'predictions') names = [...names.filter((name) => [node.config.text_column, node.config.target_column].includes(name)), 'prediction', 'corretto', 'sicurezza']
     if (node.id === 'data.group_by' && names.length) {
       const group = names.includes(String(node.config.group_column)) ? String(node.config.group_column) : names[0]
       const values = csv(node.config.value_columns).filter((name) => names.includes(name) && name !== group)
@@ -630,7 +638,11 @@ export default function AgenticWorkflowStudioPage({ sessionId, embedded }: { ses
     } else if (node.id === 'plot.histogram' || node.id === 'data.sort') choose('column', available[0])
     else if (node.id === 'data.group_by') choose('group_column', available[0])
     else if (node.id === 'data.filter' && (!config.expression || String(config.expression).trim() === 'x > 0')) config.expression = `${available[0]} > 0`
-    else if (['nlp.clean_text', 'nlp.sentiment'].includes(node.id)) choose('column', available.find((name) => /text|testo|comment|frase|message/i.test(name)) || available[0])
+    else if (['nlp.clean_text', 'nlp.sentiment', 'nlp.ai_classify', 'nlp.word_frequency'].includes(node.id)) choose('column', available.find((name) => /text|testo|comment|frase|message|recension/i.test(name)) || available[0])
+    else if (node.id === 'ml.text_classifier') {
+      choose('text_column', available.find((name) => /text|testo|comment|frase|message|recension/i.test(name)) || available[0])
+      choose('target_column', available.find((name) => name !== config.text_column && /etichett|label|target|class|sentiment|categoria/i.test(name)) || available.find((name) => name !== config.text_column) || available[0])
+    }
     else if (['ml.regression', 'ml.classification'].includes(node.id)) {
       const target = available.includes(String(config.target_column)) ? String(config.target_column) : (available.find((name) => /target|label|class|classe|y$/i.test(name)) || available[available.length - 1])
       config.target_column = target
@@ -912,8 +924,8 @@ export default function AgenticWorkflowStudioPage({ sessionId, embedded }: { ses
       setNodes((current) => current.map((item) => item.instanceId === currentNode.instanceId ? { ...item, status: 'running' } : item))
       setNodeErrors((current) => ({ ...current, [currentNode.instanceId]: '' }))
       try {
-        // Named tables (db.*) live in the saved workflow, so it must exist before a single node can run.
-        const ownerId = currentNode.id.startsWith('db.') ? await persist() : null
+        // Named tables and generated datasets belong to the saved workflow.
+        const ownerId = currentNode.id.startsWith('db.') || currentNode.id === 'ai.generate_dataset' ? await persist() : null
         const response = await agenticApi.executeNode({ id: currentNode.id, instanceId: currentNode.instanceId, config: currentNode.config }, inputValues, ownerId)
         const result = response.data.output || {}
         resolved[currentNode.instanceId] = result
@@ -1282,7 +1294,7 @@ export default function AgenticWorkflowStudioPage({ sessionId, embedded }: { ses
       )}
       <aside className={`flex w-[17rem] shrink-0 flex-col border-r border-slate-200 bg-white max-sm:hidden ${libraryCollapsed ? '!hidden' : ''}`}>
         <div className="border-b border-slate-100 p-4"><div className="flex items-center justify-between"><div><p className="text-[10px] font-semibold text-slate-400">Node library</p><h2 className="mt-1 text-base font-semibold">{tl("Primitive dataflow")}</h2></div><div className="flex items-center gap-1"><span className="rounded-full bg-slate-100 px-2 py-1 text-[10px] font-semibold text-slate-500">{specs.length}</span><SidebarCollapseButton onClick={() => setLibraryCollapsed(true)} label={tl("Comprimi libreria nodi")} /></div></div><SearchPill value={query} placeholder={tl("Cerca nodo o tipo")} onValueChange={setQuery} className="mt-3" /></div>
-        <div className="min-h-0 flex-1 overflow-y-auto p-2">{grouped.map(({ category, items }) => { const style = CATEGORY_STYLE[category]; const Icon = style.icon; const shut = collapsed.has(category); return <section key={category}><button onClick={() => setCollapsed((current) => { const next = new Set(current); next.has(category) ? next.delete(category) : next.add(category); return next })} className="flex h-9 w-full items-center gap-2 rounded-lg px-2 text-[11px] font-semibold text-slate-500 hover:bg-slate-50"><span className="h-2 w-2 rounded-full" style={{ background: style.dot }} /><span className="flex-1 text-left">{tl(category)}</span><span>{items.length}</span>{shut ? <ChevronRight className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}</button>{!shut && <div className="space-y-1 pb-2">{items.map((item) => <button key={item.id} draggable onDragStart={(event) => event.dataTransfer.setData('application/x-dataflow-node', item.id)} onDoubleClick={() => addNode(item.id, undefined, undefined, true)} title={tl("Trascina sul canvas, oppure doppio clic per aggiungerlo e collegarlo al nodo selezionato")} className="group flex w-full items-start gap-2.5 rounded-xl border border-transparent px-2 py-2.5 text-left hover:border-slate-200 hover:bg-slate-50"><span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full" style={{ background: tint(style.dot, 13), color: style.dot }}><Icon className="h-4 w-4" /></span><span className="min-w-0 flex-1"><span className="block truncate text-xs font-semibold text-slate-700">{item.label}</span><span className="block line-clamp-2 text-[10px] leading-4 text-slate-400">{item.description}</span><span className="mt-1 block truncate text-[8px] font-semibold text-slate-400">{item.inputs.map((port) => port.type).join(' + ') || 'SOURCE'} → {item.outputs.map((port) => port.type).join(' + ')}</span></span><GripVertical className="mt-1 h-3.5 w-3.5 text-slate-200" /></button>)}</div>}</section> })}</div>
+        <div className="ds-board-col min-h-0 flex-1 overflow-y-auto p-2">{grouped.map(({ category, items }) => { const style = CATEGORY_STYLE[category]; const Icon = style.icon; const shut = collapsed.has(category); return <section key={category}><button onClick={() => setCollapsed((current) => { const next = new Set(current); next.has(category) ? next.delete(category) : next.add(category); return next })} className="flex h-9 w-full items-center gap-2 rounded-lg px-2 text-[11px] font-semibold text-slate-500 hover:bg-slate-50"><span className="h-2 w-2 rounded-full" style={{ background: style.dot }} /><span className="flex-1 text-left">{tl(category)}</span><span>{items.length}</span>{shut ? <ChevronRight className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}</button>{!shut && <div className="space-y-1 pb-2">{items.map((item) => <button key={item.id} draggable onDragStart={(event) => event.dataTransfer.setData('application/x-dataflow-node', item.id)} onDoubleClick={() => addNode(item.id, undefined, undefined, true)} title={tl("Trascina sul canvas, oppure doppio clic per aggiungerlo e collegarlo al nodo selezionato")} className="group ds-board-card flex w-full items-start gap-2.5 rounded-xl px-2 py-2.5 text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-slate-400"><span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full" style={{ background: tint(style.dot, 13), color: style.dot }}><Icon className="h-4 w-4" /></span><span className="min-w-0 flex-1"><span className="block truncate text-xs font-semibold text-slate-700">{item.label}</span><span className="grid grid-rows-[0fr] transition-[grid-template-rows] duration-200 ease-out group-hover:grid-rows-[1fr] group-focus-visible:grid-rows-[1fr] motion-reduce:transition-none"><span className="min-h-0 overflow-hidden"><span className="mt-1 block text-[10px] leading-4 text-[var(--text-secondary)]">{item.description}</span></span></span><span className="mt-1 block truncate text-[8px] font-semibold text-slate-400">{item.inputs.map((port) => port.type).join(' + ') || 'SOURCE'} → {item.outputs.map((port) => port.type).join(' + ')}</span></span><GripVertical className="mt-1 h-3.5 w-3.5 text-slate-200" /></button>)}</div>}</section> })}</div>
       </aside>
 
       <main ref={mainRef} className="relative isolate min-w-0 flex-1 overflow-clip bg-[var(--ds-canvas)]">

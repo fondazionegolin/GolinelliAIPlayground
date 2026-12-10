@@ -186,16 +186,37 @@ export function useGeneratedImage(key: string, prompt: string) {
 === END ===
   Mostra sempre un segnaposto disegnato mentre `loading` e un pulsante "Riprova" se c'e' `error`. Scrivi prompt immagine specifici
   (soggetto, inquadratura, luce, stile coerente con la direzione artistica, nessun testo nell'immagine).
-- MAPPE E LUOGHI ("dove", itinerari, sedi, negozi vicini, percorsi): `await window.GolinelliAI.places({query})` -> [{name,label,lat,lon}]
-  (anche `places({lat,lon})` per il luogo di un punto). Mostra la mappa con `leaflet` + `react-leaflet` (dichiarali in package.json, importa
-  'leaflet/dist/leaflet.css') e tile OpenStreetMap `https://tile.openstreetmap.org/{z}/{x}/{y}.png` con attribution "© OpenStreetMap".
-  Le coordinate vengono SEMPRE da places(): mai inventarle. Gestisci "nessun risultato" e gli errori con un messaggio chiaro.
+- MAPPE E LUOGHI ("dove", itinerari, caccia al tesoro, sedi, negozi vicini, percorsi): usa SEMPRE la mappa della piattaforma, MAI
+  leaflet/react-leaflet/Google Maps/iframe/tile esterni (nel sandbox i tile esterni sono bloccati e la mappa resta grigia).
+  `const map = window.GolinelliAI.map(containerEl, {center:[lat,lon], zoom:13, markers:[{lat,lon,label,popup,color,icon}],
+  route:[[lat,lon],...], fitBounds:true, onclick:({lat,lon})=>..., onmarkerclick:(marker)=>...})` disegna una mappa OpenStreetMap vera
+  (trascinabile, zoom con pulsanti/rotella/pinch, attribuzione gia' inclusa). Il contenitore e' un <div> con altezza esplicita
+  (es. style={{height: 420}}), creato con un ref e inizializzato in useEffect (una sola volta; `map.destroy()` nel cleanup).
+  Metodi: map.setView([lat,lon], zoom), map.setMarkers([...]), map.addMarker({...}), map.clearMarkers(), map.setRoute([[lat,lon],...],
+  {color,dashed}), map.fitBounds(), map.getCenter(), map.getZoom(). Ricerca coordinate: `await window.GolinelliAI.places({query})`
+  -> [{name,label,lat,lon}] (anche `places({lat,lon})` per il luogo di un punto). Le coordinate vengono SEMPRE da places() o dai dati
+  dell'utente: mai inventarle. Per una caccia al tesoro/itinerario: cerca ogni tappa con places(), mostrale come marker, collega con
+  `route` e usa onmarkerclick per aprire l'indovinello. Gestisci "nessun risultato" e gli errori con un messaggio chiaro.
+- GPS, SENSORI, FOTOCAMERA, REALTA' AUMENTATA (caccia al tesoro, bussola, giochi di movimento, AR, scanner): NON usare MAI direttamente
+  navigator.geolocation, DeviceOrientationEvent/deviceorientation, getUserMedia: nel sandbox il browser li rifiuta ("non autorizzato").
+  Usa le API della piattaforma, che chiedono i permessi alla pagina ospite e funzionano ovunque (bozza, pubblicato, telefono):
+  `await GolinelliAI.permissions.request(['geo','camera','sensors'])` -> chiedi SOLO quelli che servono, al clic su un pulsante «Inizia»
+  (schermata iniziale che spiega perche' servono; su iPhone i sensori si abilitano solo con un tocco). Poi:
+  GPS: `await GolinelliAI.geo.get()` -> {lat,lon,accuracy,heading,speed}; `const stop = GolinelliAI.geo.watch(pos => ..., {onError})`;
+  `GolinelliAI.geo.distance(a,b)` (metri) e `geo.bearing(a,b)` (gradi) per "sei a 40 m dalla tappa". Tolleranza: l'accuratezza e' 5-30 m,
+  considera "arrivato" entro max(25 m, pos.accuracy). Offri sempre un'alternativa se il GPS e' negato/assente (pulsante «Sono arrivato», codice QR/testo).
+  BUSSOLA/MOVIMENTO: `GolinelliAI.sensors.orientation.watch(o => o.heading, {onError})` (heading 0-360 dal nord; null/errore sul computer),
+  `sensors.motion.watch(m => ...)` per accelerometro/giroscopio (scuoti, inclina).
+  FOTOCAMERA E AR: `const cam = await GolinelliAI.camera.attach(canvasEl, {facingMode:'environment', fps:8, onFrame:(ctx,canvas)=>{ /* disegna sopra: marker, frecce, testo */ }})`
+  mostra la camera su un <canvas> (con ref); `cam.stop()` nel cleanup. `await GolinelliAI.camera.frame()` da' un JPEG per vision(). Per una
+  freccia AR verso una tappa combina geo.bearing(posizione, tappa) - sensors.orientation.heading. Tutte le chiamate stanno in try/catch:
+  error.message e' gia' in italiano e dice all'utente come concedere il permesso; mostralo con un pulsante «Riprova».
 - ASSISTENTE / CHATBOT / CONSULENTE / TUTOR: chat o chatStream con un ruolo definito nel primo messaggio (persona, regole, formato, contesto
   dell'app, dati dell'utente) e la cronologia vera in `history`. Le risposte vengono dal modello, mai da un elenco di frasi precalcolate.
   Se l'app "consiglia", "spiega" o "motiva" in linguaggio naturale, quella parte usa l'AI reale con i dati dell'utente come contesto.
 - RICONOSCIMENTO DI IMMAGINI, FOTO, DOCUMENTI: `vision({image, prompt})` con la foto caricata (FileReader -> data URL) o scattata con
   media.camera(); per volto/mani/posa in tempo reale usa ml.face()/hand()/pose().
-- DATI STRUTTURATI DALL'AI (quiz, schede, classificazioni, piani): `json({prompt, schema})`. VOCE: speak()/listen(). UTENTE: me().
+- DATI STRUTTURATI DALL'AI (quiz, schede, classificazioni, piani): `json({prompt, schema})` (anche quiz lunghi: la piattaforma lascia spazio al JSON completo; chiedi un numero preciso di domande e usa try/catch con pulsante Riprova). VOCE: speak()/listen(). UTENTE: me().
 - PERSISTENZA: saveData/loadData; DATI CONDIVISI tra piu' persone: shared.*.
 - Ogni chiamata ha stati visibili (in corso, errore con messaggio, riprova) e sta in try/catch. Se il brief richiede un servizio che la
   piattaforma non offre, dichiaralo con onesta' nell'interfaccia: non fingerlo."""

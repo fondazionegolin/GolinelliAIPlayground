@@ -56,6 +56,8 @@ const StudentRagWorkspace = lazy(() => import('@/components/student/StudentRagWo
 const RealtimeInterrogationPanel = lazy(() => import('@/components/student/RealtimeInterrogationPanel'))
 const TeacherbotForm = lazy(() => import('@/components/teacher/TeacherbotForm'))
 import type { VoiceSessionSource } from '@/components/student/RealtimeInterrogationPanel'
+import { BotCompanion } from '@/components/teacherbots/BotCompanion'
+import type { BotAvatarStyle } from '@/lib/botAvatar'
 const ShareWithModal = lazy(() => import('@/components/student/ShareWithModal'))
 import type { SharedRoom } from '@/components/student/SharedChatPanel'
 import type { ShareTarget } from '@/components/student/ShareWithModal'
@@ -363,6 +365,7 @@ interface Teacherbot {
   description: string
   icon: string
   color: string
+  avatar_style?: BotAvatarStyle | null
   is_proactive: boolean
   proactive_message: string | null
   enable_live_voice?: boolean
@@ -847,10 +850,10 @@ export default function ChatbotModule({ sessionId, studentId, initialTeacherbotI
   // Inquiry bots skip the chat entirely and open the dedicated full-screen interview.
   useEffect(() => {
     if (selectedTeacherbot?.enable_inquiry && !sidebarMode) {
-      setVoiceSource({ kind: 'inquiry', teacherbotId: selectedTeacherbot.id, botName: selectedTeacherbot.name })
+      setVoiceSource({ kind: 'inquiry', teacherbotId: selectedTeacherbot.id, botName: selectedTeacherbot.name, avatarStyle: selectedTeacherbot.avatar_style })
       setShowVoiceInterrogation(true)
     }
-  }, [selectedTeacherbot?.id, selectedTeacherbot?.enable_inquiry, sidebarMode])
+  }, [selectedTeacherbot?.id, selectedTeacherbot?.enable_inquiry, selectedTeacherbot?.name, selectedTeacherbot?.avatar_style, sidebarMode])
   const [teacherbotConversationId, setTeacherbotConversationId] = useState<string | null>(null)
 
   // Save/restore last conversation — key is per-student to avoid cross-student bleed on shared devices
@@ -2903,12 +2906,62 @@ REGOLE IMPORTANTI:
     )
   }
 
+  const openBotVoice = selectedTeacherbot?.enable_live_voice ? () => {
+    setVoiceSource({
+      kind: selectedTeacherbot.enable_inquiry ? 'inquiry' : 'teacherbot',
+      teacherbotId: selectedTeacherbot.id,
+      botName: selectedTeacherbot.name,
+      avatarStyle: selectedTeacherbot.avatar_style,
+    })
+    setShowVoiceInterrogation(true)
+  } : undefined
+  const botCompanion = selectedTeacherbot && <BotCompanion
+    key={selectedTeacherbot.id}
+    name={selectedTeacherbot.name}
+    appearance={selectedTeacherbot.avatar_style}
+    working={isGeneratingResponse}
+    speaking={isStreaming && messages.at(-1)?.role === 'assistant' && !!messages.at(-1)?.content}
+    onVoice={openBotVoice}
+    inquiry={selectedTeacherbot.enable_inquiry}
+    compact={isMobile}
+  />
+
+  const voiceLivePanel = showVoiceInterrogation && (
+    <Suspense fallback={null}>
+      <RealtimeInterrogationPanel
+        language={uiLanguage}
+        accent={{
+          accent: accentTheme.accent,
+          text: accentTheme.text,
+          soft: accentTheme.soft,
+          softStrong: accentTheme.softStrong,
+          border: accentTheme.border,
+        }}
+        sessionSource={voiceSource}
+        conversationHistory={messages
+          .filter(message => message.content?.trim() && (message.role === 'user' || message.role === 'assistant'))
+          .map(message => ({ role: message.role, content: message.content }))}
+        onClose={() => {
+          setShowVoiceInterrogation(false)
+          if (voiceSource?.kind === 'inquiry' && !isTeacherPreview) setSelectedTeacherbot(null)
+        }}
+        onTurn={(role, text) => {
+          setMessages((prev) => [
+            ...prev,
+            { id: `rt-${role}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, role, content: text, timestamp: new Date() },
+          ])
+        }}
+      />
+    </Suspense>
+  )
+
   // Mobile: Teacherbot chat view - uses ChatConversationView-like interface
   if (isMobile && mobileView === 'chat' && selectedTeacherbot) {
-    return (
+    return <>
       <ChatConversationView
         conversationId={teacherbotConversationId}
         headerContent={modelSelector}
+        headerAvatar={botCompanion}
         profileKey={`teacherbot-${selectedTeacherbot.id}`}
         profileName={selectedTeacherbot.name}
         profileDescription={selectedTeacherbot.synopsis || selectedTeacherbot.description}
@@ -2935,7 +2988,8 @@ REGOLE IMPORTANTI:
           />
         ) : undefined}
       />
-    )
+      {voiceLivePanel}
+    </>
   }
 
   // Mobile: Chat view
@@ -4316,10 +4370,10 @@ REGOLE IMPORTANTI:
             </div>
           ) : (
             <>
-	              <div
+              <header
                   className="relative z-20 hidden shrink-0 items-center gap-3 bg-[var(--ds-surface-raised)] px-4 py-3 md:flex"
                 >
-                <SectionIllustration section="/teacher/teacherbots" compact className="h-14 w-14" />
+                {botCompanion ?? <SectionIllustration section="/teacher/teacherbots" compact className="h-14 w-14" />}
                 <div className="flex-1 min-w-0">
                   <h3 className="truncate text-[15px] font-semibold text-slate-900">
                     {learningMode && activeLearningSession ? activeLearningSession.topic : (selectedTeacherbot ? selectedTeacherbot.name : currentProfile?.name)}
@@ -4392,26 +4446,6 @@ REGOLE IMPORTANTI:
                     >
                       <Mic className="h-3.5 w-3.5" />
                       {uiLanguage === 'en' ? 'Voice exam' : 'Interrogazione vocale'}
-                    </Button>
-                  )}
-                  {!sidebarMode && selectedTeacherbot?.enable_live_voice && (
-                    <Button
-                      type="button"
-                      onClick={() => {
-                        setVoiceSource({
-                          kind: selectedTeacherbot.enable_inquiry ? 'inquiry' : 'teacherbot',
-                          teacherbotId: selectedTeacherbot.id,
-                          botName: selectedTeacherbot.name,
-                        })
-                        setShowVoiceInterrogation(true)
-                      }}
-                      tone="accent" surface="solid"
-                      title={selectedTeacherbot.enable_inquiry ? (uiLanguage === 'en' ? 'Start interview' : 'Avvia intervista') : (uiLanguage === 'en' ? 'Live voice' : 'Voce live')}
-                    >
-                      <Mic className="h-3.5 w-3.5" />
-                      {selectedTeacherbot.enable_inquiry
-                        ? (uiLanguage === 'en' ? 'Interview' : 'Intervista')
-                        : (uiLanguage === 'en' ? 'Live voice' : 'Voce live')}
                     </Button>
                   )}
                   {collaborationEnabled && !isTeacherPreview && !activeSharedRoom && (selectedTeacherbot || (selectedProfile && !learningMode)) && (
@@ -4500,7 +4534,7 @@ REGOLE IMPORTANTI:
                 </div>
 
                 {modelSelector}
-              </div>
+              </header>
 
               {/* Collaboration presence bar — connected users as named bubbles */}
               {activeSharedRoom && (
@@ -4539,7 +4573,6 @@ REGOLE IMPORTANTI:
                 </div>
               )}
 
-              {/* Mode toolbar */}
               <div
                 ref={messagesContainerRef}
                 className={`min-h-0 flex-1 space-y-3 overflow-y-auto overflow-x-hidden px-6 py-4 md:space-y-6 md:px-10 md:py-6 ${chatBg ? '' : 'bg-[var(--ds-canvas)]'} ${chatBgIsDark ? 'text-white' : ''}`}
@@ -4550,6 +4583,7 @@ REGOLE IMPORTANTI:
             <div className="py-6 sm:py-12 lg:py-16">
               <ChatWelcome
                 name={selectedTeacherbot ? selectedTeacherbot.name : currentProfile?.name || tl("Tutor AI")}
+                showIllustration={!selectedTeacherbot}
                 description={selectedTeacherbot ? (selectedTeacherbot.synopsis || selectedTeacherbot.description) : currentProfile?.description}
                 suggestedPrompts={selectedTeacherbot ? [] : currentProfile?.suggested_prompts}
                 onSelectPrompt={(suggestion) => {
@@ -4781,34 +4815,7 @@ REGOLE IMPORTANTI:
         </div>
       )}
 
-      {showVoiceInterrogation && (
-        <Suspense fallback={null}>
-          <RealtimeInterrogationPanel
-            language={uiLanguage}
-            accent={{
-              accent: accentTheme.accent,
-              text: accentTheme.text,
-              soft: accentTheme.soft,
-              softStrong: accentTheme.softStrong,
-              border: accentTheme.border,
-            }}
-            sessionSource={voiceSource}
-            conversationHistory={messages
-              .filter(message => message.content?.trim() && (message.role === 'user' || message.role === 'assistant'))
-              .map(message => ({ role: message.role, content: message.content }))}
-            onClose={() => {
-              setShowVoiceInterrogation(false)
-              if (voiceSource?.kind === 'inquiry' && !isTeacherPreview) setSelectedTeacherbot(null)
-            }}
-            onTurn={(role, text) => {
-              setMessages((prev) => [
-                ...prev,
-                { id: `rt-${role}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, role, content: text, timestamp: new Date() },
-              ])
-            }}
-          />
-        </Suspense>
-      )}
+      {voiceLivePanel}
 
       {/* Collaboration: participant picker */}
       {sharePickerTarget && (

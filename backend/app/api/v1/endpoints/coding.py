@@ -1,5 +1,8 @@
 import hashlib
+import os
 import re
+from collections import OrderedDict
+from pathlib import Path
 import httpx
 from app.services.js_imports import module_imports
 from app.services import vibe_source
@@ -355,6 +358,8 @@ CAPACITÀ DELLA PIATTAFORMA (window.GolinelliAI, sempre disponibile, nessuna chi
   classificazioni, dati strutturati): preferiscilo a chat quando ti serve una struttura;
 - vision({image, prompt}) -> {response}: analizza un'immagine (data URL da <input type=file> o canvas, o URL);
 - places({query} | {lat, lon}) -> [{name,label,lat,lon}]: ricerca luoghi REALI (OpenStreetMap) per mappe e indirizzi;
+- map(containerEl, {center:[lat,lon], zoom, markers:[{lat,lon,label,popup,color,icon}], route:[[lat,lon]], fitBounds, onclick, onmarkerclick}) -> mappa OpenStreetMap interattiva (setView, setMarkers, addMarker, setRoute, fitBounds, destroy). USA SEMPRE questa per le mappe: leaflet/tile esterni NON funzionano nel sandbox;
+- GPS/sensori/fotocamera/AR: SOLO GolinelliAI.permissions.request(['geo','camera','sensors']) (al clic su «Inizia»), geo.get()/watch(cb), sensors.orientation.watch(cb), camera.attach(canvas,{onFrame}); MAI navigator.geolocation/getUserMedia/DeviceOrientationEvent (nel sandbox falliscono);
 - generateImage({prompt}) -> {image_url};
 - speak(testo, {lang, rate}) legge ad alta voce; stopSpeaking(); listen({lang, onPartial}) -> Promise<string>
   con il parlato trascritto (microfono);
@@ -4818,6 +4823,10 @@ async def coding_ai_chat(
     )
     requested_provider = (body.get("provider") or "").strip() or None
     requested_model = (body.get("model") or "").strip() or None
+    # Structured output (quiz, schede, piani) needs room: 1200 tokens truncated 8-10 question quizzes mid-JSON.
+    wants_json = bool(body.get("json"))
+    if wants_json:
+        system_prompt += " Quando ti viene chiesto un JSON rispondi con un unico JSON valido e completo, senza markdown né testo fuori dal JSON, e senza troncarlo."
 
     async def _call(provider, model):
         return await vibe_pipeline.generate(
@@ -4825,8 +4834,8 @@ async def coding_ai_chat(
             system_prompt=system_prompt,
             provider=provider,
             model=model,
-            temperature=0.35,
-            max_tokens=1200,
+            temperature=0.2 if wants_json else 0.35,
+            max_tokens=6000 if wants_json else 1200,
             allow_web_search=False,
         )
 
@@ -4984,6 +4993,92 @@ async def coding_extract_document(
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Nessun testo leggibile nel documento (formato non supportato o scansione)")
     limit = vibe_attachments.DOCUMENT_LIMIT
     return {"filename": filename, "text": text[:limit], "truncated": len(text) > limit, "pages": analysis.page_count}
+
+
+# --- Map tile proxy -----------------------------------------------------------------------------------
+# Generated apps run in sandboxes that cannot (and must not) reach tile servers: OSM refuses requests without
+# a Referer / identifying User-Agent and the published sandbox CSP only allows data: images. The host fetches tiles
+# through this proxy (identified client, bounded concurrency, memory + disk cache) and passes them in as data URLs.
+_TILE_PROVIDERS = (
+    "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+    "https://a.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png",
+    "https://b.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png",
+)
+_TILE_UA = "golinelli-ai-vibelab/1.0 (education platform; map proxy)"
+_TILE_MEM: "OrderedDict[str, bytes]" = OrderedDict()
+_TILE_MEM_MAX = 3000
+_TILE_DISK = Path(os.environ.get("VIBE_TILE_CACHE_DIR", "/tmp/vibe_tiles"))
+_TILE_DISK_TTL = 14 * 24 * 3600
+_tile_semaphore = asyncio.Semaphore(6)
+_tile_calls: dict[str, list[float]] = {}
+_TILE_CALLS_PER_MINUTE = 900
+_tile_failed_until: dict[int, float] = {}
+
+
+def _tile_rate_limit(actor: StudentOrTeacher) -> None:
+    key = f"s:{actor.student.id}" if actor.is_student else f"t:{actor.teacher.id}"
+    now = time.monotonic()
+    recent = [stamp for stamp in _tile_calls.get(key, []) if now - stamp < 60]
+    if len(recent) >= _TILE_CALLS_PER_MINUTE:
+        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Troppe richieste di mappa: attendi qualche secondo")
+    recent.append(now)
+    _tile_calls[key] = recent
+
+
+@router.get("/ai/tiles/{z}/{x}/{y}")
+async def coding_ai_tile(
+    z: int,
+    x: int,
+    y: int,
+    actor: Annotated[StudentOrTeacher, Depends(get_student_or_teacher)],
+):
+    """Cached map tile (OpenStreetMap data) for GolinelliAI.map()."""
+    if not (0 <= z <= 19) or not (0 <= x < 2**z) or not (0 <= y < 2**z):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Tile non valido")
+    _tile_rate_limit(actor)
+    key = f"{z}/{x}/{y}"
+    headers = {"Cache-Control": "public, max-age=86400"}
+    data = _TILE_MEM.get(key)
+    if data is not None:
+        _TILE_MEM.move_to_end(key)
+        return Response(content=data, media_type="image/png", headers=headers)
+    disk = _TILE_DISK / str(z) / str(x) / f"{y}.png"
+    try:
+        if disk.exists() and time.time() - disk.stat().st_mtime < _TILE_DISK_TTL:
+            data = disk.read_bytes()
+    except OSError:
+        data = None
+    if data is None:
+        async with _tile_semaphore:
+            now = time.monotonic()
+            last_error: Exception | None = None
+            async with httpx.AsyncClient(timeout=10.0, headers={"User-Agent": _TILE_UA}, follow_redirects=True) as client:
+                for index, template in enumerate(_TILE_PROVIDERS):
+                    if _tile_failed_until.get(index, 0) > now:
+                        continue
+                    try:
+                        response = await client.get(template.format(z=z, x=x, y=y))
+                        response.raise_for_status()
+                        if not response.headers.get("content-type", "").startswith("image/"):
+                            raise ValueError("risposta non immagine")
+                        data = response.content
+                        break
+                    except Exception as exc:  # provider down / blocked: park it briefly and try the next one
+                        last_error = exc
+                        if not (isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 404):
+                            _tile_failed_until[index] = now + 60
+        if data is None:
+            logger.warning("tile %s unavailable (%s)", key, last_error)
+            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Mappa non disponibile al momento")
+        try:
+            disk.parent.mkdir(parents=True, exist_ok=True)
+            disk.write_bytes(data)
+        except OSError:
+            pass
+    _TILE_MEM[key] = data
+    while len(_TILE_MEM) > _TILE_MEM_MAX:
+        _TILE_MEM.popitem(last=False)
+    return Response(content=data, media_type="image/png", headers=headers)
 
 
 _PLACES_CACHE: dict[str, tuple[float, list[dict]]] = {}

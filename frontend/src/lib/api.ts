@@ -3,10 +3,31 @@ import { embedExportImages } from '@/lib/documentExport'
 import { getResponseLength } from '@/lib/responseLength'
 import axios from 'axios'
 import type { EnvironmentalFootprintResponse } from '@/lib/environmentalImpact'
+import type { BotAvatarStyle } from '@/lib/botAvatar'
 import { LANG_STORAGE_KEY, normalizeLanguageCode } from '@/i18n/i18n'
 import { useAuthStore } from '@/stores/auth'
 import type { VibeDocument, VibePlanningAttachments, VibeProjectImage } from '@/lib/vibeAttachments'
 import { platformAdminLogin } from '@/lib/vibePlatformRoutes'
+
+export interface BotLiveVoiceSettings {
+  voice: string | null
+  style: 'warm' | 'natural' | 'strict'
+  pace: 'slow' | 'normal' | 'fast'
+}
+
+export interface SupportChatSettings {
+  avatar_enabled: boolean
+  avatar_style: BotAvatarStyle | null
+  live_voice_settings: BotLiveVoiceSettings
+  /** "elevenlabs": answers are spoken by ElevenLabs, whose timings drive the avatar's lips. */
+  voice_engine: 'openai' | 'elevenlabs'
+  eleven_voice_id: string | null
+  eleven_stability: number
+  eleven_similarity: number
+  interaction: 'concise' | 'balanced' | 'proactive'
+  custom_prompt: string | null
+  default_prompt: string
+}
 
 let isHandlingUnauthorized = false
 
@@ -304,6 +325,7 @@ export const codingApi = {
   refineChecklist: (projectId: string, files: { path: string; content: string }[]) =>
     api.post(`/coding/projects/${projectId}/refine-checklist`, { files }, { timeout: 120000 }),
   setThumbnail: (projectId: string, image: string) => api.put(`/coding/projects/${projectId}/thumbnail`, { image }),
+  aiTile: (z: number, x: number, y: number) => api.get(`/coding/ai/tiles/${z}/${x}/${y}`, { responseType: 'blob', timeout: 25000 }),
   aiPlaces: (data: { query?: string; lat?: number; lon?: number; limit?: number; country?: string; zoom?: number }) => api.post('/coding/ai/places', data),
   interview: (data: { title?: string; prompt?: string }) =>
     api.post('/coding/ai/interview', data),
@@ -358,8 +380,8 @@ export const codingApi = {
     api.get(`/coding/projects/${projectId}/download.zip`, { responseType: 'blob' }),
   getPublicProject: (slug: string) =>
     api.get(`/coding/public/${slug}`),
-  aiChat: (data: { content: string; history?: { role: string; content: string }[]; profileKey?: string; provider?: string; model?: string }) =>
-    api.post('/coding/ai/chat', data),
+  aiChat: (data: { content: string; history?: { role: string; content: string }[]; profileKey?: string; provider?: string; model?: string; json?: boolean }) =>
+    api.post('/coding/ai/chat', data, { timeout: data.json ? 150000 : undefined }),
 }
 
 export type DesignTokens = {
@@ -436,7 +458,7 @@ export const adminApi = {
     extractText: (file: File) => {
       const form = new FormData()
       form.append('file', file)
-      return api.post('/admin/video-studio/extract-text', form, { timeout: 120000 })
+      return api.post<{ text: string; filename: string }>('/admin/video-studio/extract-text', form, { timeout: 120000 })
     },
     generateScript: (id: string) => api.post(`/admin/video-studio/projects/${id}/script`, undefined, { timeout: 180000 }),
     saveScript: (id: string, script: unknown) => api.put(`/admin/video-studio/projects/${id}/script`, { script }),
@@ -1180,6 +1202,9 @@ export const teacherApi = {
     api.put(`/teacher/sessions/${sessionId}/canvas`, data, { params: { canvas_name: canvasName } }),
   // Prompt customization
   getSupportChatPrompt: () => api.get('/teacher/support-chat/prompt'),
+  getSupportChatSettings: () => api.get<SupportChatSettings>('/teacher/support-chat/settings'),
+  updateSupportChatSettings: (settings: Omit<SupportChatSettings, 'default_prompt'>) =>
+    api.put<SupportChatSettings>('/teacher/support-chat/settings', settings),
   updateSupportChatPrompt: (prompt: string | null) =>
     api.put('/teacher/support-chat/prompt', { prompt }),
   getSessionChatbotProfiles: (sessionId: string) =>
@@ -1295,6 +1320,15 @@ export const toyLmApi = {
 export const llmApi = {
   getProfiles: () => api.get('/llm/profiles'),
   getChatbotProfiles: () => api.get('/llm/chatbot-profiles'),
+  createRealtimeSupportChatSession: (language: string, history: Array<{ role: 'user' | 'assistant'; content: string }>) =>
+    api.post<{ value: string; model: string; expires_at?: number | string | null; voice_engine?: 'openai' | 'elevenlabs' }>(
+      '/llm/realtime/support-chat-session',
+      { language, history }
+    ),
+  synthesizeSupportSpeech: (text: string, language: string) =>
+    api.post<{ audio: string; mime: string; visemes: Array<[number, number, string]> }>(
+      '/llm/realtime/support-chat-speech', { text, language }, { timeout: 60000 }
+    ),
   createRealtimeInterrogationSession: (
     topic: string,
     language: string,
@@ -1307,7 +1341,7 @@ export const llmApi = {
   createRealtimeTeacherbotSession: (
     teacherbotId: string,
     language: string,
-    opts?: { voice?: string; style?: string; pace?: string; history?: Array<{ role: 'user' | 'assistant'; content: string }> }
+    opts?: { history?: Array<{ role: 'user' | 'assistant'; content: string }> }
   ) =>
     api.post<{ value: string; model: string; expires_at?: number | string | null }>(
       '/llm/realtime/teacherbot-session',
@@ -1316,7 +1350,7 @@ export const llmApi = {
   createRealtimeInquirySession: (
     teacherbotId: string,
     language: string,
-    opts?: { voice?: string; restart?: boolean; suspect_id?: string }
+    opts?: { restart?: boolean; suspect_id?: string }
   ) =>
     api.post<{ value: string; model: string; resumed: boolean; suspect_id: string; state: InquiryState }>(
       '/llm/realtime/inquiry/session',
@@ -1712,10 +1746,12 @@ export const teacherbotsApi = {
     description?: string
     icon?: string
     color?: string
+    avatar_style?: BotAvatarStyle | null
     system_prompt: string
     is_proactive?: boolean
     proactive_message?: string
     enable_live_voice?: boolean
+    live_voice_settings?: BotLiveVoiceSettings | null
     enable_inquiry?: boolean
     inquiry_config?: InquiryConfig | null
     enable_reporting?: boolean
@@ -1733,10 +1769,12 @@ export const teacherbotsApi = {
     description?: string
     icon?: string
     color?: string
+    avatar_style?: BotAvatarStyle | null
     system_prompt?: string
     is_proactive?: boolean
     proactive_message?: string
     enable_live_voice?: boolean
+    live_voice_settings?: BotLiveVoiceSettings | null
     enable_inquiry?: boolean
     inquiry_config?: InquiryConfig | null
     enable_reporting?: boolean
@@ -1849,10 +1887,12 @@ export const studentbotsApi = {
     description?: string
     icon?: string
     color?: string
+    avatar_style?: BotAvatarStyle | null
     system_prompt: string
     is_proactive?: boolean
     proactive_message?: string
     enable_live_voice?: boolean
+    live_voice_settings?: BotLiveVoiceSettings | null
     llm_provider?: string
     llm_model?: string
     temperature?: number
@@ -2484,12 +2524,26 @@ export interface MeshyGenerateRequest {
   prompt?: string
   image_data?: string
   image_mime?: string
+  as_avatar?: boolean
   options: MeshyGenerationOptions
+}
+
+export interface MeshyModelAvatar {
+  available: boolean
+  model_id?: string | null
+  clips?: string[]
+  job?: BackgroundJob | null
+  remesh_job?: BackgroundJob | null
+  avatar_error?: string | null
 }
 
 export const meshyApi = {
   generate3D: (body: MeshyGenerateRequest) =>
     api.post<{ task_id: string; job_id?: string; task_type: 'text' | 'image'; ai_model: string; meshy_credits: number }>('/meshy/generate-3d', body),
+  modelAvatar: (taskId: string) => api.get<MeshyModelAvatar>(`/meshy/models/${encodeURIComponent(taskId)}/avatar`),
+  animateModel: (taskId: string) => api.post<{ job_id: string | null }>(`/meshy/models/${encodeURIComponent(taskId)}/animate`),
+  remeshModel: (taskId: string, targetPolycount: number) =>
+    api.post<{ job_id: string }>(`/meshy/models/${encodeURIComponent(taskId)}/remesh`, { target_polycount: targetPolycount }),
   startTextTo3D: (prompt: string, negative_prompt?: string) =>
     api.post<{ task_id: string; job_id?: string }>('/meshy/text-to-3d', { prompt, negative_prompt }),
   shareToChat: (data: { session_id: string; label: string; thumbnail_url?: string; glb_url?: string }) =>

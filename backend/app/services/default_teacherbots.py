@@ -40,7 +40,7 @@ async def is_default(db, bot_id: UUID, audience: str) -> bool:
 
 def public_info(bot) -> dict:
     return {"id": str(bot.id), "name": bot.name, "synopsis": bot.synopsis, "description": bot.description,
-            "icon": bot.icon, "color": bot.color, "is_proactive": bot.is_proactive,
+            "icon": bot.icon, "color": bot.color, "avatar_style": bot.avatar_style, "is_proactive": bot.is_proactive,
             "proactive_message": bot.proactive_message if bot.is_proactive else None,
             "enable_live_voice": bot.enable_live_voice, "enable_inquiry": bot.enable_inquiry,
             "enable_escape_room": bot.enable_escape_room,

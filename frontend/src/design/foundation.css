@@ -40,6 +40,8 @@
   --ds-inverse-muted: rgba(255, 255, 255, 0.72);
   --ds-inverse-warn: #f5a524;
   --ds-inverse-danger: #ff7a7a;
+  --ds-avatar-bubble: #101216;
+  --ds-avatar-bubble-ink: #ffffff;
   --ds-cal-today: #e5484d;
   /* Session join code pill in the navbar: yellow with black ink in both themes. */
   /* Session join code: yellow outline + bold yellow digits on a transparent tag (no fill: less distracting). */
@@ -885,8 +887,8 @@ nav.shell-nav > div { padding-right: 3rem; }
 }
 
 /* Board columns: tasks are recessed wells, darker than the column that holds them. */
-:root { --ds-board-card: #e6eaf0; --ds-board-card-hover: #dde2e9; --ds-board-card-shadow: inset 0 2px 5px rgba(20, 30, 50, 0.14), inset 0 0 0 1px rgba(20, 30, 50, 0.05); }
-.dark { --ds-board-card: #14161a; --ds-board-card-hover: #191c20; --ds-board-card-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.55), inset 0 0 0 1px rgba(0, 0, 0, 0.35); }
+:root { --ds-board-card: #e6eaf0; --ds-board-card-hover: #dde2e9; --ds-board-card-shadow: none; }
+.dark { --ds-board-card: #14161a; --ds-board-card-hover: #191c20; --ds-board-card-shadow: none; }
 .ds-board-col .ds-board-card,
 .ds-board-col .ui-card.ds-board-card {
   background-color: var(--ds-board-card);

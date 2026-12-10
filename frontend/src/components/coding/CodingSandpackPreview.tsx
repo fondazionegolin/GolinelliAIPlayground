@@ -27,6 +27,8 @@ export type SandpackRuntimeError = {
 
 import { buildMlStub, ML_RUNTIME_VERSION, type MlRuntimeModel } from '@/lib/mlRuntimeStub'
 import { tl } from '@/i18n/tl'
+import { MAP_RUNTIME_JS } from './vibeMapRuntime'
+import { DEVICE_RUNTIME_JS } from './vibeDevice'
 
 type Props = {
   /** React/Vite projects: a file tree bundled by Sandpack's react-ts template. Ignored when
@@ -270,6 +272,10 @@ async function requestMedia(constraints: any): Promise<MediaStream> {
 if (nativeGetUserMedia) {
   try { (navigator.mediaDevices as any).getUserMedia = (constraints: any) => requestMedia(constraints || { video: true }) } catch (e) { /* read-only in some browsers */ }
 }
+${MAP_RUNTIME_JS}
+(window as any).golinelliMap = golinelliMap
+${DEVICE_RUNTIME_JS}
+const golinelliDev: any = golinelliDevice((op: string, payload: any, ms: number) => callHost('device', { op, payload }, ms))
 ;(window as any).GolinelliAI = {
   // Draft preview of a platform: the teacherbot answers for real (as the teacher); the canvas needs the published platform.
   teacherbot: {
@@ -355,6 +361,15 @@ if (nativeGetUserMedia) {
   vision: ({ image, prompt }: any = {}) => callHost('vision', { image, prompt }, 90000),
   // Real place search / reverse geocoding (OpenStreetMap data served by the platform): { places: [{name,label,lat,lon,type}] }.
   places: ({ query, lat, lon, limit, country, zoom }: any = {}) => callHost('places', { query, lat, lon, limit, country, zoom }, 30000).then((result: any) => result?.places || []),
+  // Real interactive map (tiles served by the platform, no Leaflet/CDN needed): map(container, {center:[lat,lon], zoom, markers:[{lat,lon,label,popup,color,icon}], route:[[lat,lon]], fitBounds, onclick, onmarkerclick}).
+  map: (container: any, options: any = {}) => (window as any).golinelliMap(container, options, (z: number, x: number, y: number) =>
+    callHost('tile', { z, x, y }, 25000).then((result: any) => (result && result.data) || ''),
+  ),
+  // Device access through the platform host (same API as published apps): GPS, compass/motion sensors, camera frames, one-tap permissions.
+  geo: golinelliDev.geo,
+  sensors: golinelliDev.sensors,
+  camera: golinelliDev.camera,
+  permissions: golinelliDev.permissions,
   me: () => callHost('me', {}),
   // State shared by EVERYONE using this app in the session (polls, boards, multiplayer games).
   // append() adds to a list server-side, so simultaneous users never overwrite each other.

@@ -741,7 +741,7 @@ export default function SolidModelerViewport({
         holder.add(dot)
         t.handles.add(holder)
       }
-      return
+      if (transformMode === 'extrude') return
     }
     if (!selected.length || edgeMode) return
     const multi = selected.length > 1

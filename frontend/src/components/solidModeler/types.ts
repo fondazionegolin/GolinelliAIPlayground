@@ -61,6 +61,7 @@ export interface PrimitiveParams {
   topRatio?: number
   thickness?: number
   wall?: number
+  tubePath?: { paths: { points: [number, number][]; closed: boolean }[]; diameter: number }
   inner?: number
   text?: string
   /** `extrusion`: closed regions extruded along local Z. */

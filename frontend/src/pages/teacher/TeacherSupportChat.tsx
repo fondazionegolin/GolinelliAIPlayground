@@ -3,6 +3,11 @@ import { Card, FrameFullscreenToggle, IconButton } from '@/design'
 import { SearchableSelect } from '@/components/ui/searchable-select'
 import TeacherbotLibraryDialog, { type TeacherbotChoice } from '@/components/teacher/TeacherbotLibraryDialog'
 import { TeacherbotGlyph, teacherbotHue } from '@/lib/teacherbotIcons'
+import { BotCompanion } from '@/components/teacherbots/BotCompanion'
+import { cue, cueForReply, cueForUser, cueForWork, type AvatarCue } from '@/components/teacherbots/avatarDirector'
+import { SupportAssistantSettingsDialog, type SupportAssistantTab } from '@/components/teacher/SupportAssistantSettingsDialog'
+import type { VoiceSessionSource } from '@/components/student/RealtimeInterrogationPanel'
+import type { BotAvatarStyle } from '@/lib/botAvatar'
 import { clipboardFiles } from '@/lib/clipboardFiles'
 import { normalizeMathMarkdown } from '@/lib/mathMarkdown'
 import { PodcastPanel } from '@/components/chat/PodcastPanel'
@@ -27,9 +32,9 @@ import { MessageLinkPreviews, messageTextWithoutPreviewLinks } from '@/component
 import { buildMessageAttachments, implicitEditImage, type MessageAttachment } from '@/lib/chatAttachments'
 import { useFileDropHighlight } from '@/hooks/useFileDropHighlight'
 import { DropOverlay } from '@/components/ui/DropOverlay'
-import { getResponseLength, setResponseLength, RESPONSE_LENGTH_OPTIONS, type ResponseLength } from '@/lib/responseLength'
+import { getResponseLength, setResponseLength, type ResponseLength } from '@/lib/responseLength'
 import { DRIVE_ITEM_MIME, filesFromUniversalDrag } from '@/lib/dragFiles'
-import { useState, useRef, useEffect, useMemo, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react'
+import { lazy, Suspense, useState, useRef, useEffect, useMemo, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import { usePromptHistory } from '@/hooks/usePromptHistory'
 import { useAutoGrow } from '@/hooks/useAutoGrow'
 import { ToolRoutingChip, type ToolRouting } from '@/components/chat/ToolRoutingChip'
@@ -39,8 +44,8 @@ import { Button } from '@/components/ui/button'
 import {
   Send, Paperclip, X, Trash2, Plus, File, Image as ImageIcon, Loader2,
   Headphones, Database, Download, ChevronDown, ChevronRight, Edit3, Check, MessageCircle,
-  FileText, CheckSquare, PencilLine, MessageSquare, Settings, RotateCcw, BarChart2, Layout,
-  Video, ScanText, Youtube, PanelRightClose, Square, History, Brain, Globe, Bot
+  FileText, CheckSquare, PencilLine, MessageSquare, Settings, BarChart2, Layout,
+  Video, ScanText, Youtube, PanelRightClose, Square, History, Brain, Globe, Bot, Phone
 } from '@/components/icons'
 import TeacherMemoryModal from '@/components/teacher/TeacherMemoryModal'
 import DocumentCanvas, { type GeneratedDoc } from '@/components/teacher/DocumentCanvas'
@@ -80,6 +85,7 @@ import {
 } from '@/components/teacher/reportTemplates'
 import { PASTEL_SURFACES } from '@/design/themes/pastelSurfaces'
 import { useUiThemeStore } from '@/stores/uiTheme'
+import { useAuthStore } from '@/stores/auth'
 import { SidebarCollapseButton, SidebarRail } from '@/components/SidebarRail'
 import { tl } from '@/i18n/tl'
 import { WritingTaskChatCard, type WritingTaskDraft } from '@/components/tasks/WritingTaskChatCard'
@@ -190,11 +196,16 @@ interface ChatSubmission {
   restoreDraft: () => void
 }
 
+const RealtimeInterrogationPanel = lazy(() => import('@/components/student/RealtimeInterrogationPanel'))
+
 interface ConversationBot {
   id: string
   name: string
   color?: string | null
   icon?: string | null
+  avatar_style?: BotAvatarStyle | null
+  enable_live_voice?: boolean
+  enable_inquiry?: boolean
   available?: boolean
 }
 
@@ -569,7 +580,7 @@ function ConversationHistoryCard({ conversation, selected, hasDocument, locale, 
   const hasActivityDate = Number.isFinite(lastActivityAt.getTime())
 
   return (
-    <Card className="ds-well-tile group relative rounded-xl transition-colors" style={selected ? { backgroundColor: 'var(--ds-selected)' } : undefined}>
+    <Card className="ds-board-card group relative transition-colors" style={selected ? { backgroundColor: 'var(--ds-selected)' } : undefined}>
       <button type="button" onClick={onOpen} aria-current={selected || undefined}
         className="block w-full rounded-[inherit] px-3.5 py-3 text-left focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2">
         <span className={`flex items-start gap-1 text-[13px] font-semibold leading-snug text-[var(--text-primary)] ${onDelete ? 'pr-7' : ''}`}>
@@ -584,7 +595,7 @@ function ConversationHistoryCard({ conversation, selected, hasDocument, locale, 
               <span className="truncate">{bot.name}</span>
             </span>
           ) : (
-            <span className="shrink-0 rounded-full bg-[var(--ds-well)] px-2 py-0.5 font-semibold">{tl("Assistente")}</span>
+            <span className="shrink-0 rounded-full bg-[var(--ds-well-tile)] px-2 py-0.5 font-semibold">{tl("Assistente")}</span>
           )}
           {hasActivityDate && (
             <time className="shrink-0 whitespace-nowrap tabular-nums" dateTime={lastActivityAt.toISOString()}>
@@ -626,6 +637,21 @@ function TeacherSupportChatBase({ onMinimize, onClose, sidebarMode = false, dock
   const messagesRef = useRef<Message[]>([])
   const [inputText, setInputText] = useState('')
   const [isLoading, setIsLoading] = useState(false)
+  // Avatar gestures: a reaction to the request, what it «does» while a tool works, a reaction to the finished answer.
+  const [avatarCue, setAvatarCue] = useState<AvatarCue | null>(null)
+  const avatarWorkRef = useRef(false)
+  const avatarLoadingRef = useRef(false)
+  useEffect(() => {
+    const finished = avatarLoadingRef.current && !isLoading
+    avatarLoadingRef.current = isLoading
+    if (!finished) return
+    const last = messages[messages.length - 1]
+    const made = avatarWorkRef.current
+    avatarWorkRef.current = false
+    // Work gestures loop until replaced: always end them, with a reaction when the answer calls for one.
+    setAvatarCue(current => (last?.role === 'assistant' ? cueForReply(last.content, made) : null)
+      ?? (current?.loop ? cue(null) : current))
+  }, [isLoading]) // eslint-disable-line react-hooks/exhaustive-deps
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [pendingUserMessage, setPendingUserMessage] = useState<Message | null>(null)
   const submissionRef = useRef<ChatSubmission | null>(null)
@@ -654,6 +680,9 @@ function TeacherSupportChatBase({ onMinimize, onClose, sidebarMode = false, dock
   const [currentConversationId, setCurrentConversationId] = useState<string | null>(null)
   // Teacherbot activated from the library whose first message has not been sent yet.
   const [pendingBot, setPendingBot] = useState<ConversationBot | null>(null)
+  const [voiceSession, setVoiceSession] = useState<{ source: VoiceSessionSource; conversationId: string } | null>(null)
+  const [openingVoice, setOpeningVoice] = useState(false)
+  const voiceWrites = useRef(Promise.resolve())
   const [botLibraryOpen, setBotLibraryOpen] = useState(false)
   const [, setConversationCache] = useState<Record<string, Message[]>>({})
   const conversationCacheRef = useRef<Record<string, Message[]>>({})
@@ -708,6 +737,14 @@ function TeacherSupportChatBase({ onMinimize, onClose, sidebarMode = false, dock
     refetchInterval: 30_000,
   })
   const teacherProfileData = useTeacherProfile().data
+  const teacherId = useAuthStore(state => state.user?.id)
+  const supportSettingsKey = ['teacher-support-settings', teacherId]
+  const supportSettingsQuery = useQuery({
+    queryKey: supportSettingsKey,
+    enabled: !!teacherId,
+    queryFn: async () => (await teacherApi.getSupportChatSettings()).data,
+  })
+  const supportSettings = supportSettingsQuery.data
   const availableModels = useMemo<AvailableModel[]>(() => {
     const modelsFromApi = (availableModelsResponse?.data?.models || [])
       .filter((m: { model?: string; name?: string; provider?: string }) => m?.model && m?.provider)
@@ -809,10 +846,7 @@ function TeacherSupportChatBase({ onMinimize, onClose, sidebarMode = false, dock
   const [streamingStatus, setStreamingStatus] = useState<string | null>(null)
   const [genProgress, setGenProgress] = useState<GenerationProgress | null>(null)
   const stickToBottomRef = useRef(true)
-  const [showPromptEditor, setShowPromptEditor] = useState(false)
-  const [promptEditorValue, setPromptEditorValue] = useState('')
-  const [promptEditorDefault, setPromptEditorDefault] = useState('')
-  const [promptEditorSaving, setPromptEditorSaving] = useState(false)
+  const [supportSettingsTab, setSupportSettingsTab] = useState<SupportAssistantTab | null>(null)
   const [imageGenerationProgress, setImageGenerationProgress] = useState<{
     status: string
     step: 'connecting' | 'enhancing' | 'generating' | 'done' | 'error'
@@ -2476,6 +2510,8 @@ function TeacherSupportChatBase({ onMinimize, onClose, sidebarMode = false, dock
     const text = (overrideInput ?? inputText).trim()
     if (submissionRef.current || isLoading || attachedYoutube?.status === 'loading') return
     if (!text && !attachedFiles.length && !attachedYoutube && !(agentMode === 'analysis' && analysisTaskId)) return
+    avatarWorkRef.current = false
+    setAvatarCue(cueForUser(text))
 
     const request: ChatSubmission = {
       controller: new AbortController(),
@@ -2660,6 +2696,10 @@ function TeacherSupportChatBase({ onMinimize, onClose, sidebarMode = false, dock
     signal.throwIfAborted()
     const currentYoutube = attachedYoutube
     setIsLoading(true)
+    if (agentMode !== 'default' || routedPresentation) {
+      avatarWorkRef.current = true
+      setAvatarCue(cueForWork(routedPresentation ? 'presentation' : agentMode))
+    }
 
     // Build LLM content: append transcript if available
     let llmContent = messageContent + youtubeInfo
@@ -3352,6 +3392,57 @@ REGOLE IMPORTANTI:
   // Read by the send paths (they may run after a re-render).
   const activeBotRef = useRef<ConversationBot | null>(null)
   activeBotRef.current = activeBot
+  const supportName = tl('Supporto Docente AI')
+  const voiceBusy = openingVoice || isLoading || loadingMessages
+  async function openAssistantVoice() {
+    if (voiceBusy || (activeBot && (activeBot.available === false || !activeBot.enable_live_voice))) return
+    const source: VoiceSessionSource = activeBot ? {
+      kind: activeBot.enable_inquiry ? 'inquiry' : 'teacherbot',
+      teacherbotId: activeBot.id,
+      botName: activeBot.name,
+      avatarStyle: activeBot.avatar_style,
+    } : {
+      kind: 'support',
+      botName: supportName,
+      avatarStyle: supportSettings?.avatar_style,
+      showAvatar: supportSettings?.avatar_enabled === true,
+    }
+    setOpeningVoice(true)
+    try {
+      const conversationId = await ensureConversation(source.botName)
+      if (!conversationId) {
+        toast({ title: tl('Impossibile avviare Voce live'), variant: 'destructive' })
+        return
+      }
+      setVoiceSession({ source, conversationId })
+    } finally {
+      setOpeningVoice(false)
+    }
+  }
+
+  const lastMessage = messages[messages.length - 1]
+  const avatarSpeaking = isLoading && lastMessage?.role === 'assistant' && !!lastMessage.content
+  const botCompanion = activeBot && activeBot.available !== false ? (
+    <BotCompanion key={activeBot.id} name={activeBot.name} appearance={activeBot.avatar_style}
+      working={isLoading && !avatarSpeaking} speaking={avatarSpeaking} cue={avatarCue} onVoice={activeBot.enable_live_voice ? () => void openAssistantVoice() : undefined}
+      voiceDisabled={voiceBusy} inquiry={activeBot.enable_inquiry} compact={isMobile} />
+  ) : !activeBot && supportSettings?.avatar_enabled ? (
+    <BotCompanion key="private-support" name={supportName} appearance={supportSettings.avatar_style}
+      working={isLoading && !avatarSpeaking} speaking={avatarSpeaking} cue={avatarCue} onVoice={() => void openAssistantVoice()} voiceDisabled={voiceBusy}
+      onConfigure={() => setSupportSettingsTab('avatar')} compact={isMobile} />
+  ) : !activeBot ? (
+    <div className="relative shrink-0 pr-2">
+      <Button type="button" density="icon" tone="neutral" surface="ghost" className="!h-auto !w-auto !p-0"
+        aria-label={tl('Personalizza assistente')} title={tl('Personalizza assistente')} aria-haspopup="dialog"
+        onClick={() => setSupportSettingsTab('avatar')}>
+        <SectionIllustration section="/teacher" compact className={isMobile ? undefined : 'h-14 w-14'} />
+      </Button>
+      <IconButton type="button" size="sm" tone="neutral" surface="solid" className="absolute -bottom-1 right-0"
+        aria-label={tl('Avvia Voce live')} title={tl('Avvia Voce live')} disabled={voiceBusy || supportSettingsQuery.isPending}
+        onClick={() => void openAssistantVoice()}><Phone /></IconButton>
+    </div>
+  ) : null
+
   const botUnavailableMessage = activeBot?.available === false ? tl("non più disponibile: risponde l'assistente") : undefined
   const deactivateBotLabel = tl("Disattiva teacherbot")
   const deactivateBotButton = activeBot && !currentConversationId && (
@@ -3363,7 +3454,7 @@ REGOLE IMPORTANTI:
 
   const activateTeacherbot = (bot: TeacherbotChoice) => {
     handleNewChat()
-    setPendingBot({ id: bot.id, name: bot.name, color: bot.color, icon: bot.icon, available: true })
+    setPendingBot({ id: bot.id, name: bot.name, color: bot.color, icon: bot.icon, avatar_style: bot.avatar_style, enable_live_voice: bot.enable_live_voice, enable_inquiry: bot.enable_inquiry, available: true })
     setMobileHistoryOpen(false)
   }
 
@@ -3398,32 +3489,6 @@ REGOLE IMPORTANTI:
     localStorage.setItem('teacher_canvas_docs', JSON.stringify(docCacheRef.current))
     setConvsWithDocs(prev => { const next = new Set(prev); next.delete(id); return next })
     if (currentConversationId_ref.current === id) handleNewChat()
-  }
-
-  const handleOpenPromptEditor = async () => {
-    try {
-      const res = await teacherApi.getSupportChatPrompt()
-      const { custom_prompt, default_prompt } = res.data
-      setPromptEditorDefault(default_prompt)
-      setPromptEditorValue(custom_prompt ?? default_prompt)
-      setShowPromptEditor(true)
-    } catch {
-      toast({ title: 'Errore', description: 'Impossibile caricare il prompt.', variant: 'destructive' })
-    }
-  }
-
-  const handleSavePrompt = async () => {
-    setPromptEditorSaving(true)
-    try {
-      const isDefault = promptEditorValue.trim() === promptEditorDefault.trim()
-      await teacherApi.updateSupportChatPrompt(isDefault ? null : promptEditorValue)
-      toast({ title: 'Prompt salvato', description: isDefault ? 'Ripristinato al prompt predefinito.' : 'Il tuo prompt personalizzato è attivo.' })
-      setShowPromptEditor(false)
-    } catch {
-      toast({ title: 'Errore', description: 'Impossibile salvare il prompt.', variant: 'destructive' })
-    } finally {
-      setPromptEditorSaving(false)
-    }
   }
 
   const handleClearAllConversations = async () => {
@@ -3614,6 +3679,38 @@ REGOLE IMPORTANTI:
 
   return (
     <>
+      {supportSettingsTab && <SupportAssistantSettingsDialog
+        openTab={supportSettingsTab}
+        settings={supportSettings}
+        loadFailed={supportSettingsQuery.isError}
+        onRetry={() => void supportSettingsQuery.refetch()}
+        onClose={() => setSupportSettingsTab(null)}
+        onSaved={settings => {
+          queryClient.setQueryData(supportSettingsKey, settings)
+          setSupportSettingsTab(null)
+        }}
+        responseLength={responseLength}
+        onResponseLengthChange={value => { setResponseLengthState(value); setResponseLength(value) }}
+      />}
+      {voiceSession && <Suspense fallback={null}>
+        <RealtimeInterrogationPanel
+          language={i18n.language.startsWith('en') ? 'en' : 'it'}
+          accent={accentTheme}
+          sessionSource={voiceSession.source}
+          conversationHistory={messages.flatMap(message => message.role === 'system' ? [] : [{ role: message.role, content: message.content }])}
+          onClose={() => setVoiceSession(null)}
+          onTurn={(role, content) => {
+            const conversationId = voiceSession.conversationId
+            const message = { id: `voice-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, role, content, timestamp: new Date() }
+            setMessages(previous => [...previous, message])
+            voiceWrites.current = voiceWrites.current.then(async () => {
+              const { data } = await teacherApi.addMessage(conversationId, { role, content })
+              setMessages(previous => previous.map(item => item.id === message.id ? { ...item, id: data.id || item.id } : item))
+              setConversations(previous => previous.map(item => item.id === conversationId ? { ...item, lastActivityAt: message.timestamp } : item))
+            }).catch(() => { toast({ title: tl('Impossibile salvare un turno vocale'), variant: 'destructive' }) })
+          }}
+        />
+      </Suspense>}
       {showMemory && <TeacherMemoryModal onClose={() => setShowMemory(false)} />}
       <TeacherbotLibraryDialog open={botLibraryOpen} onOpenChange={setBotLibraryOpen} onPick={activateTeacherbot} />
       <div className="teacher-support-shell relative h-full flex flex-col bg-transparent font-sans" style={accentVars} onDragOver={(e) => e.preventDefault()} onDrop={handleDrop} {...dropHighlightProps}>
@@ -3639,7 +3736,7 @@ REGOLE IMPORTANTI:
                   </Button>
                 </div>
               </div>
-              <div className="ds-well mx-2 mb-2 flex-1 space-y-2 overflow-y-auto !rounded-2xl !p-2">
+              <div className="ds-board-col mx-2 mb-2 flex-1 space-y-2 overflow-y-auto rounded-2xl bg-[var(--ds-well-tile)] p-2">
                 {conversations.map(conv => (
                   <ConversationHistoryCard
                     key={conv.id}
@@ -3725,7 +3822,7 @@ REGOLE IMPORTANTI:
                         </span>
                       </div>
 
-                      <div className="ds-well mx-3 mb-3 flex-1 space-y-2.5 overflow-y-auto !rounded-2xl !p-2.5">
+                      <div className="ds-board-col mx-3 mb-3 flex-1 space-y-2.5 overflow-y-auto rounded-2xl bg-[var(--ds-well-tile)] p-2.5">
                         {conversations.map(conv => (
                           <ConversationHistoryCard
                             key={conv.id}
@@ -3764,85 +3861,6 @@ REGOLE IMPORTANTI:
                     </div>
                   )}
 
-                  {/* Support Chat Prompt Editor Modal */}
-                  {showPromptEditor && (
-                    <div className="fixed inset-0 z-[90] bg-black/50 backdrop-blur-sm flex items-center justify-center p-4">
-                      <div className="bg-white rounded-2xl w-full max-w-2xl border border-slate-200 shadow-[var(--shadow-xl)] overflow-hidden flex flex-col max-h-[90vh]">
-                        <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
-                          <div className="flex items-center gap-3">
-                            <div className="w-9 h-9 rounded-xl flex items-center justify-center border" style={accentButtonStyle}>
-                              <Settings className="h-4 w-4" />
-                            </div>
-                            <div>
-                              <h2 className="text-sm font-semibold text-slate-800">{tl("Personalizza il tuo Assistente")}</h2>
-                              <p className="text-xs text-slate-500">{tl("Modifica il comportamento del chatbot di supporto docente")}</p>
-                            </div>
-                          </div>
-                          <button onClick={() => setShowPromptEditor(false)} className="p-2 rounded-lg hover:bg-slate-100 transition-colors">
-                            <X className="h-4 w-4 text-slate-500" />
-                          </button>
-                        </div>
-                        <div className="flex-1 overflow-y-auto p-6 space-y-4">
-                          <p className="text-xs text-slate-600 bg-slate-50 rounded-xl p-3 border border-slate-200">
-                            {tl("Questo è il")} <strong>system prompt</strong> {tl("del tuo assistente AI. Determina il suo comportamento, tono e capacità. Puoi personalizzarlo liberamente — le modifiche si applicano alle nuove conversazioni.")}
-                          </p>
-                          <div>
-                            <p className="mb-2 text-xs font-semibold text-slate-700">{tl("Formato delle risposte")}</p>
-                            <div className="grid grid-cols-3 gap-2">
-                              {RESPONSE_LENGTH_OPTIONS.map((option) => {
-                                const selected = responseLength === option.id
-                                return (
-                                  <button
-                                    key={option.id}
-                                    type="button"
-                                    onClick={() => { setResponseLengthState(option.id); setResponseLength(option.id) }}
-                                    className={`rounded-[var(--ds-radius-control)] px-3 py-2.5 text-left outline-none focus-visible:shadow-[var(--ds-shadow-focus)] ${selected ? 'ds-selected' : 'ds-control text-slate-700'}`}
-                                    aria-pressed={selected}
-                                  >
-                                    <span className="block text-xs font-semibold">{option.label}</span>
-                                    <span className="mt-0.5 block text-[10px] leading-snug text-slate-500">{option.description}</span>
-                                  </button>
-                                )
-                              })}
-                            </div>
-                            <p className="mt-1.5 text-[10px] text-slate-400">{tl("Si applica subito alle nuove risposte.")}</p>
-                          </div>
-                          <textarea
-                            value={promptEditorValue}
-                            onChange={(e) => setPromptEditorValue(e.target.value)}
-                            className="w-full h-80 text-xs font-mono border border-slate-200 rounded-xl p-4 resize-none focus:outline-none focus:ring-2 focus:border-transparent"
-                            style={{ ['--tw-ring-color' as string]: accentTheme.border }}
-                            placeholder={tl("Inserisci qui il system prompt del tuo assistente...")}
-                            spellCheck={false}
-                          />
-                        </div>
-                        <div className="px-6 py-4 border-t border-slate-200 flex items-center justify-between gap-3">
-                          <button
-                            onClick={() => setPromptEditorValue(promptEditorDefault)}
-                            className="flex items-center gap-1.5 text-xs text-slate-500 hover:text-slate-700 transition-colors"
-                          >
-                            <RotateCcw className="h-3.5 w-3.5" />
-                            {tl("Ripristina default")}
-                          </button>
-                          <div className="flex items-center gap-2">
-                            <Button variant="outline" size="sm" onClick={() => setShowPromptEditor(false)}>
-                              {tl("Annulla")}
-                            </Button>
-                            <Button
-                              size="sm"
-                              tone="accent"
-                              surface="solid"
-                              disabled={promptEditorSaving}
-                              onClick={handleSavePrompt}
-                            >
-                              {promptEditorSaving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : tl("Salva")}
-                            </Button>
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  )}
-
                   <header className="teacher-support-header px-3 py-2 backdrop-blur-sm sticky top-0 z-10 flex items-center justify-between shrink-0">
                     {isMobile ? (
                       /* Mobile header — essential only */
@@ -3855,8 +3873,8 @@ REGOLE IMPORTANTI:
                           <History className="h-5 w-5 text-slate-500" />
                         </button>
 
-                        <div className="flex min-w-0 items-center gap-1.5">
-                          <SectionIllustration section="/teacher" compact />
+                        <div className={`flex min-w-0 items-center gap-1.5 ${botCompanion ? 'flex-1' : ''}`}>
+                          {botCompanion ?? <SectionIllustration section="/teacher" compact />}
                           <div className="min-w-0">
                             <span className="line-clamp-2 break-words text-sm font-semibold leading-tight text-[var(--text-primary)]" title={activeBot?.name}>
                               {activeBot?.name ?? tl("Assistente")}
@@ -3899,7 +3917,7 @@ REGOLE IMPORTANTI:
                       <>
                     <div className="flex min-w-0 items-center gap-3">
                       <div className="min-w-0">
-                        <SectionHeading section="/teacher" compact title={activeBot?.name} className="truncate text-sm font-semibold text-slate-800" subtitle={botUnavailableMessage ?? <>
+                        <SectionHeading section="/teacher" compact illustration={botCompanion} title={activeBot?.name} className="truncate text-sm font-semibold text-slate-800" subtitle={botUnavailableMessage ?? <>
                           {(agentMode === 'brochure' || agentMode === 'dispensa' || agentMode === 'html_page')
                             ? 'Claude Sonnet 4.6'
                             : agentMode === 'ocr'
@@ -4017,9 +4035,10 @@ REGOLE IMPORTANTI:
                         <Button
                           variant="ghost"
                           size="sm"
-                          onClick={handleOpenPromptEditor}
+                          onClick={() => setSupportSettingsTab('prompt')}
                           className="text-slate-500 hover:text-slate-700"
-                          title={tl("Personalizza il prompt del tuo assistente")}
+                          title={tl('Impostazioni assistente')}
+                          aria-label={tl('Impostazioni assistente')}
                         >
                           <Settings className="h-4 w-4" />
                         </Button>
@@ -4040,7 +4059,7 @@ REGOLE IMPORTANTI:
 
                   <div
                     ref={chatScrollRef}
-                    className={`flex-1 overflow-y-auto ${isMobile ? 'px-3 py-3' : 'px-4 py-6'} ${chatBgIsDark ? 'text-white' : ''}`}
+                    className={`min-h-0 min-w-0 flex-1 overflow-y-auto ${isMobile ? 'px-3 py-3' : 'px-4 py-6'} ${chatBgIsDark ? 'text-white' : ''}`}
                     style={{ WebkitOverflowScrolling: 'touch', overflowAnchor: 'none' }}
                     onScroll={(e) => {
                       const target = e.currentTarget

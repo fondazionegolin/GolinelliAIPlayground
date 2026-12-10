@@ -13,6 +13,7 @@ import {
 import { NumberField as NumField, NumericInput } from './NumericField'
 import { shapePreviewUrl } from './shapePreview'
 import SolidModelerViewport, { type FacePick, type PlanePick, type TransformMode, type ViewName, type ViewportApi } from './SolidModelerViewport'
+import { makeSketchTube } from './sketch/tube'
 import SketchEditor, { type RevolveRequest } from './sketch/SketchEditor'
 import {
   applySketchExtrusion, applySketchRevolve, coplanarSketchRefs, materializeFeatures, faceFrame, findSketchOnPlane, planeOfSketch, planeReferences, revolveFromSelection,
@@ -258,6 +259,7 @@ export default function SolidModeler({ leading, student = false }: { leading?: R
   const [sketch, setSketch] = useState<SketchSession | null>(null)
   const [pickingPlane, setPickingPlane] = useState(false)
   const [regionPick, setRegionPick] = useState<{ id: string; index: RegionSel } | null>(null)
+  const [tubeDiameter, setTubeDiameter] = useState(4)
   const [extrudeDepth, setExtrudeDepth] = useState('10')
   const [extrudeSym, setExtrudeSym] = useState(false)
   const [renderOpen, setRenderOpen] = useState(false)
@@ -1110,6 +1112,22 @@ export default function SolidModeler({ leading, student = false }: { leading?: R
                     <Button type="button" tone="neutral" surface="soft" density="compact" className="w-full rounded-full" onClick={() => openSketchObject(single)}>
                       <PencilLine /> {tl("Modifica sketch")}
                     </Button>
+                    <div className="space-y-2 rounded-lg bg-slate-50 p-2">
+                      <p className="text-[11px] font-semibold text-slate-700">{tl("Tubo da curve")}</p>
+                      <p className="text-[11px] text-slate-500">{tl("Crea un solido tubolare lungo i tratti dello sketch.")}</p>
+                      <NumField label={tl("Diametro")} value={tubeDiameter} min={0.1} suffix="mm" onCommit={setTubeDiameter} />
+                      <Button type="button" tone="accent" surface="solid" density="compact" className="w-full" onClick={() => {
+                        const tube = makeSketchTube(single, tubeDiameter)
+                        if (tube) { apply([...objectsRef.current, tube]); setSelection([tube.id]) }
+                      }}>{tl("Crea tubo")}</Button>
+                    </div>
+                    <div className="space-y-2">
+                      <p className="text-[11px] font-semibold text-slate-700">{tl("Posizione e rotazione")}</p>
+                      <div className="grid grid-cols-3 gap-1.5">{(['X', 'Y', 'Z'] as const).map((l, i) => <NumField key={l} label={l} value={single.position[i]} suffix="mm" onCommit={v => updateSelected(o => { const p = [...o.position] as Vec3; p[i] = v; return { ...o, position: p } })} />)}</div>
+                      <div className="grid grid-cols-3 gap-1.5">{(['X', 'Y', 'Z'] as const).map((l, i) => <NumField key={l} label={l} value={single.rotation[i]} suffix="°" onCommit={v => updateSelected(o => { const r = [...o.rotation] as Vec3; r[i] = v; return { ...o, rotation: r } })} />)}</div>
+                      <p className="text-[11px] font-semibold text-slate-700">{tl("Scala")}</p>
+                      <div className="grid grid-cols-2 gap-1.5">{(['X', 'Y'] as const).map((l, i) => <NumField key={l} label={l} value={single.size[i]} min={0.01} step={0.1} onCommit={v => updateSelected(o => { if (o.kind !== 'sketch') return o; const size = [...o.size] as Vec3; size[i] = v; return { ...o, size } })} />)}</div>
+                    </div>
                     {info.regions.length > 0 ? (
                       <>
                         <div className="space-y-1.5 rounded-lg bg-slate-50 p-2">
@@ -1272,7 +1290,7 @@ function ParamsEditor({ obj, onParam }: { obj: PrimitiveObject; onParam: (k: key
   if (obj.kind === 'cone') rows.push(slider('topRatio', tl("Raggio superiore"), 0, 1, 0.05, 0))
   if (obj.kind === 'box') rows.push(slider('radius', tl("Raccordo spigoli"), 0, 0.49, 0.01, 0))
   if (obj.kind === 'torus') rows.push(slider('thickness', tl("Spessore anello"), 0.05, 0.45, 0.01, 0.2))
-  if (obj.kind === 'tube') rows.push(slider('wall', tl("Spessore parete"), 0.05, 0.45, 0.01, 0.12))
+  if (obj.kind === 'tube' && !p.tubePath) rows.push(slider('wall', tl("Spessore parete"), 0.05, 0.45, 0.01, 0.12))
   if (obj.kind === 'star') rows.push(slider('points', tl("Punte"), 3, 12, 1, 5), slider('inner', tl("Raggio interno"), 0.2, 0.9, 0.05, 0.5))
   if (obj.kind === 'text') {
     rows.push(

@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { Loader2, Mic, Square, X, GraduationCap, Volume2, Search, KeyRound, Send } from '@/components/icons'
 import { llmApi, type InquiryState } from '@/lib/api'
+import { BotAvatar } from '@/components/teacherbots/BotAvatar'
+import { cueForReply, cueForUser, type AvatarCue } from '@/components/teacherbots/avatarDirector'
+import type { BotAvatarStyle } from '@/lib/botAvatar'
+import { SpeechQueue, takeSpeakable } from '@/lib/lipSync'
+import { tl } from '@/i18n/tl'
 
 interface AccentColors {
   accent: string
@@ -13,8 +19,8 @@ interface AccentColors {
 /** Where the realtime voice session comes from: the oral-exam profile, or a teacher-created bot. */
 export type VoiceSessionSource =
   | { kind: 'interrogation' }
-  | { kind: 'teacherbot'; teacherbotId: string; botName: string }
-  | { kind: 'inquiry'; teacherbotId: string; botName: string }
+  | { kind: 'support'; botName: string; avatarStyle?: BotAvatarStyle | null; showAvatar: boolean }
+  | { kind: 'teacherbot' | 'inquiry'; teacherbotId: string; botName: string; avatarStyle?: BotAvatarStyle | null }
 
 interface RealtimeInterrogationPanelProps {
   /** Pre-filled exam topic; the student can still edit it before starting. */
@@ -227,13 +233,13 @@ export default function RealtimeInterrogationPanel({
 }: RealtimeInterrogationPanelProps) {
   const isEnglish = language === 'en'
   const isInquiry = sessionSource.kind === 'inquiry'
-  const isTeacherbot = sessionSource.kind === 'teacherbot' || isInquiry
+  const isBotChat = sessionSource.kind !== 'interrogation'
   const seededHistory = (isInquiry ? [] : conversationHistory)
     .filter(turn => turn.content?.trim())
     .slice(-24)
     .map(turn => ({ role: turn.role, content: turn.content.trim().slice(0, 4000) }))
   const hasPreviousContext = seededHistory.length > 0
-  const speakerName = (sessionSource.kind === 'teacherbot' || sessionSource.kind === 'inquiry')
+  const speakerName = sessionSource.kind !== 'interrogation'
     ? sessionSource.botName
     : (isEnglish ? 'Professor' : 'Professore')
   const [phase, setPhase] = useState<Phase>('setup')
@@ -276,15 +282,29 @@ export default function RealtimeInterrogationPanel({
   const micStreamRef = useRef<MediaStream | null>(null)
   const audioElRef = useRef<HTMLAudioElement | null>(null)
   const audioCtxRef = useRef<AudioContext | null>(null)
+  // ElevenLabs voice (support chat): Realtime answers in text, each sentence is spoken by the queue and drives the avatar's lips.
+  const speechRef = useRef<SpeechQueue | null>(null)
+  // Gesture of the avatar: reacts to what the user just said, then to the tone of the spoken answer.
+  const [avatarCue, setAvatarCue] = useState<AvatarCue | null>(null)
+  const speechTextRef = useRef<Record<string, string>>({})
+  const lipSync = useCallback(() => speechRef.current?.mouth() ?? null, [])
   const [aiAnalyser, setAiAnalyser] = useState<AnalyserNode | null>(null)
   const [micAnalyser, setMicAnalyser] = useState<AnalyserNode | null>(null)
   const transcriptScrollRef = useRef<HTMLDivElement>(null)
   const holdStartRef = useRef<number>(0)
+  const recordingRef = useRef(false)
+  const responseIdRef = useRef<string | null>(null)
+  const playingResponseRef = useRef<string | null>(null)
+  const interruptedResponses = useRef(new Set<string>())
+  const inquiryTurnVersion = useRef(0)
   // Accumulators for streaming transcript deltas, keyed by item/response id.
   const aiBufferRef = useRef<Record<string, string>>({})
   const userBufferRef = useRef<Record<string, string>>({})
 
   const cleanup = useCallback(() => {
+    speechRef.current?.stop()
+    speechRef.current = null
+    speechTextRef.current = {}
     try { dcRef.current?.close() } catch { /* noop */ }
     dcRef.current = null
     const pc = pcRef.current
@@ -295,7 +315,10 @@ export default function RealtimeInterrogationPanel({
     }
     micStreamRef.current?.getTracks().forEach((t) => { try { t.stop() } catch { /* noop */ } })
     micStreamRef.current = null
-    if (audioElRef.current) audioElRef.current.srcObject = null
+    if (audioElRef.current) {
+      audioElRef.current.srcObject = null
+      audioElRef.current.muted = false
+    }
     void audioCtxRef.current?.close().catch(() => {})
     audioCtxRef.current = null
     setAiAnalyser(null)
@@ -305,6 +328,11 @@ export default function RealtimeInterrogationPanel({
     fillerIdRef.current = null
     awaitingTurnRef.current = false
     pendingDirectiveRef.current = null
+    recordingRef.current = false
+    responseIdRef.current = null
+    playingResponseRef.current = null
+    interruptedResponses.current.clear()
+    inquiryTurnVersion.current++
   }, [])
 
   useEffect(() => () => cleanup(), [cleanup])
@@ -320,6 +348,29 @@ export default function RealtimeInterrogationPanel({
       try { dc.send(JSON.stringify(event)) } catch { /* noop */ }
     }
   }, [])
+
+  const interruptReply = useCallback((replyExpected: boolean) => {
+    if (audioElRef.current) audioElRef.current.muted = true
+    const activeResponse = responseIdRef.current
+    const playingResponse = playingResponseRef.current
+    if (activeResponse) interruptedResponses.current.add(activeResponse)
+    if (playingResponse) interruptedResponses.current.add(playingResponse)
+    if (activeResponse || (replyExpected && !playingResponse)) {
+      sendEvent({ type: 'response.cancel', ...(activeResponse ? { response_id: activeResponse } : {}) })
+    }
+    if (activeResponse || playingResponse || replyExpected) sendEvent({ type: 'output_audio_buffer.clear' })
+    responseIdRef.current = null
+    playingResponseRef.current = null
+    fillerActiveRef.current = false
+    fillerIdRef.current = null
+    awaitingTurnRef.current = false
+    pendingDirectiveRef.current = null
+    inquiryTurnVersion.current++
+    aiBufferRef.current = {}
+    speechRef.current?.stop()
+    speechTextRef.current = {}
+    setTurns(previous => previous.filter(turn => turn.role !== 'assistant' || turn.final))
+  }, [sendEvent])
 
   const upsertTurn = useCallback((id: string, role: 'user' | 'assistant', text: string, final: boolean) => {
     setTurns((prev) => {
@@ -342,7 +393,7 @@ export default function RealtimeInterrogationPanel({
 
   /** Send the pending stage direction + real reply once the "Hmm…" filler has finished. */
   const flushInquiryReply = useCallback(() => {
-    if (pendingDirectiveRef.current === null || fillerActiveRef.current) return
+    if (recordingRef.current || pendingDirectiveRef.current === null || fillerActiveRef.current) return
     const direction = pendingDirectiveRef.current
     pendingDirectiveRef.current = null
     awaitingTurnRef.current = false
@@ -374,8 +425,10 @@ export default function RealtimeInterrogationPanel({
   const runInquiryTurn = useCallback(async (text: string) => {
     const sid = inquirySessionRef.current
     if (!sid) return
+    const version = ++inquiryTurnVersion.current
     try {
       const { data } = await llmApi.inquiryTurn(sid, text, language, activeSuspectRef.current ?? undefined)
+      if (version !== inquiryTurnVersion.current) return
       pendingDirectiveRef.current = data.stage_direction
       setInquiry(data.state)
       if (data.debug) setDebugInfo({ flag: data.flag, ...data.debug })
@@ -384,6 +437,7 @@ export default function RealtimeInterrogationPanel({
         window.setTimeout(() => setNewClue(null), 6000)
       }
     } catch (err) {
+      if (version !== inquiryTurnVersion.current) return
       console.error('Inquiry turn failed:', err)
       pendingDirectiveRef.current = ''
     }
@@ -392,25 +446,72 @@ export default function RealtimeInterrogationPanel({
 
   const handleServerEvent = useCallback((evt: any) => {
     const type: string = evt?.type || ''
+    const responseId: string | undefined = evt.response_id ?? evt.response?.id
+    const interrupted = responseId && interruptedResponses.current.has(responseId)
 
     const respMeta = evt?.response?.metadata
     if (type === 'response.created') {
+      if (recordingRef.current) {
+        if (responseId) interruptedResponses.current.add(responseId)
+        sendEvent({ type: 'response.cancel', ...(responseId ? { response_id: responseId } : {}) })
+        sendEvent({ type: 'output_audio_buffer.clear' })
+        return
+      }
+      responseIdRef.current = responseId ?? null
       if (respMeta?.kind === 'filler') fillerIdRef.current = evt.response?.id ?? null
       setTurnState('responding')
       return
     }
+    if (type === 'output_audio_buffer.started') {
+      if (recordingRef.current || interrupted) return
+      playingResponseRef.current = responseId ?? null
+      if (audioElRef.current) audioElRef.current.muted = false
+      setTurnState('responding')
+      return
+    }
+    if (type === 'output_audio_buffer.stopped' || type === 'output_audio_buffer.cleared') {
+      if (responseId === playingResponseRef.current) playingResponseRef.current = null
+      if (!recordingRef.current && !responseIdRef.current && !interrupted) setTurnState('idle')
+      return
+    }
     if (type === 'response.done' || type === 'response.completed') {
+      if (recordingRef.current || interrupted) return
+      if (responseId === responseIdRef.current) responseIdRef.current = null
       if (respMeta?.kind === 'filler' || (evt.response?.id && evt.response.id === fillerIdRef.current)) {
         fillerActiveRef.current = false
         fillerIdRef.current = null
         flushInquiryReply()
         return
       }
-      setTurnState('idle')
+      if (!playingResponseRef.current && !speechRef.current?.speaking) setTurnState('idle')
+      return
+    }
+    // Text replies of the ElevenLabs voice: stream into the transcript and speak sentence by sentence.
+    if (speechRef.current && (type === 'response.output_text.delta' || type === 'response.text.delta')) {
+      if (recordingRef.current || interrupted) return
+      const key = evt.item_id || evt.response_id || 'ai'
+      aiBufferRef.current[key] = (aiBufferRef.current[key] || '') + (evt.delta || '')
+      upsertTurn(`ai-${key}`, 'assistant', aiBufferRef.current[key], false)
+      const { chunks, rest } = takeSpeakable((speechTextRef.current[key] || '') + (evt.delta || ''), false)
+      speechTextRef.current[key] = rest
+      chunks.forEach(chunk => speechRef.current?.enqueue(chunk))
+      return
+    }
+    if (speechRef.current && (type === 'response.output_text.done' || type === 'response.text.done')) {
+      if (recordingRef.current || interrupted) return
+      const key = evt.item_id || evt.response_id || 'ai'
+      const full: string = evt.text ?? aiBufferRef.current[key] ?? ''
+      upsertTurn(`ai-${key}`, 'assistant', full, true)
+      const { chunks } = takeSpeakable(speechTextRef.current[key] ?? '', true)
+      chunks.forEach(chunk => speechRef.current?.enqueue(chunk))
+      delete speechTextRef.current[key]
+      delete aiBufferRef.current[key]
+      speechRef.current.end()
       return
     }
     // The "Hmm…" filler is out-of-band: keep it out of the transcript.
     if (fillerIdRef.current && evt.response_id === fillerIdRef.current && type.includes('transcript')) return
+    if ((recordingRef.current || interrupted) && type.includes('transcript') && !type.includes('input_audio')) return
 
     // AI spoken-answer transcript (streamed).
     if ((type.endsWith('output_audio_transcript.delta') || type.endsWith('audio_transcript.delta')) && !type.includes('input_audio')) {
@@ -422,6 +523,8 @@ export default function RealtimeInterrogationPanel({
     if ((type.endsWith('output_audio_transcript.done') || type.endsWith('audio_transcript.done')) && !type.includes('input_audio')) {
       const key = evt.item_id || evt.response_id || 'ai'
       upsertTurn(`ai-${key}`, 'assistant', evt.transcript ?? aiBufferRef.current[key] ?? '', true)
+      const reaction = cueForReply(evt.transcript ?? aiBufferRef.current[key] ?? '', false)
+      if (reaction) setAvatarCue(reaction)
       delete aiBufferRef.current[key]
       return
     }
@@ -438,6 +541,8 @@ export default function RealtimeInterrogationPanel({
       const finalText: string = evt.transcript ?? userBufferRef.current[key] ?? ''
       upsertTurn(`user-${key}`, 'user', finalText, true)
       delete userBufferRef.current[key]
+      const reaction = cueForUser(finalText)
+      if (reaction) setAvatarCue({ ...reaction, loop: false })
       if (awaitingTurnRef.current && inquirySessionRef.current) {
         const clean = finalText.trim()
         if (clean) {
@@ -451,15 +556,21 @@ export default function RealtimeInterrogationPanel({
     }
 
     if (type === 'error') {
+      if (evt.error?.code === 'response_cancel_not_active') return
       const message = evt?.error?.message
       if (message) setError(message)
     }
-  }, [upsertTurn, flushInquiryReply, runInquiryTurn])
+  }, [upsertTurn, flushInquiryReply, runInquiryTurn, sendEvent])
 
   const start = useCallback(async (suspectId?: string) => {
     setError(null)
     setPhase('connecting')
+    let activeContext: AudioContext | undefined
     try {
+      const audioCtx = new AudioContext()
+      activeContext = audioCtx
+      audioCtxRef.current = audioCtx
+      void audioCtx.resume().catch(() => undefined)
       const voiceOpts = {
         voice: VOICE_BY_GENDER[prefs.gender],
         style: prefs.style,
@@ -470,7 +581,7 @@ export default function RealtimeInterrogationPanel({
       let data: { value: string; model: string }
       if (sessionSource.kind === 'inquiry') {
         const res = await llmApi.createRealtimeInquirySession(sessionSource.teacherbotId, language, {
-          voice: voiceOpts.voice, restart: restartNext, suspect_id: suspectId ?? activeSuspectRef.current ?? undefined,
+          restart: restartNext, suspect_id: suspectId ?? activeSuspectRef.current ?? undefined,
         })
         data = res.data
         resumedInquiry = res.data.resumed
@@ -482,26 +593,31 @@ export default function RealtimeInterrogationPanel({
         setInquiry(res.data.state)
         setAnswerResult(null)
         setDebugInfo(null)
+      } else if (sessionSource.kind === 'support') {
+        data = (await llmApi.createRealtimeSupportChatSession(language, seededHistory)).data
       } else {
         data = (sessionSource.kind === 'teacherbot'
-          ? await llmApi.createRealtimeTeacherbotSession(sessionSource.teacherbotId, language, voiceOpts)
+          ? await llmApi.createRealtimeTeacherbotSession(sessionSource.teacherbotId, language, { history: seededHistory })
           : await llmApi.createRealtimeInterrogationSession(topic.trim(), language, voiceOpts)).data
       }
+      if (audioCtxRef.current !== audioCtx) return
       const ephemeralKey = data.value
       const model = data.model
+      const elevenVoice = sessionSource.kind === 'support' && (data as { voice_engine?: string }).voice_engine === 'elevenlabs'
 
       const micStream = await navigator.mediaDevices.getUserMedia({
         audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
       })
+      if (audioCtxRef.current !== audioCtx) {
+        micStream.getTracks().forEach(track => track.stop())
+        return
+      }
       micStreamRef.current = micStream
       // Push-to-talk: mic stays silent between turns until the student holds the button.
       micStream.getAudioTracks().forEach((t) => { t.enabled = false })
 
       const pc = new RTCPeerConnection()
       pcRef.current = pc
-
-      const audioCtx = new AudioContext()
-      audioCtxRef.current = audioCtx
 
       const micSource = audioCtx.createMediaStreamSource(micStream)
       const micAn = audioCtx.createAnalyser()
@@ -510,7 +626,27 @@ export default function RealtimeInterrogationPanel({
       micSource.connect(micAn)
       setMicAnalyser(micAn)
 
+      if (elevenVoice) {
+        const aiAn = audioCtx.createAnalyser()
+        aiAn.fftSize = 256
+        aiAn.smoothingTimeConstant = 0.7
+        setAiAnalyser(aiAn)
+        speechRef.current = new SpeechQueue(
+          audioCtx, aiAn,
+          async text => (await llmApi.synthesizeSupportSpeech(text, language)).data,
+          {
+            onStart: () => setTurnState('responding'),
+            onIdle: () => { if (!recordingRef.current && !responseIdRef.current) setTurnState('idle') },
+            onError: err => {
+              const detail = (err as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail
+              setError(typeof detail === 'string' ? detail : (isEnglish ? 'Voice synthesis is unavailable.' : 'Sintesi vocale non disponibile.'))
+            },
+          },
+        )
+      }
+
       pc.ontrack = (e) => {
+        if (elevenVoice) return
         const [remoteStream] = e.streams
         if (audioElRef.current) {
           audioElRef.current.srcObject = remoteStream
@@ -532,6 +668,8 @@ export default function RealtimeInterrogationPanel({
         try { handleServerEvent(JSON.parse(e.data)) } catch { /* ignore non-JSON */ }
       }
       dc.onopen = () => {
+        if (dcRef.current !== dc) return
+        setPhase('live')
         if (hasPreviousContext || resumedInquiry) {
           // The text transcript is already included in the session instructions.
           // Wait for the next spoken user turn instead of greeting and restarting.
@@ -552,10 +690,11 @@ export default function RealtimeInterrogationPanel({
       })
       if (!sdpResponse.ok) throw new Error('SDP exchange failed')
       const answerSdp = await sdpResponse.text()
+      if (audioCtxRef.current !== audioCtx) return
       await pc.setRemoteDescription({ type: 'answer', sdp: answerSdp })
 
-      setPhase('live')
     } catch (err: any) {
+      if (activeContext && audioCtxRef.current !== activeContext) return
       console.error('Realtime interrogation start failed:', err)
       setError(
         err?.response?.data?.detail ||
@@ -591,22 +730,20 @@ export default function RealtimeInterrogationPanel({
   // A toggle is far more robust than hold-to-talk for long answers: the mic can't
   // be cut off mid-sentence by the pointer drifting off the button.
   const startTalking = useCallback(() => {
-    if (phase !== 'live') return
+    if (phase !== 'live' || dcRef.current?.readyState !== 'open') return
     const track = micStreamRef.current?.getAudioTracks()[0]
     if (!track) return
-    // Barge-in: if the professor is still talking, cancel that response first.
-    if (turnState === 'responding') sendEvent({ type: 'response.cancel' })
-    fillerActiveRef.current = false
-    awaitingTurnRef.current = false
-    pendingDirectiveRef.current = null
+    recordingRef.current = true
+    interruptReply(turnState === 'responding')
     holdStartRef.current = Date.now()
     sendEvent({ type: 'input_audio_buffer.clear' })
     track.enabled = true
     setTurnState('recording')
-  }, [phase, turnState, sendEvent])
+  }, [phase, turnState, interruptReply, sendEvent])
 
   const stopTalking = useCallback(() => {
-    if (turnState !== 'recording') return
+    if (!recordingRef.current) return
+    recordingRef.current = false
     const track = micStreamRef.current?.getAudioTracks()[0]
     if (track) track.enabled = false
     if (Date.now() - holdStartRef.current < MIN_HOLD_MS) {
@@ -625,13 +762,13 @@ export default function RealtimeInterrogationPanel({
       sendEvent({ type: 'response.create' })
     }
     setTurnState('responding')
-  }, [turnState, sendEvent, isInquiry, sendFiller])
+  }, [sendEvent, isInquiry, sendFiller])
 
   const [textDraft, setTextDraft] = useState('')
   const sendTextTurn = useCallback(() => {
     const text = textDraft.trim()
     if (!text || phase !== 'live' || turnState === 'recording') return
-    if (turnState === 'responding') sendEvent({ type: 'response.cancel' })
+    if (turnState === 'responding') interruptReply(true)
     setTextDraft('')
     upsertTurn(`text-${Date.now()}`, 'user', text, true)
     sendEvent({
@@ -643,18 +780,18 @@ export default function RealtimeInterrogationPanel({
     sendFiller()
     setTurnState('responding')
     void runInquiryTurn(text)
-  }, [textDraft, phase, turnState, sendEvent, upsertTurn, sendFiller, runInquiryTurn])
+  }, [textDraft, phase, turnState, interruptReply, sendEvent, upsertTurn, sendFiller, runInquiryTurn])
 
   const toggleTalk = useCallback(() => {
-    if (turnState === 'recording') stopTalking()
+    if (recordingRef.current) stopTalking()
     else startTalking()
-  }, [turnState, startTalking, stopTalking])
+  }, [startTalking, stopTalking])
 
   // Spacebar toggles recording too.
   useEffect(() => {
     if (phase !== 'live') return
     const down = (e: KeyboardEvent) => {
-      if (e.code === 'Space' && !e.repeat && !(e.target instanceof HTMLInputElement)) {
+      if (e.code === 'Space' && !e.repeat && !(e.target instanceof HTMLElement && e.target.closest('input, textarea, button, [contenteditable="true"]'))) {
         e.preventDefault()
         toggleTalk()
       }
@@ -672,6 +809,7 @@ export default function RealtimeInterrogationPanel({
   }, [cleanup])
 
   const unlockAudio = useCallback(() => {
+    void audioCtxRef.current?.resume().catch(() => undefined)
     audioElRef.current?.play().then(() => setAudioBlocked(false)).catch(() => setAudioBlocked(true))
   }, [])
 
@@ -684,6 +822,16 @@ export default function RealtimeInterrogationPanel({
   } as const
 
   const activeSuspect = inquiry?.suspects.find((sp) => sp.id === activeSuspectId) ?? null
+  const liveAvatar = sessionSource.kind !== 'interrogation' && (sessionSource.kind !== 'support' || sessionSource.showAvatar) && <BotAvatar appearance={sessionSource.avatarStyle}
+    pose={turnState === 'responding' ? 'speaking' : turnState === 'recording' ? 'listening' : 'idle'}
+    analyser={audioBlocked || turnState === 'recording' ? null : aiAnalyser}
+    lipSync={lipSync}
+    cue={avatarCue}
+    autoFace
+    facialOnly
+    bust
+    label={tl('Avatar di {0}', activeSuspect?.name || speakerName)}
+    className="h-36 w-32 shrink-0 rounded-2xl bg-[var(--ds-well)] sm:h-52 sm:w-48" />
   const statusLabel = isInquiry
     ? (turnState === 'recording'
         ? (isEnglish ? 'Recording — tap to send' : 'Registrazione — tocca per inviare')
@@ -691,15 +839,15 @@ export default function RealtimeInterrogationPanel({
           ? (isEnglish ? `${speakerName} is answering…` : `${speakerName} risponde…`)
           : (isEnglish ? 'Your turn — speak or type' : 'Tocca a te — parla o scrivi'))
     : turnState === 'recording'
-    ? (isEnglish ? 'Recording — release to send' : 'Registrazione — rilascia per inviare')
+    ? (isEnglish ? 'Recording — tap to send' : 'Registrazione — tocca per inviare')
     : turnState === 'responding'
       ? (isEnglish ? `${speakerName} is speaking…` : `${speakerName} sta parlando…`)
       : (isEnglish ? 'Your turn — hold to answer' : 'Tocca a te — tieni premuto per rispondere')
 
-  return (
-    <div className={`fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/40 backdrop-blur-md ${isInquiry ? 'p-0' : 'p-4'}`}>
+  return createPortal(
+    <div role="dialog" aria-label={tl('Voce live')} className={`fixed inset-0 z-[110] flex items-center justify-center bg-slate-900/40 backdrop-blur-md ${isInquiry ? 'p-0' : 'p-4'}`}>
       <audio ref={audioElRef} autoPlay className="hidden" />
-      <div className={`relative flex flex-col overflow-hidden border ${isInquiry ? 'h-full w-full rounded-none' : 'h-[min(660px,92vh)] w-full max-w-2xl rounded-[28px]'}`} style={isInquiry ? { ...cardStyle, backgroundColor: 'var(--surface-base)' } : cardStyle}>
+      <div className={`relative flex flex-col overflow-hidden border ${isInquiry ? 'h-full w-full rounded-none' : 'h-[min(780px,94dvh)] w-full max-w-4xl rounded-[28px]'}`} style={isInquiry ? { ...cardStyle, backgroundColor: 'var(--surface-base)' } : cardStyle}>
         {/* Header */}
         <div className="flex items-center gap-3 border-b border-slate-200/60 px-5 py-4">
           {isInquiry && activeSuspect?.avatar_url ? (
@@ -715,7 +863,7 @@ export default function RealtimeInterrogationPanel({
                 ? (phase === 'live' && inquiry?.multi && activeSuspect
                     ? `${activeSuspect.name}${activeSuspect.role ? ` · ${activeSuspect.role}` : ''}`
                     : (inquiry?.case_title || speakerName))
-                : isTeacherbot
+                : isBotChat
                   ? speakerName
                   : (isEnglish ? 'Voice oral exam' : 'Interrogazione vocale')}
             </h3>
@@ -724,7 +872,7 @@ export default function RealtimeInterrogationPanel({
                 ? statusLabel
                 : isInquiry
                   ? (isEnglish ? 'Investigative interview' : 'Intervista investigativa')
-                : isTeacherbot
+                : isBotChat
                   ? (isEnglish ? 'Talk to this assistant out loud' : 'Parla a voce con questo assistente')
                   : (isEnglish ? 'A teacher questions you out loud' : 'Un docente ti interroga a voce')}
             </p>
@@ -749,7 +897,7 @@ export default function RealtimeInterrogationPanel({
               <p className="text-base font-semibold text-slate-800">
                 {isInquiry
                   ? (isEnglish ? `Question ${speakerName}` : `Interroga ${speakerName}`)
-                  : isTeacherbot
+                  : isBotChat
                   ? (isEnglish ? `Talk out loud with ${speakerName}` : `Parla a voce con ${speakerName}`)
                   : (isEnglish ? 'What topic should I examine you on?' : 'Su quale argomento vuoi essere interrogato?')}
               </p>
@@ -758,16 +906,16 @@ export default function RealtimeInterrogationPanel({
                   ? (isEnglish
                       ? 'They know more than they say. Ask the right questions to uncover the clues, then answer the final question.'
                       : 'Sa più di quanto dice. Fai le domande giuste per scoprire gli indizi, poi rispondi alla domanda finale.')
-                  : isTeacherbot
+                  : isBotChat
                   ? (isEnglish
-                      ? (hasPreviousContext ? `The voice will continue from the last ${seededHistory.length} chat messages.` : 'Choose the voice, then start the conversation.')
-                      : (hasPreviousContext ? `La voce riprenderà dagli ultimi ${seededHistory.length} messaggi della chat.` : 'Scegli la voce, poi avvia la conversazione.'))
+                      ? (hasPreviousContext ? `The voice will continue from the last ${seededHistory.length} chat messages.` : 'Start a live conversation with this bot.')
+                      : (hasPreviousContext ? `La voce riprenderà dagli ultimi ${seededHistory.length} messaggi della chat.` : 'Avvia una conversazione in diretta con il bot.'))
                   : (isEnglish
                       ? (hasPreviousContext ? `The oral exam will continue from the last ${seededHistory.length} chat messages.` : 'Optional — you can also let the professor ask you live.')
                       : (hasPreviousContext ? `L’interrogazione riprenderà dagli ultimi ${seededHistory.length} messaggi della chat.` : 'Facoltativo — puoi anche lasciare che sia il professore a chiedertelo a voce.'))}
               </p>
             </div>
-            {!isTeacherbot && (
+            {!isBotChat && (
               <input
                 type="text"
                 value={topic}
@@ -807,7 +955,7 @@ export default function RealtimeInterrogationPanel({
               </div>
             )}
             {/* Voice settings */}
-            <div className={`w-full max-w-sm space-y-3 text-left ${isInquiry && inquiry?.multi ? 'hidden' : ''}`}>
+            {!isBotChat && <div className="w-full max-w-sm space-y-3 text-left">
               <Segmented
                 label={isEnglish ? 'Voice' : 'Voce'}
                 value={prefs.gender}
@@ -840,7 +988,7 @@ export default function RealtimeInterrogationPanel({
                   { value: 'fast', label: isEnglish ? 'Fast' : 'Veloce' },
                 ]}
               />}
-            </div>
+            </div>}
 
             {error && <p className="text-xs font-medium text-rose-600">{error}</p>}
             <button
@@ -856,7 +1004,7 @@ export default function RealtimeInterrogationPanel({
                 ? (restartNext
                     ? (isEnglish ? 'Start a new interview' : 'Avvia una nuova intervista')
                     : (isEnglish ? 'Start / resume interview' : 'Avvia / riprendi intervista'))
-                : isTeacherbot
+                : isBotChat
                 ? (isEnglish ? 'Start voice chat' : 'Avvia conversazione vocale')
                 : (isEnglish ? 'Start voice exam' : 'Avvia interrogazione vocale')}
             </button>
@@ -917,8 +1065,11 @@ export default function RealtimeInterrogationPanel({
                 </button>
               )}
               <div className="px-6 pt-5">
-                <div className="h-28 w-full overflow-hidden rounded-2xl border border-[color:var(--border-subtle)]">
-                  <DualVisualizer aiAnalyser={aiAnalyser} micAnalyser={micAnalyser} accent={accent.accent} />
+                <div className="flex items-center gap-3">
+                  {liveAvatar}
+                  <div className="h-28 min-w-0 flex-1 overflow-hidden rounded-2xl border border-[color:var(--border-subtle)]">
+                    <DualVisualizer aiAnalyser={aiAnalyser} micAnalyser={micAnalyser} accent={accent.accent} />
+                  </div>
                 </div>
                 <div className="mt-2 flex items-center justify-center gap-5 text-[11px] font-semibold">
                   <span className="flex items-center gap-1.5" style={{ color: accent.text }}>
@@ -1152,8 +1303,11 @@ export default function RealtimeInterrogationPanel({
 
             {/* Visualiser */}
             <div className="px-6 pt-5">
-              <div className="h-24 w-full overflow-hidden rounded-2xl border border-slate-200/60 bg-white/50">
-                <DualVisualizer aiAnalyser={aiAnalyser} micAnalyser={micAnalyser} accent={accent.accent} />
+              <div className="flex items-center gap-3">
+                {liveAvatar}
+                <div className="h-12 min-w-0 flex-1 overflow-hidden rounded-2xl bg-[var(--ds-well)]">
+                  <DualVisualizer aiAnalyser={aiAnalyser} micAnalyser={micAnalyser} accent={accent.accent} />
+                </div>
               </div>
               <div className="mt-2 flex items-center justify-center gap-5 text-[11px] font-semibold">
                 <span className="flex items-center gap-1.5" style={{ color: accent.text }}>
@@ -1228,7 +1382,7 @@ export default function RealtimeInterrogationPanel({
                 <Square className="h-3.5 w-3.5 fill-rose-600" />
                 {isInquiry
                   ? (isEnglish ? 'End interview' : 'Termina intervista')
-                  : isTeacherbot
+                  : isBotChat
                   ? (isEnglish ? 'End chat' : 'Termina conversazione')
                   : (isEnglish ? 'End exam' : 'Termina interrogazione')}
               </button>
@@ -1236,6 +1390,7 @@ export default function RealtimeInterrogationPanel({
           </>
         )}
       </div>
-    </div>
+    </div>,
+    document.body,
   )
 }

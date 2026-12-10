@@ -1,13 +1,17 @@
 import { useState, useEffect, useRef, useCallback } from 'react'
+import { BotAvatar } from '@/components/teacherbots/BotAvatar'
+import { BotAvatarEditor } from '@/components/teacherbots/BotAvatarEditor'
+import type { BotAvatarStyle } from '@/lib/botAvatar'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Button } from '@/components/ui/button'
+import { BotLiveVoiceFields } from '@/components/teacherbots/BotLiveVoiceFields'
 import {
   ArrowLeft, Save, Loader2, Check, Upload, Trash2, FileText, Database, AlertCircle, CheckCircle2,
   ChevronDown, ChevronUp, Sparkles, Layers, Info, Palette, SlidersHorizontal, Terminal, Share2, Link2,
   Send, RefreshCw, Bot, Users, User, Search, MessageSquare, DoorClosed, Wand2,
 } from '@/components/icons'
 import { useToast } from '@/components/ui/use-toast'
-import { studentbotsApi, teacherbotsApi, type InquiryConfig } from '@/lib/api'
+import { studentbotsApi, teacherbotsApi, type BotLiveVoiceSettings, type InquiryConfig } from '@/lib/api'
 import InquiryConfigEditor, { emptyInquiryConfig, normalizeInquiryConfig } from './InquiryConfigEditor'
 import { TeacherbotPromptOptimizer } from './TeacherbotPromptOptimizer'
 import { TeacherbotPromptOptimizeDialog } from './TeacherbotPromptOptimizeDialog'
@@ -48,10 +52,12 @@ interface FormData {
   description: string
   icon: string
   color: string
+  avatar_style: BotAvatarStyle | null
   system_prompt: string
   is_proactive: boolean
   proactive_message: string
   enable_live_voice: boolean
+  live_voice_settings: BotLiveVoiceSettings | null
   enable_inquiry: boolean
   inquiry_config: InquiryConfig | null
   enable_escape_room: boolean
@@ -511,9 +517,9 @@ function TeacherbotLivePreview({ teacherbotId, formData, variant = 'teacherbot' 
   const header = (
     <div className="flex items-center justify-between gap-3 border-b p-3" style={{ borderColor: meta.border, backgroundColor: meta.soft }}>
       <div className="flex min-w-0 items-center gap-2">
-        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-white shadow-sm" style={{ backgroundColor: meta.hex }}>
-          <TeacherbotPreviewIcon iconValue={formData.icon} className="h-4 w-4" />
-        </div>
+        <BotAvatar appearance={formData.avatar_style} pose={testMutation.isPending ? 'thinking' : 'idle'} portrait
+          fallback={<TeacherbotPreviewIcon iconValue={formData.icon} className="h-5 w-5" />}
+          className="h-11 w-11 shrink-0 rounded-xl bg-[var(--ds-well-tile)]" />
         <div className="min-w-0">
           <div className="truncate text-sm font-semibold" style={{ color: '#0f172a' }}>{formData.name.trim() || (variant === 'studentbot' ? 'Studentbot' : 'Teacherbot')}</div>
           <div className="text-[11px]" style={{ color: PREVIEW_INK_SOFT }}>{tl("Anteprima chat")}</div>
@@ -625,10 +631,12 @@ export default function TeacherbotForm({ teacherbotId, onBack, onSaved, variant 
     description: '',
     icon: 'bot',
     color: 'indigo',
+    avatar_style: null,
     system_prompt: '',
     is_proactive: false,
     proactive_message: '',
     enable_live_voice: false,
+    live_voice_settings: null,
     enable_inquiry: false,
     inquiry_config: null,
     enable_escape_room: false,
@@ -639,6 +647,8 @@ export default function TeacherbotForm({ teacherbotId, onBack, onSaved, variant 
     llm_model: '',
     temperature: 0.7,
   })
+  const [stylingAvatar, setStylingAvatar] = useState(false)
+  const [avatarDraftKey] = useState(() => `draft-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`)
 
   const [pendingKbFiles, setPendingKbFiles] = useState<File[]>([])
   // Shares the cache of KnowledgeBaseSection, so the optimizer knows whether the bot has documents
@@ -696,10 +706,12 @@ export default function TeacherbotForm({ teacherbotId, onBack, onSaved, variant 
         description: teacherbot.description || '',
         icon: teacherbot.icon || 'bot',
         color: teacherbot.color || 'indigo',
+        avatar_style: teacherbot.avatar_style ?? null,
         system_prompt: teacherbot.system_prompt || '',
         is_proactive: teacherbot.is_proactive || false,
         proactive_message: teacherbot.proactive_message || '',
         enable_live_voice: teacherbot.enable_live_voice || false,
+        live_voice_settings: teacherbot.live_voice_settings ?? null,
         enable_inquiry: teacherbot.enable_inquiry || false,
         inquiry_config: teacherbot.inquiry_config ? normalizeInquiryConfig(teacherbot.inquiry_config) : null,
         enable_escape_room: teacherbot.enable_escape_room || false,
@@ -765,6 +777,9 @@ export default function TeacherbotForm({ teacherbotId, onBack, onSaved, variant 
       if (savedId) queryClient.setQueryData([variant, savedId], res?.data)
       queryClient.invalidateQueries({ queryKey: [variant, savedId] })
       queryClient.invalidateQueries({ queryKey: ['teacherbot-preview'] })
+      queryClient.invalidateQueries({ queryKey: ['teacherbot-chat-info', savedId] })
+      queryClient.invalidateQueries({ queryKey: ['teacherbots-shared-with-me'] })
+      queryClient.invalidateQueries({ queryKey: ['teacher-default-teacherbots'] })
       queryClient.invalidateQueries({ queryKey: ['teacherbots'] })
       queryClient.invalidateQueries({ queryKey: ['studentbots'] })
       queryClient.invalidateQueries({ queryKey: ['student-teacherbots'] })
@@ -777,6 +792,7 @@ export default function TeacherbotForm({ teacherbotId, onBack, onSaved, variant 
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault()
+    if (stylingAvatar) return
     if (!formData.name.trim() || (mode !== 'inquiry' && !formData.system_prompt.trim())) {
       toast({ title: t('common.error'), description: t('teacherbot.name_required'), variant: 'destructive' })
       return
@@ -994,6 +1010,10 @@ export default function TeacherbotForm({ teacherbotId, onBack, onSaved, variant 
               <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm md:p-5">
                 <h3 className="mb-4 text-base font-semibold text-slate-950">{tl("Stile")}</h3>
 
+                <BotAvatarEditor appearance={formData.avatar_style} styling={stylingAvatar} onStylingChange={setStylingAvatar}
+                  draftKey={teacherbotId || avatarDraftKey}
+                  onChange={avatar_style => setFormData(previous => ({ ...previous, avatar_style }))} />
+
                 <div>
                   <FieldLabel>{t('teacherbot.color_label')}</FieldLabel>
                   <div className="flex flex-wrap gap-2">
@@ -1088,6 +1108,13 @@ export default function TeacherbotForm({ teacherbotId, onBack, onSaved, variant 
                       onChange={() => setFormData({ ...formData, enable_live_voice: !formData.enable_live_voice })}
                     />
                   </>
+                )}
+
+                {(mode === 'inquiry' || (mode === 'chat' && formData.enable_live_voice)) && (
+                  <BotLiveVoiceFields
+                    value={formData.live_voice_settings ?? { voice: null, style: mode === 'inquiry' ? 'natural' : 'warm', pace: 'normal' }}
+                    onChange={live_voice_settings => setFormData(previous => ({ ...previous, live_voice_settings }))}
+                  />
                 )}
 
                 {mode === 'escape_room' && (
@@ -1236,7 +1263,7 @@ Il tuo obiettivo è:
           </Button>
           <Button
             type="submit"
-            disabled={saveMutation.isPending}
+            disabled={saveMutation.isPending || stylingAvatar}
             className="w-full sm:w-auto"
           >
             {saveMutation.isPending ? (

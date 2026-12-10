@@ -1,4 +1,5 @@
 import asyncio
+from anthropic import transform_schema
 from fastapi import APIRouter, Depends, HTTPException, status, Query, UploadFile, File, Form, Request
 from app.services.model_roles import image_provider
 from app.services import model_roles, default_teacherbots
@@ -19,7 +20,7 @@ from app.core.permissions import teacher_can_access_class, get_class_with_access
 from app.core.security import generate_join_code, create_student_join_token
 from datetime import timedelta
 from app.models.enums import SessionStatus
-from app.api.deps import get_current_teacher, get_current_student
+from app.api.deps import StudentOrTeacher, get_current_teacher, get_current_student, get_student_or_teacher
 from app.models.user import User
 from app.models.session import Class, Session, SessionStudent
 from app.models.invitation import ClassTeacher
@@ -33,6 +34,7 @@ from app.models.teacherbot_share_link import (
     TeacherbotShareLink, TeacherbotShareConversation, TeacherbotShareMessage
 )
 from app.schemas.teacherbot import (
+    BotAvatarAppearance, BotAvatarStyle, BotAvatarStyleRequest,
     TeacherbotCreate, TeacherbotUpdate, TeacherbotResponse, TeacherbotListResponse,
     TeacherbotPublishRequest, TeacherbotPublicationResponse,
     TeacherbotConversationCreate, TeacherbotConversationResponse, TeacherbotConversationWithDetails,
@@ -59,6 +61,7 @@ from app.services.web_search_service import augment_chat_messages_with_urls
 from app.services.ui_language import apply_output_language_instruction, resolve_ui_language
 from app.services.bot_prompt import bot_temperature, finalize_bot_prompt
 from app.services.teacherbot_escape_room import answers_match, generate_plan, judge_semantic_answer, public_state
+from app.services.bot_avatar_assets import require_owned_avatar
 from app.api.v1.endpoints.stt import transcribe_with_whisper
 from app.models.rag import RAGDocument
 from app.models.enums import DocumentStatus, Scope
@@ -304,6 +307,9 @@ async def list_teacherbots(
             synopsis=bot.synopsis,
             icon=bot.icon,
             color=bot.color,
+            avatar_style=bot.avatar_style,
+            enable_live_voice=bot.enable_live_voice,
+            enable_inquiry=bot.enable_inquiry,
             status=bot.status.value,
             is_proactive=bot.is_proactive,
             enable_reporting=bot.enable_reporting,
@@ -388,7 +394,8 @@ async def list_shared_teacherbots(
         mine = [c for c in classes.get(bot.id, []) if c["id"] in class_ids]
         author = authors.get(bot.teacher_id)
         out.append(TeacherbotListResponse(
-            id=bot.id, name=bot.name, synopsis=bot.synopsis, icon=bot.icon, color=bot.color, status=bot.status.value,
+            id=bot.id, name=bot.name, synopsis=bot.synopsis, icon=bot.icon, color=bot.color, status=bot.status.value, avatar_style=bot.avatar_style,
+            enable_live_voice=bot.enable_live_voice, enable_inquiry=bot.enable_inquiry,
             is_proactive=bot.is_proactive, enable_reporting=bot.enable_reporting, enable_escape_room=bot.enable_escape_room,
             created_at=bot.created_at, updated_at=bot.updated_at, publication_count=len(mine), conversation_count=0,
             classes=mine, shared_by=(f"{author.first_name or ''} {author.last_name or ''}".strip() or author.email) if author else None,
@@ -403,6 +410,7 @@ async def create_teacherbot(
     teacher: Annotated[User, Depends(get_current_teacher)],
 ):
     """Create a new teacherbot"""
+    await require_owned_avatar(db, request.avatar_style, teacher.tenant_id, teacher_id=teacher.id)
     bot = Teacherbot(
         tenant_id=teacher.tenant_id,
         teacher_id=teacher.id,
@@ -411,10 +419,12 @@ async def create_teacherbot(
         description=request.description,
         icon=request.icon,
         color=request.color,
+        avatar_style=request.avatar_style.model_dump(mode="json") if request.avatar_style else None,
         system_prompt=request.system_prompt,
         is_proactive=request.is_proactive,
         proactive_message=request.proactive_message,
         enable_live_voice=request.enable_live_voice or request.enable_inquiry,
+        live_voice_settings=request.live_voice_settings.model_dump() if request.live_voice_settings else None,
         enable_inquiry=request.enable_inquiry,
         inquiry_config=request.inquiry_config.model_dump() if request.inquiry_config else None,
         enable_escape_room=request.enable_escape_room,
@@ -478,6 +488,9 @@ async def update_teacherbot(
         bot.icon = request.icon
     if request.color is not None:
         bot.color = request.color
+    if "avatar_style" in request.model_fields_set:
+        await require_owned_avatar(db, request.avatar_style, teacher.tenant_id, teacher_id=teacher.id)
+        bot.avatar_style = request.avatar_style.model_dump(mode="json") if request.avatar_style else None
     if request.system_prompt is not None:
         bot.system_prompt = request.system_prompt
     if request.is_proactive is not None:
@@ -486,6 +499,8 @@ async def update_teacherbot(
         bot.proactive_message = request.proactive_message
     if request.enable_live_voice is not None:
         bot.enable_live_voice = request.enable_live_voice
+    if "live_voice_settings" in request.model_fields_set:
+        bot.live_voice_settings = request.live_voice_settings.model_dump() if request.live_voice_settings else None
     if request.enable_inquiry is not None:
         bot.enable_inquiry = request.enable_inquiry
         if request.enable_inquiry:
@@ -1378,6 +1393,76 @@ async def _student_credit_context(db: AsyncSession, student: SessionStudent):
     return row
 
 
+@router.post("/bot-avatar/style", response_model=BotAvatarStyle)
+async def style_bot_avatar(
+    body: BotAvatarStyleRequest,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    auth: Annotated[StudentOrTeacher, Depends(get_student_or_teacher)],
+):
+    if auth.is_student:
+        student = auth.student
+        session, cls = await _student_credit_context(db, student)
+        tenant_id = student.tenant_id
+        credit_scope = {"teacher_id": cls.teacher_id, "class_id": cls.id, "session_id": session.id, "student_id": student.id}
+    else:
+        tenant_id = auth.teacher.tenant_id
+        credit_scope = {"teacher_id": auth.teacher.id}
+
+    if not await credit_service.check_availability(db, tenant_id, 0.002, **credit_scope):
+        raise HTTPException(402, "Credit limit exceeded")
+
+    provider, model = model_roles.pair_for("chat.fast")
+    current = body.current.model_dump(exclude={"model_id"})
+    anthropic_options = None
+    if provider == "anthropic":
+        from app.services.visual_comprehension import _thinking_off
+
+        output_config = {"format": {"type": "json_schema", "schema": transform_schema(BotAvatarAppearance)}}
+        if model.startswith(("claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5")):
+            output_config["effort"] = "low"
+        anthropic_options = {"output_config": output_config, **_thinking_off(model)}
+    try:
+        result = await llm_service.generate(
+            messages=[{"role": "user", "content": json.dumps({"current": current, "instructions": body.instructions}, ensure_ascii=False)}],
+            system_prompt=(
+                "Restyle a stylised humanoid toy with an existing rig. Return only a JSON object with the properties "
+                "that should change in response to the user's visual request. Use #RRGGBB for body_color, accent_color "
+                "and eye_color. Choose mascot from robot, fox, alien; head from rounded, square, helmet; build from standard, compact, slender; "
+                "finish from matte, plastic, metal. The accessories array can contain up to three distinct items "
+                "from antenna, visor, headphones, scarf, backpack. Preserve the existing style for unspecified "
+                "features. Interpret references as visual inspiration for a friendly non-human character. "
+                "Never return descriptions, names, URLs, code or keys outside this list."
+            ),
+            provider=provider, model=model, temperature=0.25, max_tokens=1024, allow_web_search=False,
+            anthropic_options=anthropic_options,
+        )
+    except Exception as exc:
+        logger.warning("Avatar style generation failed for provider %s (%s)", provider, type(exc).__name__)
+        raise HTTPException(502, "Impossibile elaborare lo stile dell’avatar. Riprova.") from exc
+
+    cost = credit_service.calculate_cost_for_model(result.provider, result.model, result.prompt_tokens, result.completion_tokens)
+    await credit_service.track_usage(
+        db, tenant_id, result.provider, result.model, cost,
+        enrich_usage_with_environmental_impact(
+            {"type": "bot_avatar_style", "prompt_tokens": result.prompt_tokens, "completion_tokens": result.completion_tokens},
+            provider=result.provider, model=result.model,
+        ),
+        **credit_scope,
+    )
+
+    try:
+        changes = extract_json(result.content)
+        if not isinstance(changes, dict):
+            raise ValueError("Expected an object")
+        appearance = BotAvatarAppearance.model_validate({**current, **changes})
+        style = BotAvatarStyle(**appearance.model_dump(), model_id=body.current.model_id)
+        style.accessories = list(dict.fromkeys(style.accessories))
+        return style
+    except ValueError as exc:
+        logger.warning("Avatar style output failed validation for %s/%s (%s)", result.provider, result.model, type(exc).__name__)
+        raise HTTPException(502, "Impossibile interpretare lo stile dell’avatar. Riformula la descrizione.") from exc
+
+
 @router.get("/student/studentbots", response_model=list[TeacherbotListResponse])
 async def list_studentbots(
     db: Annotated[AsyncSession, Depends(get_db)],
@@ -1419,6 +1504,7 @@ async def create_studentbot(
     db: Annotated[AsyncSession, Depends(get_db)],
     student: Annotated[SessionStudent, Depends(get_current_student)],
 ):
+    await require_owned_avatar(db, request.avatar_style, student.tenant_id, student_id=student.id)
     bot = Teacherbot(
         tenant_id=student.tenant_id,
         teacher_id=None,
@@ -1428,10 +1514,12 @@ async def create_studentbot(
         description=request.description,
         icon=request.icon,
         color=request.color,
+        avatar_style=request.avatar_style.model_dump(mode="json") if request.avatar_style else None,
         system_prompt=request.system_prompt,
         is_proactive=request.is_proactive,
         proactive_message=request.proactive_message,
         enable_live_voice=request.enable_live_voice,
+        live_voice_settings=request.live_voice_settings.model_dump() if request.live_voice_settings else None,
         enable_reporting=False,
         report_prompt=None,
         llm_provider=request.llm_provider,
@@ -1469,8 +1557,13 @@ async def update_studentbot(
         value = getattr(request, field)
         if value is not None:
             setattr(bot, field, value)
+    if "avatar_style" in request.model_fields_set:
+        await require_owned_avatar(db, request.avatar_style, student.tenant_id, student_id=student.id)
+        bot.avatar_style = request.avatar_style.model_dump(mode="json") if request.avatar_style else None
     if request.llm_model is not None:
         bot.llm_model = normalize_llm_model(request.llm_provider or bot.llm_provider, request.llm_model)
+    if "live_voice_settings" in request.model_fields_set:
+        bot.live_voice_settings = request.live_voice_settings.model_dump() if request.live_voice_settings else None
     if request.status in (TeacherbotStatus.DRAFT.value, TeacherbotStatus.TESTING.value, TeacherbotStatus.ARCHIVED.value):
         bot.status = TeacherbotStatus(request.status)
     bot.enable_reporting = False
@@ -1692,6 +1785,7 @@ async def list_available_teacherbots(
             description=bot.description,
             icon=bot.icon,
             color=bot.color,
+            avatar_style=bot.avatar_style,
             is_proactive=bot.is_proactive,
             proactive_message=bot.proactive_message if bot.is_proactive else None,
             enable_live_voice=bot.enable_live_voice,

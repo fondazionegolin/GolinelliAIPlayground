@@ -5,6 +5,7 @@ import { tl } from '@/i18n/tl'
 
 interface ChatWelcomeProps {
   name: string
+  showIllustration?: boolean
   description?: string
   suggestedPrompts?: string[]
   onSelectPrompt: (prompt: string) => void
@@ -12,18 +13,19 @@ interface ChatWelcomeProps {
 }
 
 /** Shared first-conversation welcome for the student workspace and mobile chat. */
-export function ChatWelcome({ name, description, suggestedPrompts = [], onSelectPrompt, children }: ChatWelcomeProps) {
+export function ChatWelcome({ name, showIllustration = true, description, suggestedPrompts = [], onSelectPrompt, children }: ChatWelcomeProps) {
   return (
     <Card className="mx-auto w-full max-w-2xl p-5 sm:p-8" data-chat-welcome>
-      <SectionHeading
-        section="/teacher/teacherbots"
-        as="h2"
-        className="text-xl font-semibold tracking-tight text-[var(--text-primary)] sm:text-2xl"
-        subtitle={description || tl("Come posso aiutarti oggi?")}
-        subtitleClassName="mt-2 text-sm leading-relaxed text-[var(--text-secondary)]"
-      >
-        {tl("Ciao, sono")} {name}
-      </SectionHeading>
+        <SectionHeading
+          section="/teacher/teacherbots"
+          illustration={showIllustration ? undefined : false}
+          as="h2"
+          className="text-xl font-semibold tracking-tight text-[var(--text-primary)] sm:text-2xl"
+          subtitle={description || tl("Come posso aiutarti oggi?")}
+          subtitleClassName="mt-2 text-sm leading-relaxed text-[var(--text-secondary)]"
+        >
+          {tl("Ciao, sono")} {name}
+        </SectionHeading>
 
       {suggestedPrompts.length > 0 && (
         <div className="mt-7">
