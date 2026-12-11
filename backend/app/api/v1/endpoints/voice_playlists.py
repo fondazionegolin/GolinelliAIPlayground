@@ -371,7 +371,21 @@ async def set_session_playback(session_id: UUID, body: PlaybackWrite, db: Db, te
     playback.state = {"index": body.index, "position": body.position, "paused": body.paused,
         "updated_at": time.time(), "revision": str(uuid4()), "durations": durations}
     await db.commit()
+    await _announce_playback(session_id)
     return await playback_payload(db, playback)
+
+
+async def _announce_playback(session_id: UUID) -> None:
+    """Tell the session's clients to refetch now, so they can poll slowly the rest of the time."""
+    from app.realtime.gateway import sio
+
+    try:
+        await sio.emit("platform_change", {
+            "event_id": str(uuid4()), "entity": "session_playback", "action": "updated",
+            "entity_id": str(session_id), "session_id": str(session_id),
+        }, room=f"session:{session_id}")
+    except Exception as exc:  # a lost notification only delays clients until their next poll
+        print(f"[voice-lab] playback notify failed for {session_id}: {exc}")
 
 
 @router.get("/session-playback/{session_id}/tracks/{track_id}/content")

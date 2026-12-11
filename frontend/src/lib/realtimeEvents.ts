@@ -87,6 +87,7 @@ export function usePlatformRealtimeSync(queryClient: QueryClient) {
         window.dispatchEvent(new CustomEvent('golinelli:documents-refresh', { detail: payload }))
       }
       if (entity === 'board' || type === 'board_shared') invalidate(['student-shared-boards'])
+      if (entity === 'session_playback') invalidate(['class-playback'])
       if (entity === 'invitation' || type === 'collaboration_invitation' || type === 'school_invitation') {
         invalidate(['invitations'])
         invalidate(['classes'])

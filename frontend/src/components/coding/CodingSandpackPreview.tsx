@@ -388,7 +388,8 @@ const golinelliDev: any = golinelliDevice((op: string, payload: any, ms: number)
             if (stamp !== lastStamp) { lastStamp = stamp; callback(result ? result.value : null) }
           })
           .catch(() => {})
-          .finally(() => { if (!stopped) setTimeout(tick, Math.max(1000, options.intervalMs || 2000)) })
+          // Every open copy of the app polls: at least 3 s apart, and slow while the tab is hidden.
+          .finally(() => { if (!stopped) setTimeout(tick, document.hidden ? 30000 : Math.max(3000, options.intervalMs || 4000)) })
       }
       tick()
       return () => { stopped = true }

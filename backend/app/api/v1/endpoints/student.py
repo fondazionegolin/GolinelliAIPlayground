@@ -1,3 +1,4 @@
+import asyncio
 import json
 from fastapi import APIRouter, Depends, HTTPException, status, Query
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -15,6 +16,7 @@ from app.core.legal_documents import STUDENT_CONSENTS
 from app.models.credits import CreditLimit
 from app.models.credits import CreditTransaction
 from app.models.enums import LimitLevel, CreditTransactionType
+from app.services.avatar_service import normalize_avatar_input
 from app.services import task_answer_key
 from app.models.task import Task, TaskSubmission, TaskStatus, TaskType
 from app.models.document_draft import DocumentDraft
@@ -383,7 +385,9 @@ async def update_profile(
 ):
     """Update student profile (avatar, etc)"""
     if request.avatar_url is not None:
-        student.avatar_url = request.avatar_url
+        student.avatar_url = await asyncio.to_thread(
+            normalize_avatar_input, request.avatar_url, f"students/{student.id}"
+        )
     if request.ui_accent is not None:
         if request.ui_accent not in STUDENT_ACCENTS:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid ui_accent")

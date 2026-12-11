@@ -115,8 +115,9 @@ export function BackgroundAudioProvider({ children }: { children: ReactNode }) {
   const classQuery = useQuery({ queryKey: ['class-playback', identity, castSessionId, studentSession?.session_id || sessionId],
     queryFn: async () => (await voiceLabApi.sessionPlayback({ session_id: studentSession?.session_id || castSessionId || sessionId })).data,
     enabled: !!identity && (!!studentSession || !!sessionId || !!castSessionId), retry: false,
-    // Position is extrapolated from server_time, so a slow poll is enough; idle (no class audio) polls even less, hidden tabs not at all.
-    refetchInterval: q => document.hidden ? false : q.state.data ? 3000 : 10000, refetchIntervalInBackground: false })
+    // Changes arrive as a "session_playback" platform_change (socket) that invalidates this query;
+    // position is extrapolated from server_time, so the poll is only a fallback. Hidden tabs never poll.
+    refetchInterval: q => document.hidden ? false : q.state.data ? 15000 : 60000, refetchIntervalInBackground: false })
   const denied = [401, 403, 404].includes((classQuery.error as any)?.response?.status)
   const playback = denied ? null : classQuery.data || null
   const classActive = following && !!playback

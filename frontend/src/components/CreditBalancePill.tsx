@@ -110,14 +110,19 @@ export function CreditBalancePill({ audience, accentColor }: CreditBalancePillPr
       }
     }
 
+    // Every open page of every student polls this: keep it slow, skip hidden tabs,
+    // and refresh when the user comes back to the tab.
+    const refreshVisible = () => { if (!document.hidden) void loadBalance() }
     loadBalance()
-    const interval = window.setInterval(loadBalance, 15000)
+    const interval = window.setInterval(refreshVisible, 60000)
     window.addEventListener('focus', loadBalance)
+    document.addEventListener('visibilitychange', refreshVisible)
 
     return () => {
       mounted = false
       window.clearInterval(interval)
       window.removeEventListener('focus', loadBalance)
+      document.removeEventListener('visibilitychange', refreshVisible)
     }
   }, [audience, open])
 

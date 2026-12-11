@@ -12,7 +12,15 @@ import pytest
 
 STATELESS_MODULES = {
     "auth", "student", "ml_lab", "rag", "files", "admin_credits",
-    "teacher_memory", "alerts", "feedback", "privacy", "media",
+    "teacher_memory", "alerts", "feedback", "privacy", "media", "voice_playlists",
+}
+
+# Single routes of stateful modules checked to be plain DB access (no process state).
+STATELESS_ROUTES = {
+    "/api/v1/coding/projects/{project_id}/shared/{key}",
+    "/api/v1/coding/projects/{project_id}/shared/{key}/append",
+    "/api/v1/coding/projects/{project_id}/data",
+    "/api/v1/coding/projects/{project_id}/data/{key}",
 }
 
 
@@ -47,6 +55,6 @@ def test_pool_only_receives_stateless_routes():
         sample = re.sub(r"\{[^}]+\}", "x", route_path)
         upstream = next((up for regex, up in locations if regex.search(sample)), "api")
         module = endpoint.__module__.rsplit(".", 1)[-1]
-        if upstream == "api_pool" and module not in STATELESS_MODULES:
+        if upstream == "api_pool" and module not in STATELESS_MODULES and route_path not in STATELESS_ROUTES:
             misrouted.append(f"{route_path} ({module})")
     assert not misrouted, "stateful routes sent to the pool:\n" + "\n".join(sorted(set(misrouted)))

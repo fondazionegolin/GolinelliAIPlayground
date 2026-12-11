@@ -17,6 +17,7 @@ from app.models.chat import ChatRoom, ChatMessage
 from app.models.enums import ChatRoomType, SenderType
 from app.schemas.chat import ChatRoomResponse, ChatMessageCreate, ChatMessageResponse, DMRoomCreate, SessionMessageCreate
 from app.realtime.gateway import sio
+from app.services.avatar_service import safe_avatar_url
 
 
 def _decode_attachments(value):
@@ -142,7 +143,7 @@ async def get_session_messages(
         for student in result.scalars().all():
             nicknames[str(student.id)] = student.nickname
             if student.avatar_url:
-                avatars[str(student.id)] = student.avatar_url
+                avatars[str(student.id)] = safe_avatar_url(student.avatar_url)
             if student.ui_accent:
                 accents[str(student.id)] = student.ui_accent
     if teacher_ids:
@@ -152,7 +153,7 @@ async def get_session_messages(
         for teacher_user in result.scalars().all():
             nicknames[str(teacher_user.id)] = _teacher_display_name(teacher_user)
             if teacher_user.avatar_url:
-                avatars[str(teacher_user.id)] = teacher_user.avatar_url
+                avatars[str(teacher_user.id)] = safe_avatar_url(teacher_user.avatar_url)
             if teacher_user.ui_accent:
                 accents[str(teacher_user.id)] = teacher_user.ui_accent
     
@@ -240,7 +241,7 @@ async def send_session_message(
         sender_teacher_id = auth.teacher.id
         sender_student_id = None
         sender_name = _teacher_display_name(auth.teacher)
-        sender_avatar_url = auth.teacher.avatar_url
+        sender_avatar_url = safe_avatar_url(auth.teacher.avatar_url)
         sender_accent = auth.teacher.ui_accent
 
     owner_result = await db.execute(
@@ -310,7 +311,7 @@ async def send_session_message(
         "sender_type": sender_type.value,
         "sender_id": str(sender_student_id or sender_teacher_id),
         "sender_name": sender_name,
-        "sender_avatar_url": sender_avatar_url if not auth.is_student else auth.student.avatar_url,
+        "sender_avatar_url": sender_avatar_url if not auth.is_student else safe_avatar_url(auth.student.avatar_url),
         "sender_is_class_owner": bool(sender_teacher_id and sender_teacher_id == class_owner_id),
         "sender_accent": sender_accent,
         "text": request.text,

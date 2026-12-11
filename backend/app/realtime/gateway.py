@@ -7,6 +7,7 @@ from app.core.security import decode_token
 from app.core.config import settings
 from app.core.database import AsyncSessionLocal
 from sqlalchemy import select
+from app.services.avatar_service import safe_avatar_url
 from app.models.session import SessionStudent, Session, Class, SessionModule
 from app.models.invitation import ClassTeacher, SessionTeacher
 from app.models.user import User
@@ -401,8 +402,11 @@ async def connect(sid, environ, auth):
                     if student_obj.is_frozen:
                         print(f"[Gateway] Connection rejected: student {student_id} frozen")
                         return False
-                    if student_obj.avatar_url:
-                        student_avatars[student_id] = student_obj.avatar_url
+                    avatar = safe_avatar_url(student_obj.avatar_url)
+                    if avatar:
+                        student_avatars[student_id] = avatar
+                    else:
+                        student_avatars.pop(student_id, None)
                     if student_obj.ui_accent:
                         student_accents[student_id] = student_obj.ui_accent
         except Exception as e:
@@ -435,20 +439,24 @@ async def connect(sid, environ, auth):
         if subjective_observers.get(student_id):
             await _announce_observers(student_id, to=sid)
 
-        # Notify others in session
-        await sio.emit(
-            "presence_update",
-            {
-                "student_id": student_id,
-                "nickname": nickname,
-                "avatar_url": student_avatars.get(student_id),
-                "ui_accent": student_accents.get(student_id),
-                "status": "online",
-                "last_seen_at": datetime.now(timezone.utc).isoformat(),
-            },
-            room=f"session:{session_id}",
-            skip_sid=sid,
-        )
+        user.setdefault("presence_sessions", set()).add(session_id)
+
+        # Notify others in session, once per student: extra tabs and reconnects
+        # would otherwise rebroadcast to every socket of the session.
+        if not already_present:
+            await sio.emit(
+                "presence_update",
+                {
+                    "student_id": student_id,
+                    "nickname": nickname,
+                    "avatar_url": student_avatars.get(student_id),
+                    "ui_accent": student_accents.get(student_id),
+                    "status": "online",
+                    "last_seen_at": datetime.now(timezone.utc).isoformat(),
+                },
+                room=f"session:{session_id}",
+                skip_sid=sid,
+            )
 
         # Send the teacher notification only on the student's first connection,
         # so one "entrata" produces exactly one notification.
@@ -501,6 +509,15 @@ async def disconnect(sid):
                 subjective_observers.pop(user["id"], None)
             await _announce_observers(user["id"])
         return
+
+    # Teachers join sessions through join_session: drop their sids too, or the
+    # presence sets keep growing with dead sids for the lifetime of the process.
+    for joined_session_id in user.get("presence_sessions") or ():
+        sids = session_presence.get(joined_session_id)
+        if sids is not None:
+            sids.discard(sid)
+            if not sids:
+                session_presence.pop(joined_session_id, None)
 
     if user["type"] == "student":
         session_id = user["session_id"]
@@ -590,57 +607,55 @@ async def join_session(sid, data):
             "subjective_state": subjective_view_states.get(user["id"]),
         }
 
-    print(f"[Gateway] User {user.get('id')} ({user.get('type')}) joining session {session_id}")
     await sio.enter_room(sid, f"session:{session_id}")
-    
-    # Add to presence set
-    if session_id not in session_presence:
-        session_presence[session_id] = set()
-    session_presence[session_id].add(sid)
 
-    # Broadcast presence update for this user (Teacher or Student)
-    user_role = user.get("type", "student")
-    nickname = student_nicknames.get(user["id"], user.get("nickname", "Studente")) if user_role == "student" else "Docente"
-    avatar = student_avatars.get(user["id"]) if user_role == "student" else None
-    accent = student_accents.get(user["id"]) if user_role == "student" else teacher_accents.get(user["id"])
-    
-    await sio.emit(
-        "presence_update",
-        {
-            "student_id": user["id"],
-            "nickname": nickname,
-            "avatar_url": avatar,
-            "ui_accent": accent,
-            "status": "online",
-            "role": user_role
-        },
-        room=f"session:{session_id}",
-        skip_sid=sid,
+    # Clients call join_session again every refresh: only a sid that is new to the
+    # session, for a user with no other live sid there, is announced to the room.
+    sids = session_presence.setdefault(session_id, set())
+    first_join_of_sid = sid not in sids
+    user_already_present = any(
+        connected_users.get(s, {}).get("id") == user["id"] for s in sids if s != sid
     )
+    sids.add(sid)
+    user.setdefault("presence_sessions", set()).add(session_id)
+    if first_join_of_sid:
+        print(f"[Gateway] User {user.get('id')} ({user.get('type')}) joined session {session_id}, sids: {len(sids)}")
 
-    # Get current online users
-    online_users = []
-    if session_id in session_presence:
-        print(f"[Gateway] Session {session_id} has {len(session_presence[session_id])} connected sids")
-        for s in session_presence[session_id]:
-            u = connected_users.get(s)
-            if u:
-                role = u.get("type", "student")
-                user_info = {
-                    "student_id": u["id"],
-                    "nickname": student_nicknames.get(u["id"], u.get("nickname", "Studente")) if role == "student" else "Docente",
-                    "avatar_url": student_avatars.get(u["id"]) if role == "student" else None,
-                    "ui_accent": student_accents.get(u["id"]) if role == "student" else teacher_accents.get(u["id"]),
-                    "activity": user_activities.get(u["id"], {}) if role == "student" else None,
-                    "role": role
-                }
-                # Avoid duplicates if multiple sids for same user (simple check)
-                if not any(x['student_id'] == u['id'] for x in online_users):
-                    online_users.append(user_info)
-    else:
-        print(f"[Gateway] Session {session_id} has no presence entries yet")
+    user_role = user.get("type", "student")
+    if first_join_of_sid and not user_already_present:
+        nickname = student_nicknames.get(user["id"], user.get("nickname", "Studente")) if user_role == "student" else "Docente"
+        avatar = student_avatars.get(user["id"]) if user_role == "student" else None
+        accent = student_accents.get(user["id"]) if user_role == "student" else teacher_accents.get(user["id"])
+        await sio.emit(
+            "presence_update",
+            {
+                "student_id": user["id"],
+                "nickname": nickname,
+                "avatar_url": avatar,
+                "ui_accent": accent,
+                "status": "online",
+                "role": user_role
+            },
+            room=f"session:{session_id}",
+            skip_sid=sid,
+        )
 
-    print(f"[Gateway] Returning {len(online_users)} online users to {user.get('id')}")
+    # One entry per user, whatever the number of their sockets.
+    online_by_id: dict[str, dict] = {}
+    for s in sids:
+        u = connected_users.get(s)
+        if not u or u["id"] in online_by_id:
+            continue
+        role = u.get("type", "student")
+        online_by_id[u["id"]] = {
+            "student_id": u["id"],
+            "nickname": student_nicknames.get(u["id"], u.get("nickname", "Studente")) if role == "student" else "Docente",
+            "avatar_url": student_avatars.get(u["id"]) if role == "student" else None,
+            "ui_accent": student_accents.get(u["id"]) if role == "student" else teacher_accents.get(u["id"]),
+            "activity": user_activities.get(u["id"], {}) if role == "student" else None,
+            "role": role
+        }
+    online_users = list(online_by_id.values())
 
     return {
         "session_id": session_id,
@@ -838,7 +853,7 @@ async def chat_public_message(sid, data):
                 student_obj = result.scalar_one_or_none()
                 if student_obj:
                     sender_name = student_obj.nickname or sender_name
-                    sender_avatar_url = student_obj.avatar_url
+                    sender_avatar_url = safe_avatar_url(student_obj.avatar_url)
                     sender_accent = student_obj.ui_accent
                     student_nicknames[user["id"]] = sender_name
                     if sender_avatar_url:
@@ -857,7 +872,7 @@ async def chat_public_message(sid, data):
                 teacher_obj = result.scalar_one_or_none()
                 if teacher_obj:
                     sender_name = f"{teacher_obj.first_name or ''} {teacher_obj.last_name or ''}".strip() or teacher_obj.email or "Docente"
-                    sender_avatar_url = teacher_obj.avatar_url
+                    sender_avatar_url = safe_avatar_url(teacher_obj.avatar_url)
                     sender_accent = teacher_obj.ui_accent
                     if sender_accent:
                         teacher_accents[user["id"]] = sender_accent
@@ -975,7 +990,7 @@ async def chat_private_message(sid, data):
                 student_obj = result.scalar_one_or_none()
                 if student_obj:
                     sender_name = student_obj.nickname or sender_name
-                    sender_avatar_url = student_obj.avatar_url
+                    sender_avatar_url = safe_avatar_url(student_obj.avatar_url)
                     sender_accent = student_obj.ui_accent
                     student_nicknames[user["id"]] = sender_name
                     if sender_avatar_url:

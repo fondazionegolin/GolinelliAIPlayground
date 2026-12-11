@@ -54,8 +54,56 @@ type PublicChatCache = {
 }
 
 const PUBLIC_CHAT_CACHE = new Map<string, PublicChatCache>()
-/** Every socket currently owned by a mounted useSocket hook, oldest first. */
-const LIVE_SOCKETS = new Set<Socket>()
+/** How often a mounted hook asks the server for the session's online users. */
+const ONLINE_REFRESH_MS = 60_000
+
+/**
+ * One socket per tab and token, shared by every mounted useSocket hook (navbar, chat
+ * sidebar, floating chat...). One socket per hook multiplied the gateway's sockets,
+ * presence broadcasts and refreshes by the number of chat components on the page.
+ */
+const SHARED_SOCKETS = new Map<string, { socket: Socket; refs: number }>()
+
+function acquireSocket(token: string): Socket {
+  const entry = SHARED_SOCKETS.get(token)
+  // A socket closed on purpose (access revoked) is not reused: open a fresh one.
+  if (entry && entry.socket.active) {
+    entry.refs += 1
+    return entry.socket
+  }
+  const socket = io(window.location.origin, {
+    path: '/socket.io',
+    auth: { token },
+    // websocket first: much lower CPU than HTTP polling. Falls back to polling if blocked.
+    transports: ['websocket', 'polling'],
+    reconnection: true,
+    reconnectionAttempts: Infinity,
+    reconnectionDelay: 2000,
+    reconnectionDelayMax: 30000,
+    timeout: 20000,
+  })
+  // Hooks still holding a closed socket release it without touching this entry.
+  SHARED_SOCKETS.set(token, { socket, refs: 1 })
+  // Boards, cursors and "richiama qui" read the live socket from window.
+  ;(window as any).socket = socket
+  return socket
+}
+
+function releaseSocket(token: string, socket: Socket) {
+  const entry = SHARED_SOCKETS.get(token)
+  if (!entry || entry.socket !== socket) {
+    socket.disconnect()
+    return
+  }
+  entry.refs -= 1
+  if (entry.refs > 0) return
+  SHARED_SOCKETS.delete(token)
+  socket.disconnect()
+  if ((window as any).socket === socket) {
+    const next = [...SHARED_SOCKETS.values()].pop()
+    ;(window as any).socket = next ? next.socket : null
+  }
+}
 const CACHE_TTL_MS = 2 * 60 * 1000
 const DEFAULT_CHUNK_SIZE = 30
 const MAX_IN_MEMORY_MESSAGES = 300
@@ -275,37 +323,35 @@ export function useSocket(sessionId?: string): UseSocketReturn {
   useEffect(() => {
     if (!authToken) return
 
-    const socket = io(window.location.origin, {
-      path: '/socket.io',
-      auth: { token: authToken },
-      // websocket first: much lower CPU than HTTP polling. Falls back to polling if blocked.
-      transports: ['websocket', 'polling'],
-      reconnection: true,
-      reconnectionAttempts: Infinity,
-      reconnectionDelay: 2000,
-      reconnectionDelayMax: 30000,
-      timeout: 20000,
-    })
-
+    const socket = acquireSocket(authToken)
     socketRef.current = socket
-    LIVE_SOCKETS.add(socket)
-    ;(window as any).socket = socket
+
+    // The socket is shared: this hook removes only its own listeners on cleanup.
+    const listeners: Array<[string, (...args: any[]) => void]> = []
+    const on = (event: string, handler: (...args: any[]) => void) => {
+      socket.on(event, handler)
+      listeners.push([event, handler])
+    }
 
     let refreshInterval: NodeJS.Timeout | null = null
 
-    socket.on('connect', () => {
+    const handleConnect = () => {
       setConnected(true)
       if (sessionId) {
         refreshOnlineUsers(socket, sessionId)
+        if (refreshInterval) clearInterval(refreshInterval)
         refreshInterval = setInterval(() => {
           if (socket.connected && sessionId) {
             refreshOnlineUsers(socket, sessionId)
           }
-        }, 30000)
+        }, ONLINE_REFRESH_MS)
       }
-    })
+    }
+    on('connect', handleConnect)
+    // Another hook may have connected the shared socket already.
+    if (socket.connected) handleConnect()
 
-    socket.on('disconnect', () => {
+    on('disconnect', () => {
       setConnected(false)
       setOnlineUsers([])
       if (refreshInterval) {
@@ -314,17 +360,17 @@ export function useSocket(sessionId?: string): UseSocketReturn {
       }
     })
 
-    socket.on('connect_error', () => {
+    on('connect_error', () => {
       setConnected(false)
     })
 
-    socket.on('reconnect', () => {
+    on('reconnect', () => {
       if (sessionId) {
         refreshOnlineUsers(socket, sessionId)
       }
     })
 
-    socket.on('chat_message', (data: { room_type: string; message: ChatMessage; target_id?: string }) => {
+    on('chat_message', (data: { room_type: string; message: ChatMessage; target_id?: string }) => {
       publishRealtimeEvent('chat_message', data as unknown as Record<string, any>)
       const msg = {
         ...data.message,
@@ -388,7 +434,7 @@ export function useSocket(sessionId?: string): UseSocketReturn {
       }
     })
 
-    socket.on('presence_update', (data: { student_id: string; status: string; nickname?: string; avatar_url?: string }) => {
+    on('presence_update', (data: { student_id: string; status: string; nickname?: string; avatar_url?: string }) => {
       if (data.status === 'online') {
         setOnlineUsers(prev => {
           const existing = prev.find(u => u.student_id === data.student_id)
@@ -405,7 +451,7 @@ export function useSocket(sessionId?: string): UseSocketReturn {
       }
     })
 
-    socket.on('activity_update', (data: { student_id: string; module_key?: string; step?: string }) => {
+    on('activity_update', (data: { student_id: string; module_key?: string; step?: string }) => {
       // Batch activity updates: accumulate for 150ms then flush in one setState
       pendingActivityUpdatesRef.current.set(data.student_id, { module_key: data.module_key, step: data.step })
       if (activityFlushTimerRef.current) clearTimeout(activityFlushTimerRef.current)
@@ -420,14 +466,14 @@ export function useSocket(sessionId?: string): UseSocketReturn {
       }, 150)
     })
 
-    socket.on('module_toggled', (data: { module_key: string; is_enabled: boolean }) => {
+    on('module_toggled', (data: { module_key: string; is_enabled: boolean }) => {
       publishRealtimeEvent('module_toggled', data)
       if (studentToken && data.module_key === 'chat' && !data.is_enabled) {
         window.dispatchEvent(new CustomEvent('studentPrivateChatDisabled', { detail: data }))
       }
     })
 
-    socket.on('task_published', (data: { task_id: string; title: string; task_type: string }) => {
+    on('task_published', (data: { task_id: string; title: string; task_type: string }) => {
       publishRealtimeEvent('task_published', data)
       window.dispatchEvent(new CustomEvent('student-task-published', { detail: data }))
       const notification: ChatMessage = {
@@ -445,7 +491,7 @@ export function useSocket(sessionId?: string): UseSocketReturn {
       setNotifications(prev => [...prev, notification])
     })
 
-    socket.on('task_correction', (data: { task_id: string; submission_id: string; student_id: string }) => {
+    on('task_correction', (data: { task_id: string; submission_id: string; student_id: string }) => {
       if (!studentToken || data.student_id !== currentUserIdRef.current) return
       publishRealtimeEvent('task_correction', data)
       const notification: ChatMessage = {
@@ -464,7 +510,7 @@ export function useSocket(sessionId?: string): UseSocketReturn {
       window.dispatchEvent(new CustomEvent('student-task-correction', { detail: data }))
     })
 
-    socket.on('task_feedback_published', (data: { task_id: string; submission_id: string; student_id: string }) => {
+    on('task_feedback_published', (data: { task_id: string; submission_id: string; student_id: string }) => {
       if (!studentToken || data.student_id !== currentUserIdRef.current) return
       publishRealtimeEvent('task_feedback_published', data)
       const notification: ChatMessage = {
@@ -483,7 +529,7 @@ export function useSocket(sessionId?: string): UseSocketReturn {
       window.dispatchEvent(new CustomEvent('student-task-feedback', { detail: data }))
     })
 
-    socket.on('document_uploaded', (data: { document_id: string; filename: string }) => {
+    on('document_uploaded', (data: { document_id: string; filename: string }) => {
       publishRealtimeEvent('document_uploaded', data)
       const notification: ChatMessage = {
         id: `notif-${Date.now()}`,
@@ -500,7 +546,7 @@ export function useSocket(sessionId?: string): UseSocketReturn {
       setNotifications(prev => [...prev, notification])
     })
 
-    socket.on('task_submission', (data: { task_id: string; task_title: string; student_id: string; student_name: string; submission_id: string }) => {
+    on('task_submission', (data: { task_id: string; task_title: string; student_id: string; student_name: string; submission_id: string }) => {
       publishRealtimeEvent('task_submission', data)
       const notification: ChatMessage = {
         id: `notif-${Date.now()}`,
@@ -517,7 +563,7 @@ export function useSocket(sessionId?: string): UseSocketReturn {
       setNotifications(prev => [...prev, notification])
     })
 
-    socket.on('user_frozen', (data: { student_id: string; reason: string }) => {
+    on('user_frozen', (data: { student_id: string; reason: string }) => {
       const notification: ChatMessage = {
         id: `notif-${Date.now()}`,
         sender_type: 'TEACHER',
@@ -531,7 +577,7 @@ export function useSocket(sessionId?: string): UseSocketReturn {
       setNotifications(prev => [...prev, notification])
     })
 
-    socket.on('teacher_notification', (data: { type: string; nickname: string; message: string; preview?: string; timestamp: string }) => {
+    on('teacher_notification', (data: { type: string; nickname: string; message: string; preview?: string; timestamp: string }) => {
       publishRealtimeEvent(data.type || 'teacher_notification', data)
       const notification: ChatMessage = {
         id: `teacher-notif-${Date.now()}-${Math.random()}`,
@@ -547,51 +593,51 @@ export function useSocket(sessionId?: string): UseSocketReturn {
       setNotifications(prev => [...prev, notification])
     })
 
-    socket.on('platform_change', (data: Record<string, any>) => {
+    on('platform_change', (data: Record<string, any>) => {
       publishRealtimeEvent('platform_change', data)
     })
 
-    socket.on('session_status_changed', (data: Record<string, any>) => {
+    on('session_status_changed', (data: Record<string, any>) => {
       publishRealtimeEvent('session_status_changed', data)
     })
 
-    socket.on('board_shared', (data: Record<string, any>) => {
+    on('board_shared', (data: Record<string, any>) => {
       publishRealtimeEvent('board_shared', data)
     })
 
-    socket.on('coding_project_invite', (data: Record<string, any>) => {
+    on('coding_project_invite', (data: Record<string, any>) => {
       publishRealtimeEvent('coding_project_invite', data)
     })
 
-    socket.on('coding_pr_opened', (data: Record<string, any>) => {
+    on('coding_pr_opened', (data: Record<string, any>) => {
       publishRealtimeEvent('coding_pr_opened', data)
     })
 
-    socket.on('coding_pr_updated', (data: Record<string, any>) => {
+    on('coding_pr_updated', (data: Record<string, any>) => {
       publishRealtimeEvent('coding_pr_updated', data)
     })
 
-    socket.on('coding_collaborator_update', (data: Record<string, any>) => {
+    on('coding_collaborator_update', (data: Record<string, any>) => {
       publishRealtimeEvent('coding_collaborator_update', data)
     })
 
-    socket.on('calendar_reminder', (data: Record<string, any>) => {
+    on('calendar_reminder', (data: Record<string, any>) => {
       publishRealtimeEvent('calendar_reminder', data)
     })
 
-    socket.on('calendar_changed', (data: Record<string, any>) => {
+    on('calendar_changed', (data: Record<string, any>) => {
       publishRealtimeEvent('calendar_changed', data)
     })
 
-    socket.on('share_chat_invite', (data: Record<string, any>) => {
+    on('share_chat_invite', (data: Record<string, any>) => {
       publishRealtimeEvent('share_chat_invite', data)
     })
 
-    socket.on('share_chat_mention', (data: Record<string, any>) => {
+    on('share_chat_mention', (data: Record<string, any>) => {
       publishRealtimeEvent('share_chat_mention', data)
     })
 
-    socket.on('session_access_revoked', (data: { status: string; reason: string; session_id: string }) => {
+    on('session_access_revoked', (data: { status: string; reason: string; session_id: string }) => {
       if (studentToken) {
         window.dispatchEvent(new CustomEvent('studentSessionAccessRevoked', { detail: data }))
       }
@@ -602,12 +648,9 @@ export function useSocket(sessionId?: string): UseSocketReturn {
       if (refreshInterval) {
         clearInterval(refreshInterval)
       }
-      socket.disconnect()
+      for (const [event, handler] of listeners) socket.off(event, handler)
       socketRef.current = null
-      LIVE_SOCKETS.delete(socket)
-      // Several hooks own a socket at once (navbar, chat, floating chat): when one goes away the shared
-      // reference must move to one that is still alive, never to null (boards, cursors and "richiama qui" use it).
-      if ((window as any).socket === socket) (window as any).socket = [...LIVE_SOCKETS].pop() || null
+      releaseSocket(authToken, socket)
     }
   }, [authToken, sessionId, refreshOnlineUsers, updatePublicCache])
 

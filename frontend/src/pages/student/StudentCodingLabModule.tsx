@@ -934,9 +934,11 @@ export default function StudentCodingLabModule({ sessionId, sharedProject, isTea
 
   useEffect(() => {
     if (!selectedProjectId || isFork) return
+    // Commit requests are rare: a slow poll, skipped while the tab is hidden, keeps a class
+    // of open projects from hammering the gateway.
     const interval = window.setInterval(() => {
-      loadProjectCommits(selectedProjectId)
-    }, 8000)
+      if (!document.hidden) loadProjectCommits(selectedProjectId)
+    }, 30000)
     return () => window.clearInterval(interval)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedProjectId, isFork])
@@ -944,8 +946,8 @@ export default function StudentCodingLabModule({ sessionId, sharedProject, isTea
   useEffect(() => {
     if (!selectedProjectId || !isFork) return
     const interval = window.setInterval(() => {
-      loadUpstreamStatus(selectedProjectId)
-    }, 10000)
+      if (!document.hidden) loadUpstreamStatus(selectedProjectId)
+    }, 30000)
     return () => window.clearInterval(interval)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedProjectId, isFork])

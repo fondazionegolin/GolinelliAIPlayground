@@ -7855,9 +7855,13 @@ async def list_project_commits(
     actor: Annotated[StudentOrTeacher, Depends(get_student_or_teacher)],
 ):
     project = await _get_accessible_project(db, actor, project_id)
+    # Filter in SQL: the project's chat history can be large and this route is polled.
     result = await db.execute(
         select(CodingMessage)
-        .where(CodingMessage.project_id == project.id)
+        .where(
+            CodingMessage.project_id == project.id,
+            CodingMessage.metadata_json["kind"].astext == "commit_request",
+        )
         .order_by(CodingMessage.created_at.desc())
     )
     commits = []

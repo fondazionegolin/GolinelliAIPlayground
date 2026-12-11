@@ -38,6 +38,7 @@ from app.models.document_draft import DocumentDraft, DocumentDraftVersion
 from app.models.session_canvas import SessionCanvas, normalize_canvas_key
 from app.schemas.document_draft import DocumentDraftCreate, DocumentDraftUpdate
 from app.schemas.support_chat import SupportChatSettings, SupportChatSettingsResponse, SupportChatSettingsUpdate
+from app.services.avatar_service import normalize_avatar_input, store_avatar_image
 from app.services.bot_avatar_assets import require_owned_avatar
 from app.realtime.gateway import sio
 from app.schemas.session import (
@@ -387,7 +388,9 @@ async def update_profile(
     if request.institution is not None:
         teacher.institution = request.institution
     if request.avatar_url is not None:
-        teacher.avatar_url = request.avatar_url
+        teacher.avatar_url = await asyncio.to_thread(
+            normalize_avatar_input, request.avatar_url, f"teachers/{teacher.id}"
+        )
     if request.ui_accent is not None:
         if request.ui_accent not in TEACHER_ACCENTS:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid ui_accent")
@@ -423,13 +426,7 @@ async def upload_avatar(
     if len(data) > 2 * 1024 * 1024:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Image must be under 2MB")
 
-    ext = (file.filename or 'avatar.jpg').rsplit('.', 1)[-1].lower()
-    if ext not in ('jpg', 'jpeg', 'png', 'webp', 'gif'):
-        ext = 'jpg'
-    storage_key = f"avatars/{teacher.id}.{ext}"
-    storage_service.upload_file(storage_key, data, file.content_type or 'image/jpeg')
-
-    avatar_url = f"/api/v1/media/avatar/{storage_key}"
+    avatar_url = await asyncio.to_thread(store_avatar_image, data, f"teachers/{teacher.id}")
     teacher.avatar_url = avatar_url
     await db.commit()
     return {"avatar_url": avatar_url}
