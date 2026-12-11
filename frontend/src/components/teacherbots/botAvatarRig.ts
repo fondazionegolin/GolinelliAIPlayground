@@ -172,9 +172,9 @@ export function createBotAvatarRig() {
       elbow.rotation.z = THREE.MathUtils.lerp(elbow.rotation.z, arm.elbowZ, blend)
       if (gentle) {
         const subtle = liveConversationMotion(mode, time, loudness).arm(side)
-        upper.rotation.x = THREE.MathUtils.lerp(upper.rotation.x, arm.upperX + subtle.x, blend)
-        upper.rotation.z = THREE.MathUtils.lerp(upper.rotation.z, arm.upperZ + subtle.z, blend)
-        elbow.rotation.x = THREE.MathUtils.lerp(elbow.rotation.x, arm.elbowX + subtle.elbow, blend)
+        upper.rotation.x = THREE.MathUtils.lerp(upper.rotation.x, (mode === 'listening' ? 0 : arm.upperX) + subtle.x, blend)
+        upper.rotation.z = THREE.MathUtils.lerp(upper.rotation.z, (mode === 'listening' ? 0 : arm.upperZ) + subtle.z, blend)
+        elbow.rotation.x = THREE.MathUtils.lerp(elbow.rotation.x, (mode === 'listening' ? 0 : arm.elbowX) + subtle.elbow, blend)
       }
     }
     for (const { side, leg, knee } of legs) {
@@ -321,7 +321,57 @@ export function createAvatarProps() {
   const tip = part(brush, cylinder, paints[0], [.05, .09, .05], [0, -.22, 0])
   brush.rotation.set(.5, 0, .5)
 
+  const chalkboard = joint(root, [1.05, 1.65, .55])
+  chalkboard.rotation.y = -.45
+  const boardGreen = new THREE.MeshStandardMaterial({ color: '#315b50', roughness: .9 })
+  part(chalkboard, box, wood, [1.05, .86, .08], origin)
+  part(chalkboard, box, boardGreen, [.96, .77, .025], [0, 0, .05])
+  const chalkLines = Array.from({ length: 4 }, (_, row) => {
+    const line = joint(chalkboard, [-.38, .25 - row * .16, .07])
+    part(line, box, paper, [.55 - row * .06, .018, .012], [.27, 0, 0])
+    return line
+  })
+  const chalk = joint(root, origin)
+  part(chalk, cylinder, paper, [.035, .16, .035], origin)
+  chalk.rotation.z = .6
+
+  const laboratory = joint(desk, origin)
+  const liquidBlue = new THREE.MeshStandardMaterial({ color: '#46bbcb', roughness: .3 })
+  const liquidPink = new THREE.MeshStandardMaterial({ color: '#e85c8d', roughness: .3 })
+  part(laboratory, cylinder, liquidBlue, [.20, .26, .20], [-.25, .18, 0])
+  part(laboratory, cylinder, paper, [.23, .035, .23], [-.25, .32, 0])
+  part(laboratory, cylinder, liquidPink, [.18, .18, .18], [.18, .14, .02])
+  const bubbles = Array.from({ length: 3 }, () => part(laboratory, sphere, liquidBlue, [.06, .06, .06], origin))
+  const flask = joint(root, origin)
+  part(flask, sphere, liquidPink, [.20, .24, .20], origin)
+  part(flask, cylinder, paper, [.08, .16, .08], [0, .15, 0])
+
+  const artwork = joint(root, [1.05, 1.65, .55])
+  artwork.rotation.y = -.45
+  part(artwork, box, wood, [1.00, .82, .06], origin)
+  part(artwork, box, paper, [.92, .74, .02], [0, 0, .04])
+  part(artwork, sphere, paints[0], [.36, .36, .025], [-.18, .09, .06])
+  const artStripe = part(artwork, box, paints[1], [.57, .12, .02], [.12, -.15, .06])
+  artStripe.rotation.z = .45
+  part(artwork, sphere, paints[2], [.20, .20, .025], [.22, .18, .07])
+
   function show(activity: AvatarActivity | null, hand: THREE.Object3D, time: number) {
+    chalkboard.visible = chalk.visible = activity === 'blackboard'
+    artwork.visible = activity === 'art'
+    laboratory.visible = flask.visible = activity === 'chemistry'
+    if (chalk.visible) {
+      hand.getWorldPosition(chalk.position)
+      for (const [index, line] of chalkLines.entries()) line.scale.x = THREE.MathUtils.clamp((time - index * 1.2) * 1.2, .001, 1)
+    }
+    if (flask.visible) {
+      hand.getWorldPosition(flask.position)
+      flask.rotation.z = .25 + .2 * Math.sin(time * 1.2)
+      for (const [index, bubble] of bubbles.entries()) {
+        const rise = (time * .45 + index / bubbles.length) % 1
+        bubble.position.set(-.25 + .05 * Math.sin(rise * 5 + index), .34 + rise * .28, 0)
+        bubble.scale.setScalar(Math.sin(rise * Math.PI))
+      }
+    }
     clipboard.visible = activity === 'quiz'
     easel.visible = brush.visible = activity === 'paint'
     if (clipboard.visible) {
@@ -336,7 +386,7 @@ export function createAvatarProps() {
       tip.material = paints[Math.floor(time / 1.4) % paints.length]
       for (const [index, stroke] of strokes.entries()) stroke.scale.x = THREE.MathUtils.clamp((time - .4 - .7 * index) * 1.6, .001, 1)
     }
-    desk.visible = activity === 'computer' || activity === 'notes' || activity === 'coffee'
+    desk.visible = activity === 'computer' || activity === 'notes' || activity === 'coffee' || activity === 'chemistry'
     laptop.visible = activity === 'computer'
     notepad.visible = pen.visible = activity === 'notes'
     cup.visible = pot.visible = activity === 'coffee'
@@ -397,6 +447,6 @@ export function createAvatarProps() {
 
   return { root, show, dispose: () => {
     for (const geometry of [box, sphere, cylinder, handle]) geometry.dispose()
-    for (const material of [dark, wood, grain, paper, screen, gold, porcelain, coffee, steam, silver, accent, ...paints]) material.dispose()
+    for (const material of [dark, wood, grain, paper, screen, gold, porcelain, coffee, steam, silver, accent, boardGreen, liquidBlue, liquidPink, ...paints]) material.dispose()
   } }
 }

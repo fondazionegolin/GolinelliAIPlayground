@@ -142,6 +142,7 @@ export default function UnifiedMeshyLab({ sessionId, student = false }: Props) {
     let value = actualModel === 'meshy-6-lite' || actualModel === 'meshy-t2' ? 5 : 20
     if (reference && options.should_texture) value += options.texture_resolution === '8k' ? 15 : 10
     if (asAvatar && !reference) value += 10
+    if (asAvatar) value += 18 // rig check, rig and up to four animation clips
     if (options.geometry_resolution !== 'standard') value += 5
     return value
   })()
@@ -208,7 +209,8 @@ export default function UnifiedMeshyLab({ sessionId, student = false }: Props) {
         image_data: reference?.base64,
         image_mime: reference?.mime,
         as_avatar: asAvatar,
-        options,
+        options: asAvatar ? { ...options, target_polycount: 10000, topology: 'triangle',
+          should_remesh: options.model_type === 'standard', pose_mode: options.pose_mode || 't-pose' } : options,
       })
       setTaskId(response.data.task_id)
       setTaskType(response.data.task_type)
@@ -423,12 +425,11 @@ export default function UnifiedMeshyLab({ sessionId, student = false }: Props) {
             <div className="mt-4 flex items-center justify-between gap-3 rounded-[var(--control-radius)] bg-[var(--ds-well)] px-4 py-3">
               <div>
                 <span id="meshy-avatar-label" className="text-sm font-semibold text-[var(--text-primary)]">{tl('Avatar per chatbot')}</span>
-                <p className="text-xs text-[var(--text-secondary)]">{tl('Salva automaticamente il modello nella tua libreria avatar.')}</p>
+                <p className="text-xs text-[var(--text-secondary)]">{tl('Genera a circa 10.000 poligoni, applica rig e animazioni e salva nella libreria avatar.')}</p>
               </div>
               <Switch role="switch" aria-labelledby="meshy-avatar-label" checked={asAvatar} disabled={isRunning}
                 onCheckedChange={checked => {
                   setAsAvatar(checked)
-                  if (checked && options.model_type === 'standard') setOption('should_remesh', true)
                 }} />
             </div>
             <details className="group mt-4 rounded-xl border border-slate-200 bg-slate-50/70">
@@ -472,7 +473,7 @@ export default function UnifiedMeshyLab({ sessionId, student = false }: Props) {
                   <Check label={tl("Ottimizza immagine")} checked={options.image_enhancement} onChange={value => setOption('image_enhancement', value)} />
                 </>}
 
-                {options.model_type === 'standard' ? <>
+                {asAvatar ? <p className="text-xs text-[var(--text-secondary)] sm:col-span-2">{tl('Per gli avatar: circa 10.000 poligoni, topologia triangolare e rig automatico.')}</p> : options.model_type === 'standard' ? <>
                   <Check label="Remesh" checked={options.should_remesh} onChange={value => setOption('should_remesh', value)} />
                   {options.should_remesh && <>
                     <Field label={tl("Topologia")}><select value={options.topology} onChange={event => setOption('topology', event.target.value as MeshyGenerationOptions['topology'])} className={INPUT_CLASS}><option value="triangle">{tl("Triangoli")}</option><option value="quad">Quad-dominant</option></select></Field>
@@ -498,7 +499,7 @@ export default function UnifiedMeshyLab({ sessionId, student = false }: Props) {
 
             {error && <div className="mt-4 flex gap-2 rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm font-semibold text-rose-700"><AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />{error}</div>}
             <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
-              <p className="text-xs font-semibold text-slate-500">{tl("Costo Meshy stimato:")} <span className="font-semibold text-slate-800">{estimatedCredits} {tl("crediti")}</span></p>
+              <p className="text-xs font-semibold text-slate-500">{tl(asAvatar ? 'Costo Meshy stimato (fino a):' : 'Costo Meshy stimato:')} <span className="font-semibold text-slate-800">{estimatedCredits} {tl("crediti")}</span></p>
               <Button onClick={generate} disabled={isRunning || (!prompt.trim() && !reference)} tone="accent" surface="solid" density="default">
                 {isRunning ? <Loader2 className="animate-spin" /> : <Sparkles />}{tl(isRunning ? 'Generazione…' : asAvatar ? 'Genera avatar 3D' : 'Genera modello 3D')}
               </Button>

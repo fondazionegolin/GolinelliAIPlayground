@@ -12,7 +12,7 @@ export const CLIP_ACTS = [
   'hello', 'dance', 'sway', 'cheer', 'victory', 'agree', 'think', 'shrug', 'bow', 'phone', 'explain', 'present',
   'passion', 'tada', 'thumbs', 'jump', 'search', 'angry',
 ] as const
-export const SCENE_ACTS = ['write', 'read', 'paint', 'type', 'quiz', 'coffee', 'music', 'sing'] as const
+export const SCENE_ACTS = ['write', 'read', 'paint', 'type', 'quiz', 'coffee', 'music', 'sing', 'blackboard', 'chemistry', 'art'] as const
 export type AvatarAct = typeof CLIP_ACTS[number] | typeof SCENE_ACTS[number]
 
 export interface AvatarCue {
@@ -27,6 +27,7 @@ export interface AvatarCue {
 /** Procedural scene (with props) of an act, also the fallback of clip acts on rigs without the library. */
 export function sceneFor(act: AvatarAct | null, hasClips: boolean): AvatarActivity | null {
   switch (act) {
+    case 'blackboard': case 'chemistry': case 'art': return act
     case 'write': return 'notes'
     case 'read': return 'reading'
     case 'type': return 'computer'
@@ -47,7 +48,6 @@ export const cue = (act: AvatarAct | null, emotion: AvatarEmotion | null = null,
   ({ act, emotion, loop, key: ++counter })
 
 const RULES: [RegExp, AvatarAct | null, AvatarEmotion | null, boolean?][] = [
-  [/\b(ball[ai]|balliamo|balletto|danza|dance|dancing)\b/i, 'dance', 'happy', true],
   [/\b(salta|saltella|jump)\b/i, 'jump', 'happy'],
   [/\b(esulta|festeggi|evviva|urr[àa]|hurray|celebrat)/i, 'victory', 'laugh'],
   [/\b(ciao|salve|buongiorno|buonasera|buondì|hey|hello|hi)\b/i, 'hello', 'happy'],
@@ -63,6 +63,9 @@ const RULES: [RegExp, AvatarAct | null, AvatarEmotion | null, boolean?][] = [
   [/\b(triste|piango|sono stanc|depress|sad)\w*/i, null, 'sad'],
   [/\b(wow|incredibile|davvero\?|sorpres)\w*/i, 'tada', 'surprised'],
   [/\b(quiz|verifica|domande a scelta|test)\b/i, 'quiz', 'happy', true],
+  [/\b(lavagna|blackboard|chalkboard)\w*/i, 'blackboard', 'thinking', true],
+  [/\b(chimica|esperiment[oi]|chemistry|chemical)\w*/i, 'chemistry', 'curious', true],
+  [/\b(arte contemporanea|opera d.arte|contemporary art|artwork)\w*/i, 'art', 'curious', true],
   [/\b(disegn|diping|illustr|immagin|picture|image|draw|paint)\w*/i, 'paint', 'curious', true],
   [/\b(codice|programm|python|html|javascript|code)\w*/i, 'type', 'thinking', true],
   [/\b(leggi|riassum|documento|pdf|articolo|read|summar)\w*/i, 'read', 'thinking', true],
@@ -96,8 +99,10 @@ export function cueForWork(mode: string): AvatarCue {
 
 /** Reaction once an answer is complete: celebrates finished work, reacts to the tone of the reply. */
 export function cueForReply(text: string, made: boolean): AvatarCue | null {
-  if (/\b(mi dispiace|purtroppo|non riesco|errore|sorry|unfortunately)\b/i.test(text)) return cue('shrug', 'sad')
+  if (/\b(tristezza|triste|dolore|perdita|lutto|mi dispiace|purtroppo|sorry|unfortunately|sad|grief)\b/i.test(text)) return cue(null, 'sad')
+  if (/\b(rabbia|arrabbiat[oa]|furios[oa]|indignat[oa]|ingiustizia|anger|angry|furious)\b/i.test(text)) return cue(null, 'angry')
   if (made) return cue('tada', 'happy')
-  if (/\b(complimenti|ottimo lavoro|ben fatto|well done)\b/i.test(text)) return cue('cheer', 'happy')
-  return null
+  if (/\b(felice|felicit[àa]|gioia|lieto|lieta|complimenti|ottimo lavoro|ben fatto|happy|joy|well done)\b/i.test(text)) return cue(null, 'happy')
+  if (/\b(sorprendente|sorpresa|straordinario|incredibile|surprising|amazing)\b/i.test(text)) return cue(null, 'surprised')
+  return cue(null, 'neutral')
 }

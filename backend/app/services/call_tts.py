@@ -286,7 +286,7 @@ class TimedSpeech:
     characters: int
 
 
-async def synthesize_timed(db, teacher, text: str, language: str, *, voice_id: Optional[str] = None, stability: float = 0.5, similarity: float = 0.75) -> TimedSpeech:
+async def synthesize_timed(db, teacher, text: str, language: str, *, voice_id: Optional[str] = None, stability: float = 0.5, similarity: float = 0.75, class_id=None, session_id=None, student_id=None) -> TimedSpeech:
     """One short MP3 plus ElevenLabs' per-character timings (for lip sync). No fallback: other providers give no timings."""
     import base64
 
@@ -299,7 +299,7 @@ async def synthesize_timed(db, teacher, text: str, language: str, *, voice_id: O
     if len(text) > limit:
         raise HTTPException(422, "Testo troppo lungo")
     voice = eleven.identifier(voice_id) if voice_id else await default_eleven_voice()
-    tx = await billing.reserve(db, teacher, billing.quote("tts", characters=len(text), model=model), model, provider="elevenlabs")
+    tx = await billing.reserve(db, teacher, billing.quote("tts", characters=len(text), model=model), model, provider="elevenlabs", class_id=class_id, session_id=session_id, student_id=student_id)
     body = {"text": text, "model_id": model, "voice_settings": {"stability": stability, "similarity_boost": similarity}}
     if model != "eleven_multilingual_v2":
         body["language_code"] = language

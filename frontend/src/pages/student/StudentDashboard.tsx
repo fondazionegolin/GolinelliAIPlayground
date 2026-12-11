@@ -7,6 +7,7 @@ import { useTranslation } from 'react-i18next'
 import { useNavigate, useLocation } from 'react-router-dom'
 import { motion, AnimatePresence } from 'framer-motion'
 import { io } from 'socket.io-client'
+import { acquireSocket, releaseSocket } from '@/hooks/useSocket'
 import { useAuthStore } from '@/stores/auth'
 import { useUiThemeScope } from '@/stores/uiTheme'
 import { agenticSharingApi, boardsApi, solidModelerApi, studentApi } from '@/lib/api'
@@ -52,6 +53,8 @@ import { getStudentAccentTheme, loadStudentAccent, type StudentAccentId } from '
 import { getAppBackgroundGradient } from '@/lib/theme'
 import { publishRealtimeEvent, usePlatformRealtimeSync } from '@/lib/realtimeEvents'
 import { tl } from '@/i18n/tl'
+
+const VIEW_STATE_MIN_INTERVAL_MS = 1000
 
 interface SessionInfo {
   session: {
@@ -321,11 +324,12 @@ export default function StudentDashboard() {
     }
     const socket = studentRealtimeSocketRef.current
     if (!socket?.connected) return
-    const isSubjectiveObserver = Boolean(localStorage.getItem('_subjective_mode'))
-    socket.emit(isSubjectiveObserver ? 'subjective_command' : 'student_view_state', {
-      module_key: activeModule,
-      context: {},
-    })
+    if (localStorage.getItem('_subjective_mode')) {
+      socket.emit('subjective_command', { module_key: activeModule, context: {} })
+      return
+    }
+    // Students publish through the throttled, observer-gated path of the realtime effect.
+    window.dispatchEvent(new CustomEvent('student-subjective-state', { detail: { module_key: activeModule, context: {} } }))
   }, [activeModule])
 
   const { data: studentTasks = [] } = useQuery<StudentTaskSummary[]>({
@@ -541,16 +545,14 @@ export default function StudentDashboard() {
     const studentId = studentSession?.student_id
     if (!studentToken || !studentId || !sessionInfo?.session?.id) return
 
-    const socket = io(window.location.origin, {
-      path: '/socket.io',
-      auth: { token: studentToken },
-      transports: ['websocket', 'polling'],
-      reconnection: true,
-      reconnectionAttempts: Infinity,
-      reconnectionDelay: 2000,
-      reconnectionDelayMax: 10000,
-      timeout: 20000,
-    })
+    // The tab's shared socket (also used by the class chat): a second connection per student doubled the
+    // gateway's sockets and every session broadcast.
+    const socket = acquireSocket(studentToken)
+    const listeners: Array<[string, (...args: any[]) => void]> = []
+    const on = (event: string, handler: (...args: any[]) => void) => {
+      listeners.push([event, handler])
+      on(event, handler)
+    }
     studentRealtimeSocketRef.current = socket
     setStudentRealtimeSocket(socket)
     const isSubjectiveObserver = Boolean(localStorage.getItem('_subjective_mode'))
@@ -565,62 +567,90 @@ export default function StudentDashboard() {
       }, 80)
     }
 
-    const publishCurrentState = (context: Record<string, unknown> = {}) => {
+    // The student's workspace is mirrored only while a teacher is actually watching it, and at most once per
+    // second: chat drafts and streamed replies change many times a second and are useless with no observer.
+    let observed = false
+    let latestViewState: { module_key?: string | null; context?: Record<string, unknown> } | null = null
+    let lastViewStateAt = 0
+    let viewStateTimer: number | undefined
+    const publishCurrentState = () => {
+      window.clearTimeout(viewStateTimer)
+      viewStateTimer = undefined
+      if (!observed || !socket.connected) return
+      lastViewStateAt = Date.now()
       socket.emit('student_view_state', {
-        module_key: activeModuleRef.current,
-        context,
+        module_key: latestViewState?.module_key ?? activeModuleRef.current,
+        context: latestViewState?.context || {},
       })
     }
+    const scheduleViewState = () => {
+      if (!observed || viewStateTimer !== undefined) return
+      viewStateTimer = window.setTimeout(publishCurrentState, Math.max(0, VIEW_STATE_MIN_INTERVAL_MS - (Date.now() - lastViewStateAt)))
+    }
 
-    socket.on('connect', () => {
+    const handleConnect = () => {
       if (isSubjectiveObserver) {
         socket.emit('subjective_observer_ready', {}, (response: { state?: { module_key?: string | null; context?: Record<string, unknown> } }) => {
           applySubjectiveState(response?.state)
         })
-      } else {
-        publishCurrentState()
       }
-    })
+      // A student learns from subjective_observer_changed (sent on connect) whether anyone is watching.
+    }
+    on('connect', handleConnect)
+    if (!isSubjectiveObserver) {
+      on('subjective_observer_changed', (payload: { active?: boolean }) => {
+        observed = Boolean(payload?.active)
+        if (observed) publishCurrentState()
+        else {
+          window.clearTimeout(viewStateTimer)
+          viewStateTimer = undefined
+        }
+      })
+      on('disconnect', () => { observed = false })
+    }
 
     const handleLocalSubjectiveState = (event: Event) => {
-      const detail = (event as CustomEvent<{ module_key?: string; context?: Record<string, unknown> }>).detail || {}
-      socket.emit(isSubjectiveObserver ? 'subjective_command' : 'student_view_state', {
-        module_key: detail.module_key ?? activeModuleRef.current,
-        context: detail.context || {},
-      })
+      const detail = (event as CustomEvent<{ module_key?: string | null; context?: Record<string, unknown> }>).detail || {}
+      const state = { module_key: detail.module_key ?? activeModuleRef.current, context: detail.context || {} }
+      if (isSubjectiveObserver) {
+        socket.emit('subjective_command', state)
+        return
+      }
+      latestViewState = state
+      scheduleViewState()
     }
     window.addEventListener('student-subjective-state', handleLocalSubjectiveState)
 
-    socket.on('student_view_state', (state: { module_key?: string | null; context?: Record<string, unknown> }) => {
+    on('student_view_state', (state: { module_key?: string | null; context?: Record<string, unknown> }) => {
       if (isSubjectiveObserver) applySubjectiveState(state)
     })
-    socket.on('subjective_command', (command: { module_key?: string | null; context?: Record<string, unknown> }) => {
+    on('subjective_command', (command: { module_key?: string | null; context?: Record<string, unknown> }) => {
       if (!isSubjectiveObserver) applySubjectiveState(command)
     })
-    socket.on('subjective_state_requested', () => {
+    on('subjective_state_requested', () => {
       if (!isSubjectiveObserver) publishCurrentState()
     })
 
-    socket.on('session_access_revoked', () => exitStudentSession())
-    socket.on('document_uploaded', (data: { document_id: string; filename: string }) => {
+    on('session_access_revoked', () => exitStudentSession())
+    on('document_uploaded', (data: { document_id: string; filename: string }) => {
       publishRealtimeEvent('document_uploaded', data)
       window.dispatchEvent(new CustomEvent('student-document-uploaded', { detail: data }))
     })
-    socket.on('task_published', (data: { task_id: string; title: string; task_type: string }) => {
+    on('task_published', (data: { task_id: string; title: string; task_type: string }) => {
       publishRealtimeEvent('task_published', data)
       window.dispatchEvent(new CustomEvent('student-task-published', { detail: data }))
     })
-    socket.on('board_shared', (data: Record<string, any>) => publishRealtimeEvent('board_shared', data))
-    socket.on('task_correction', (data: Record<string, any>) => {
+    on('board_shared', (data: Record<string, any>) => publishRealtimeEvent('board_shared', data))
+    on('task_correction', (data: Record<string, any>) => {
       if (data.student_id === studentId) publishRealtimeEvent('task_correction', data)
     })
-    socket.on('task_feedback_published', (data: Record<string, any>) => {
+    on('task_feedback_published', (data: Record<string, any>) => {
       if (data.student_id === studentId) publishRealtimeEvent('task_feedback_published', data)
     })
-    socket.on('platform_change', (data: Record<string, any>) => publishRealtimeEvent('platform_change', data))
-    socket.on('share_chat_invite', (data: Record<string, any>) => publishRealtimeEvent('share_chat_invite', data))
-    socket.on('share_chat_mention', (data: Record<string, any>) => publishRealtimeEvent('share_chat_mention', data))
-    socket.on('module_toggled', (data: { module_key: string; is_enabled: boolean }) => {
+    on('platform_change', (data: Record<string, any>) => publishRealtimeEvent('platform_change', data))
+    on('share_chat_invite', (data: Record<string, any>) => publishRealtimeEvent('share_chat_invite', data))
+    on('share_chat_mention', (data: Record<string, any>) => publishRealtimeEvent('share_chat_mention', data))
+    on('module_toggled', (data: { module_key: string; is_enabled: boolean }) => {
       publishRealtimeEvent('module_toggled', data)
       setSessionInfo((previous) => {
         if (!previous) return previous
@@ -635,12 +665,19 @@ export default function StudentDashboard() {
         window.dispatchEvent(new CustomEvent('studentPrivateChatDisabled', { detail: data }))
       }
     })
+    if (socket.connected) {
+      // The shared socket was already open (the chat got it first): its connect-time events are gone, ask again.
+      handleConnect()
+      if (!isSubjectiveObserver) socket.emit('subjective_observer_status')
+    }
 
     return () => {
       window.removeEventListener('student-subjective-state', handleLocalSubjectiveState)
+      window.clearTimeout(viewStateTimer)
       studentRealtimeSocketRef.current = null
       setStudentRealtimeSocket(null)
-      socket.disconnect()
+      for (const [event, handler] of listeners) socket.off(event, handler)
+      releaseSocket(studentToken, socket)
     }
   }, [sessionInfo?.session?.id, studentSession?.student_id, exitStudentSession])
 

@@ -101,6 +101,36 @@
   filter: drop-shadow(0 10px 12px rgb(0 0 0 / 28%));
 }
 
+/* Call controls share the same size; colour communicates their purpose and state. */
+.bot-companion-pill .bot-voice-control {
+  width: 3rem;
+  height: 3rem;
+  color: #fff;
+}
+.bot-companion-pill .bot-voice-mic-ready { background: #167849; }
+.bot-companion-pill .bot-voice-mic-ready:hover:not(:disabled) { background: #11633c; }
+.bot-companion-pill .bot-voice-mic-speaking { background: #b52e39; }
+.bot-companion-pill .bot-voice-mic-speaking:hover:not(:disabled) { background: #92242d; }
+.bot-companion-pill .bot-voice-mic:disabled { background: var(--ds-well-tile); color: var(--text-secondary); }
+.bot-companion-pill .bot-voice-control svg { width: 1.4rem; height: 1.4rem; }
+.bot-companion-pill .bot-voice-hangup { background: #b52e39; }
+.bot-companion-pill .bot-voice-hangup:hover:not(:disabled) { background: #92242d; }
+
+.bot-voice-status {
+  position: absolute;
+  bottom: 4rem;
+  left: 50%;
+  max-width: 90%;
+  transform: translateX(-50%);
+  border-radius: 999px;
+  padding: .3rem .65rem;
+  background: var(--ds-well);
+  color: var(--text-secondary);
+  font-size: .7rem;
+  text-align: center;
+  pointer-events: none;
+}
+
 .bot-companion-drag {
   position: absolute;
   inset: 0;

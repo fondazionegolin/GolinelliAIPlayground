@@ -1,3 +1,4 @@
+import time
 import socketio
 from datetime import datetime, timedelta, timezone
 from typing import Optional
@@ -23,6 +24,9 @@ sio = socketio.AsyncServer(
     # Per-packet logging of every client was a measurable CPU and log-volume cost.
     logger=settings.SOCKETIO_DEBUG_LOGS,
     engineio_logger=settings.SOCKETIO_DEBUG_LOGS,
+    # Clients only send small control messages (files and documents go over HTTP): a packet above this closes that
+    # client's connection instead of being parsed by the single gateway process. Default was 1 MB.
+    max_http_buffer_size=512 * 1024,
 )
 
 socket_app = socketio.ASGIApp(sio, socketio_path="")
@@ -92,12 +96,41 @@ async def get_session_teacher_id(session_id: str) -> Optional[str]:
     return None
 
 
+# Realtime handlers (cursors, drags) check access many times a second: a short TTL keeps the database out of that
+# loop, at the cost of a revoked co-teacher keeping realtime access for at most this long.
+ACCESS_CACHE_TTL = 60.0
+_access_cache: dict[tuple, tuple[bool, float]] = {}
+
+
+def _cached_access(key: tuple) -> Optional[bool]:
+    hit = _access_cache.get(key)
+    if hit and hit[1] > time.monotonic():
+        return hit[0]
+    _access_cache.pop(key, None)
+    return None
+
+
+def _remember_access(key: tuple, allowed: bool, ttl: float = ACCESS_CACHE_TTL) -> bool:
+    if len(_access_cache) > 20000:
+        _access_cache.clear()
+    _access_cache[key] = (allowed, time.monotonic() + ttl)
+    return allowed
+
+
 async def can_user_access_session(user: dict, session_id: str) -> bool:
+    if user.get("type") == "student":
+        return str(user.get("session_id") or "") == str(session_id)
+    cache_key = ("session", str(user.get("id")), str(session_id))
+    cached = _cached_access(cache_key)
+    if cached is not None:
+        return cached
+    allowed = await _query_session_access(user, session_id)
+    return _remember_access(cache_key, allowed)
+
+
+async def _query_session_access(user: dict, session_id: str) -> bool:
     try:
         async with AsyncSessionLocal() as db:
-            if user.get("type") == "student":
-                return str(user.get("session_id") or "") == str(session_id)
-
             teacher_id = user.get("id")
             tenant_id = user.get("tenant_id")
             if not teacher_id or not tenant_id:
@@ -154,9 +187,18 @@ async def can_user_edit_canvas(user: dict, session_id: str, canvas_key: str | No
         return False
     if user.get("type") == "teacher":
         return True
+    key = normalize_canvas_key(canvas_key)
+    cache_key = ("canvas-write", str(user.get("id")), str(session_id), key)
+    cached = _cached_access(cache_key)
+    if cached is not None:
+        return cached
+    # Short TTL: the teacher toggling «students can write» must take effect quickly.
+    return _remember_access(cache_key, await _query_canvas_write(user, session_id, key), ttl=10.0)
+
+
+async def _query_canvas_write(user: dict, session_id: str, key: str) -> bool:
     try:
         async with AsyncSessionLocal() as db:
-            key = normalize_canvas_key(canvas_key)
             result = await db.execute(
                 select(SessionCanvas.students_can_write)
                 .where(SessionCanvas.session_id == session_id)
@@ -507,6 +549,7 @@ async def disconnect(sid):
             watchers.pop(sid, None)
             if not watchers:
                 subjective_observers.pop(user["id"], None)
+                subjective_view_states.pop(user["id"], None)
             await _announce_observers(user["id"])
         return
 
@@ -712,7 +755,7 @@ def _clean_subjective_state(data: dict) -> dict:
     raw_context = data.get("context")
     context: dict = {}
     if isinstance(raw_context, dict):
-        for key, value in raw_context.items():
+        for key, value in list(raw_context.items())[:32]:
             if not isinstance(key, str) or len(key) > 64:
                 continue
             if isinstance(value, str):
@@ -733,10 +776,24 @@ async def student_view_state(sid, data):
     if not user or user.get("type") != "student" or user.get("subjective_observer"):
         return {"error": "Student access required"}
 
+    if not subjective_observers.get(user["id"]):
+        # Nobody is watching (old clients still publish on every keystroke): keep nothing in memory.
+        subjective_view_states.pop(user["id"], None)
+        return {"success": True, "observed": False}
     state = _clean_subjective_state(data or {})
     state["student_id"] = user["id"]
     subjective_view_states[user["id"]] = state
     await sio.emit("student_view_state", state, room=f"subjective-observer:{user['id']}")
+    return {"success": True}
+
+
+@sio.event
+async def subjective_observer_status(sid, _data=None):
+    """A student component that attached to an already-open socket asks again whether a teacher is watching."""
+    user = connected_users.get(sid)
+    if not user or user.get("type") != "student" or user.get("subjective_observer"):
+        return {"error": "Student access required"}
+    await _announce_observers(user["id"], to=sid)
     return {"success": True}
 
 
@@ -1494,6 +1551,11 @@ async def teacher_broadcast_message(sid, data):
     return {"success": True}
 
 
+def _canvas_room(session_id, canvas_key: str) -> str:
+    """Only the sockets that have this board open (see canvas_presence) get its cursors and drags."""
+    return f"canvas:{session_id}:{canvas_key}"
+
+
 @sio.event
 async def canvas_item_lock(sid, data):
     user = connected_users.get(sid)
@@ -1518,7 +1580,7 @@ async def canvas_item_lock(sid, data):
             "user_id": user.get("id"),
             "user_type": user.get("type"),
         },
-        room=f"session:{session_id}",
+        room=_canvas_room(session_id, canvas_key),
         skip_sid=sid,
     )
     return {"success": True}
@@ -1548,7 +1610,7 @@ async def canvas_item_unlock(sid, data):
             "user_id": user.get("id"),
             "user_type": user.get("type"),
         },
-        room=f"session:{session_id}",
+        room=_canvas_room(session_id, canvas_key),
         skip_sid=sid,
     )
     return {"success": True}
@@ -1595,7 +1657,7 @@ async def canvas_item_transform(sid, data):
             "user_id": user.get("id"),
             "transform": allowed,
         },
-        room=f"session:{session_id}",
+        room=_canvas_room(session_id, canvas_key),
         skip_sid=sid,
     )
     return {"success": True}
@@ -1629,7 +1691,7 @@ async def canvas_cursor(sid, data):
         except (TypeError, ValueError):
             return {"error": "Valid cursor coordinates required"}
 
-    await sio.emit("canvas_cursor", payload, room=f"session:{session_id}", skip_sid=sid)
+    await sio.emit("canvas_cursor", payload, room=_canvas_room(session_id, canvas_key), skip_sid=sid)
     return {"success": True}
 
 
@@ -1725,6 +1787,7 @@ async def canvas_presence(sid, data):
     if (data or {}).get("state") == "left":
         if key in canvas_viewers:
             canvas_viewers[key].pop(sid, None)
+        await sio.leave_room(sid, _canvas_room(session_id, canvas_key))
         await _broadcast_canvas_viewers(key)
         return {"success": True}
     known = canvas_viewers.get(key, {}).get(sid)
@@ -1734,6 +1797,7 @@ async def canvas_presence(sid, data):
     canvas_viewers.setdefault(key, {})[sid] = {**viewer, "seen": datetime.now(timezone.utc).timestamp()}
     if not known:
         await sio.enter_room(sid, f"session:{session_id}")  # teachers' sockets are not in the room by default
+        await sio.enter_room(sid, _canvas_room(session_id, canvas_key))
         await _broadcast_canvas_viewers(key)
     return {"success": True, "viewers": _canvas_viewer_list(key)}
 

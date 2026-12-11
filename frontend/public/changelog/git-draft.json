@@ -1,9 +1,9 @@
 {
-  "generated_at": "2026-12-09T12:12:35.176749+00:00",
-  "version_label": "2026.12.09-db1054b2",
+  "generated_at": "2026-12-10T19:41:27.023480+00:00",
+  "version_label": "2026.12.10-94c11c99",
   "title": "Aggiornamenti branch new_pp",
-  "summary": "Bozza generata automaticamente da 62 commit dall'ultima release pubblicata.",
-  "git_ref": "db1054b27b1d36c05c5718e8de24ad53f34c2e62",
+  "summary": "Bozza generata automaticamente da 63 commit dall'ultima release pubblicata.",
+  "git_ref": "94c11c998b8e7e8d2a8c8c1e8f674e93a2e5438d",
   "items": [
     {
       "category": "new",
@@ -314,6 +314,11 @@
       "category": "new",
       "title": "Full-window mode everywhere, cross-session project library, Vibe Lab card actions",
       "description": "Full-window mode everywhere, cross-session project library, Vibe Lab card actions"
+    },
+    {
+      "category": "new",
+      "title": "Update labs and voice avatars",
+      "description": "Update labs and voice avatars"
     }
   ]
 }

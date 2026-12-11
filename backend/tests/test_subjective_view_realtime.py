@@ -15,6 +15,7 @@ async def test_student_view_state_is_relayed_only_to_observers(monkeypatch):
     }
     emit = AsyncMock()
     monkeypatch.setattr(gateway.sio, "emit", emit)
+    gateway.subjective_observers["student-1"] = {"observer-sid": "Prof"}  # unobserved states are dropped
 
     try:
         result = await gateway.student_view_state(
@@ -24,6 +25,7 @@ async def test_student_view_state_is_relayed_only_to_observers(monkeypatch):
     finally:
         gateway.connected_users.pop(sid, None)
         gateway.subjective_view_states.pop("student-1", None)
+        gateway.subjective_observers.pop("student-1", None)
 
     assert result == {"success": True}
     relayed = emit.await_args.args[1]

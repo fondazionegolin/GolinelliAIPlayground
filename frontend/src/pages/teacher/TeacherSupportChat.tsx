@@ -6,7 +6,7 @@ import { TeacherbotGlyph, teacherbotHue } from '@/lib/teacherbotIcons'
 import { BotCompanion } from '@/components/teacherbots/BotCompanion'
 import { cue, cueForReply, cueForUser, cueForWork, type AvatarCue } from '@/components/teacherbots/avatarDirector'
 import { SupportAssistantSettingsDialog, type SupportAssistantTab } from '@/components/teacher/SupportAssistantSettingsDialog'
-import type { VoiceSessionSource } from '@/components/student/RealtimeInterrogationPanel'
+import type { InlineVoiceState, VoiceSessionSource } from '@/components/student/RealtimeInterrogationPanel'
 import type { BotAvatarStyle } from '@/lib/botAvatar'
 import { clipboardFiles } from '@/lib/clipboardFiles'
 import { normalizeMathMarkdown } from '@/lib/mathMarkdown'
@@ -681,6 +681,14 @@ function TeacherSupportChatBase({ onMinimize, onClose, sidebarMode = false, dock
   // Teacherbot activated from the library whose first message has not been sent yet.
   const [pendingBot, setPendingBot] = useState<ConversationBot | null>(null)
   const [voiceSession, setVoiceSession] = useState<{ source: VoiceSessionSource; conversationId: string } | null>(null)
+  const [inlineVoice, setInlineVoice] = useState<InlineVoiceState | null>(null)
+  const inlineCall = !!voiceSession && voiceSession.source.kind !== 'inquiry' && (voiceSession.source.kind !== 'support' || voiceSession.source.showAvatar)
+  useEffect(() => {
+    if (voiceSession && currentConversationId !== voiceSession.conversationId) {
+      setVoiceSession(null)
+      setInlineVoice(null)
+    }
+  }, [currentConversationId, voiceSession])
   const [openingVoice, setOpeningVoice] = useState(false)
   const voiceWrites = useRef(Promise.resolve())
   const [botLibraryOpen, setBotLibraryOpen] = useState(false)
@@ -1540,6 +1548,7 @@ function TeacherSupportChatBase({ onMinimize, onClose, sidebarMode = false, dock
       onStatus?: (status: string) => void
       onCalendarEvent?: (event: { id: string; title: string; event_date: string; event_time?: string; color: string }) => void
       onFallback?: () => void
+      noFallbackAfterChunk?: boolean
     }
   ): Promise<{ content: string; provider?: string; model?: string; token_usage_json?: TokenUsageJson | null }> => {
     const modelInfo = availableModels.find(m => m.id === selectedModel)
@@ -1547,6 +1556,7 @@ function TeacherSupportChatBase({ onMinimize, onClose, sidebarMode = false, dock
     const primaryModel = opts?.model ?? selectedModel
     const fallbackProvider = 'anthropic'
     const fallbackModel = 'claude-haiku-4-5-20251001'
+    let receivedChunk = false
 
     const executeRequest = async (provider: string, model: string) => {
       const response = await fetch('/api/v1/llm/teacher/chat-stream', {
@@ -1588,6 +1598,7 @@ function TeacherSupportChatBase({ onMinimize, onClose, sidebarMode = false, dock
             ragSources = Array.isArray(data.chunks) ? data.chunks : []
           } else if (data.type === 'chunk') {
             finalContent += data.content
+            receivedChunk = true
             opts?.onChunk?.(data.content)
           } else if (data.type === 'done') {
             if (data.content) finalContent = data.content
@@ -1631,7 +1642,7 @@ function TeacherSupportChatBase({ onMinimize, onClose, sidebarMode = false, dock
       if (isAbortLikeError(error)) throw error
       const nonRetryableStatuses = new Set([400, 401, 402, 403, 413, 422])
       const alreadyUsingFallback = primaryProvider === fallbackProvider && primaryModel === fallbackModel
-      if (alreadyUsingFallback || nonRetryableStatuses.has(error?.status)) throw error
+      if (alreadyUsingFallback || nonRetryableStatuses.has(error?.status) || (opts?.noFallbackAfterChunk && receivedChunk)) throw error
 
       opts?.onFallback?.()
       opts?.onStatus?.(tl("Modello temporaneamente non raggiungibile, passaggio a Claude Haiku…"))
@@ -3425,11 +3436,11 @@ REGOLE IMPORTANTI:
   const botCompanion = activeBot && activeBot.available !== false ? (
     <BotCompanion key={activeBot.id} name={activeBot.name} appearance={activeBot.avatar_style}
       working={isLoading && !avatarSpeaking} speaking={avatarSpeaking} cue={avatarCue} onVoice={activeBot.enable_live_voice ? () => void openAssistantVoice() : undefined}
-      voiceDisabled={voiceBusy} inquiry={activeBot.enable_inquiry} compact={isMobile} />
+      voiceDisabled={voiceBusy} inquiry={activeBot.enable_inquiry} compact={isMobile} voiceActive={inlineCall} voice={inlineVoice} />
   ) : !activeBot && supportSettings?.avatar_enabled ? (
     <BotCompanion key="private-support" name={supportName} appearance={supportSettings.avatar_style}
       working={isLoading && !avatarSpeaking} speaking={avatarSpeaking} cue={avatarCue} onVoice={() => void openAssistantVoice()} voiceDisabled={voiceBusy}
-      onConfigure={() => setSupportSettingsTab('avatar')} compact={isMobile} />
+      onConfigure={() => setSupportSettingsTab('avatar')} compact={isMobile} voiceActive={inlineCall} voice={inlineVoice} />
   ) : !activeBot ? (
     <div className="relative shrink-0 pr-2">
       <Button type="button" density="icon" tone="neutral" surface="ghost" className="!h-auto !w-auto !p-0"
@@ -3697,12 +3708,40 @@ REGOLE IMPORTANTI:
           language={i18n.language.startsWith('en') ? 'en' : 'it'}
           accent={accentTheme}
           sessionSource={voiceSession.source}
+          autoStart={voiceSession.source.kind !== 'inquiry'}
+          inline={inlineCall}
+          onVoiceState={setInlineVoice}
+          onTurnProgress={inlineCall ? (id, content) => {
+            const messageId = `voice-live-${id}`
+            setMessages(previous => {
+              if (!content) return previous.filter(message => message.id !== messageId)
+              const found = previous.some(message => message.id === messageId)
+              return found ? previous.map(message => message.id === messageId ? { ...message, content } : message)
+                : [...previous, { id: messageId, role: 'assistant', content, timestamp: new Date() }]
+            })
+          } : undefined}
           conversationHistory={messages.flatMap(message => message.role === 'system' ? [] : [{ role: message.role, content: message.content }])}
-          onClose={() => setVoiceSession(null)}
-          onTurn={(role, content) => {
+          answerVoiceTurn={voiceSession.source.kind === 'inquiry' ? undefined : async (text, history, signal, voiceOptions) => {
+            const sessionId = (() => {
+              try { return JSON.parse(localStorage.getItem('teacher_selected_session') || 'null')?.id ?? undefined }
+              catch { return undefined }
+            })()
+            const result = await runStreamingRequest(text, history.map((turn, index) => ({
+              id: `voice-history-${index}`, role: turn.role, content: turn.content, timestamp: new Date(),
+            })), { signal, sessionId, mode: voiceOptions?.opening ? 'default' : undefined,
+              onChunk: voiceOptions?.onChunk, onStatus: voiceOptions?.onStatus, noFallbackAfterChunk: true })
+            return result.content
+          }}
+          onClose={() => { setVoiceSession(null); setInlineVoice(null) }}
+          onTurn={(role, content, id) => {
             const conversationId = voiceSession.conversationId
             const message = { id: `voice-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, role, content, timestamp: new Date() }
-            setMessages(previous => [...previous, message])
+            setMessages(previous => {
+              const partialId = `voice-live-${id}`
+              return inlineCall && id && previous.some(item => item.id === partialId)
+                ? previous.map(item => item.id === partialId ? message : item)
+                : [...previous, message]
+            })
             voiceWrites.current = voiceWrites.current.then(async () => {
               const { data } = await teacherApi.addMessage(conversationId, { role, content })
               setMessages(previous => previous.map(item => item.id === message.id ? { ...item, id: data.id || item.id } : item))

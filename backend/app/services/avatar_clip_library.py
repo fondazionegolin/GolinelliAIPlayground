@@ -5,6 +5,7 @@ retargeted in the browser onto every Meshy biped avatar (same bone names, rest-r
 get dozens of gestures without paying animations per avatar.
 
 Build: `python -m app.services.avatar_clip_library` (spends Meshy credits, ~75).
+Upgrade a built v1 library in place (free): `python -m app.services.avatar_clip_library --migrate`.
 """
 from __future__ import annotations
 
@@ -15,13 +16,14 @@ import sys
 from dataclasses import dataclass
 
 from app.services import bot_avatar_assets
+from app.services.glb_optimize import strip_to_animations
 from app.services.storage_service import storage_service
 
 logger = logging.getLogger(__name__)
 
 PREFIX = "bot-avatars/library/biped/"
 MANIFEST_KEY = PREFIX + "manifest.json"
-VERSION = 1
+VERSION = 2  # v2: parts hold only skeleton + clips (v1 also carried the 25k-vertex mannequin)
 
 # Clip name → Meshy animation library action_id (biped). Names are the vocabulary used by the avatar director.
 CLIPS: dict[str, int] = {
@@ -60,8 +62,23 @@ def manifest() -> dict | None:
         return None
 
 
-def part_key(index: int) -> str:
-    return f"{PREFIX}v{VERSION}-{index}.glb"
+def part_key(index: int, version: int = VERSION) -> str:
+    return f"{PREFIX}v{version}-{index}.glb"
+
+
+def migrate_to_animation_only() -> dict | None:
+    """Rewrite a built v1 library as v2 (mannequin mesh removed). Old parts are kept: browsers may still cache them."""
+    built = manifest()
+    if not built or built.get("version", 1) >= VERSION:
+        return built
+    parts = []
+    for part in built["parts"]:
+        data = strip_to_animations(storage_service.download_file(part_key(part["index"], built.get("version", 1))))
+        storage_service.upload_file(part_key(part["index"]), data, bot_avatar_assets.GLB_TYPE)
+        parts.append({**part, "size": len(data)})
+    migrated = {**built, "version": VERSION, "parts": parts}
+    storage_service.upload_file(MANIFEST_KEY, json.dumps(migrated).encode(), "application/json")
+    return migrated
 
 
 async def build() -> dict:
@@ -87,7 +104,8 @@ async def build() -> dict:
             animated = await client.post("animations", json={"rig_task_id": rig_id, "action_ids": [CLIPS[name] for name in batch]})
             animated.raise_for_status()
             result = await bot_avatar_assets.wait_for_task(client, ctx, animated.json()["id"], "Animazioni", .5, .4)
-            data = bot_avatar_assets.name_animation_clips(await bot_avatar_assets.download_glb(result.get("animation_glb_url")), batch)
+            data = strip_to_animations(bot_avatar_assets.name_animation_clips(
+                await bot_avatar_assets.download_glb(result.get("animation_glb_url")), batch))
             await asyncio.to_thread(storage_service.upload_file, part_key(index), data, bot_avatar_assets.GLB_TYPE)
             parts.append({"index": index, "clips": batch, "size": len(data)})
     built = {"version": VERSION, "rig": "mixamo", "parts": parts}
@@ -97,4 +115,7 @@ async def build() -> dict:
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, stream=sys.stdout)
-    print(json.dumps(asyncio.run(build()), indent=2))
+    if sys.argv[1:] == ["--migrate"]:
+        print(json.dumps(migrate_to_animation_only(), indent=2))
+    else:
+        print(json.dumps(asyncio.run(build()), indent=2))

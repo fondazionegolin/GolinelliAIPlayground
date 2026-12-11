@@ -64,7 +64,7 @@ const ONLINE_REFRESH_MS = 60_000
  */
 const SHARED_SOCKETS = new Map<string, { socket: Socket; refs: number }>()
 
-function acquireSocket(token: string): Socket {
+export function acquireSocket(token: string): Socket {
   const entry = SHARED_SOCKETS.get(token)
   // A socket closed on purpose (access revoked) is not reused: open a fresh one.
   if (entry && entry.socket.active) {
@@ -78,7 +78,9 @@ function acquireSocket(token: string): Socket {
     transports: ['websocket', 'polling'],
     reconnection: true,
     reconnectionAttempts: Infinity,
-    reconnectionDelay: 2000,
+    // Wide jitter: after a gateway restart the whole school must not reconnect in the same second.
+    reconnectionDelay: 3000,
+    randomizationFactor: 0.9,
     reconnectionDelayMax: 30000,
     timeout: 20000,
   })
@@ -89,7 +91,7 @@ function acquireSocket(token: string): Socket {
   return socket
 }
 
-function releaseSocket(token: string, socket: Socket) {
+export function releaseSocket(token: string, socket: Socket) {
   const entry = SHARED_SOCKETS.get(token)
   if (!entry || entry.socket !== socket) {
     socket.disconnect()

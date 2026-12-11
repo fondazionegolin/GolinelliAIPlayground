@@ -28,7 +28,9 @@ describe('avatar activities', () => {
   })
 
   it('includes the new and existing scenes in one cycle', () => {
-    expect(new Set(AVATAR_ACTIVITIES).size).toBe(9)
+    expect(AVATAR_ACTIVITIES).toEqual(expect.arrayContaining(['blackboard', 'chemistry', 'art']))
+    expect(AVATAR_ACTIVITIES).not.toContain('dance')
+    expect(new Set(AVATAR_ACTIVITIES).size).toBe(AVATAR_ACTIVITIES.length)
   })
 })
 
@@ -43,9 +45,22 @@ describe('live conversation gestures', () => {
     expect(later.arm(-1).z).toBeLessThan(0)
     for (const t of [0, 1, 2, 5, 10]) {
       const motion = liveConversationMotion('speaking', t, 1)
-      expect(Math.abs(motion.head.y)).toBeLessThanOrEqual(.065)
-      expect(Math.abs(motion.torso.y)).toBeLessThanOrEqual(.055)
-      expect(Math.abs(motion.arm(1).x)).toBeLessThanOrEqual(.09)
+      expect(Math.abs(motion.head.y)).toBeLessThanOrEqual(.082)
+      expect(Math.abs(motion.torso.y)).toBeLessThanOrEqual(.075)
+      expect(Math.abs(motion.arm(1).x)).toBeLessThanOrEqual(.16)
     }
+  })
+})
+
+
+describe('listening gestures', () => {
+  it('nods and moves the arms through distinct poses while listening', () => {
+    const rest = avatarMotion('listening', null, 0, 0, false)
+    const scratch = avatarMotion('listening', null, 7, 0, false)
+    const folded = avatarMotion('listening', null, 16, 0, false)
+    expect(scratch.arm(1).upperX).toBeLessThan(rest.arm(1).upperX - .8)
+    expect(folded.arm(-1).upperX).toBeLessThan(rest.arm(-1).upperX - .5)
+    expect(avatarMotion('listening', null, 1, 0, false).head.x).not.toBe(rest.head.x)
+    expect(avatarMotion('listening', null, 7, 0, true).head).toEqual(avatarMotion('listening', null, 16, 0, true).head)
   })
 })

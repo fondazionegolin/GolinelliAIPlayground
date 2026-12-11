@@ -891,6 +891,42 @@ class SupportSpeechRequest(BaseModel):
     language: str = Field(default="it", pattern=r"^[a-zA-Z]{2,3}$")
 
 
+class TeacherbotSpeechRequest(SupportSpeechRequest):
+    teacherbot_id: UUID
+
+
+@router.post("/realtime/teacherbot-speech")
+async def synthesize_student_teacherbot_speech(
+    request: TeacherbotSpeechRequest,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    auth: Annotated[StudentOrTeacher, Depends(get_student_or_teacher)],
+):
+    """Speak for a student's accessible bot, charging their session's credit scope."""
+    from app.services import call_tts, viseme_timeline
+
+    if not auth.is_student:
+        raise HTTPException(403, "Riservato agli studenti")
+    bot = await _load_voice_teacherbot(db, auth, request.teacherbot_id)
+    if not bot.enable_live_voice:
+        raise HTTPException(403, "Voce live non abilitata")
+    row = (await db.execute(
+        select(Session, Class, User)
+        .join(Class, Session.class_id == Class.id)
+        .join(User, Class.teacher_id == User.id)
+        .where(Session.id == auth.student.session_id, Session.tenant_id == auth.student.tenant_id,
+               Class.tenant_id == auth.student.tenant_id, User.tenant_id == auth.student.tenant_id)
+    )).first()
+    if not row:
+        raise HTTPException(404, "Sessione non disponibile")
+    session, class_, teacher = row
+    speech = await call_tts.synthesize_timed(
+        db, teacher, request.text, request.language.lower(), class_id=class_.id,
+        session_id=session.id, student_id=auth.student.id,
+    )
+    return {"audio": base64.b64encode(speech.audio).decode("ascii"), "mime": "audio/mpeg",
+            "visemes": viseme_timeline.timeline(speech.alignment)}
+
+
 @router.post("/realtime/support-chat-speech")
 async def synthesize_support_chat_speech(
     request: SupportSpeechRequest,

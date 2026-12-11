@@ -33,7 +33,8 @@ interface Props {
   fallback: ReactNode
 }
 
-const ONE_SHOT_MS = 6500
+const ONE_SHOT_MS = 10000
+const MOTION_SPEED = .65
 const isClipAct = (act: AvatarAct | null) => !!act && (CLIP_ACTS as readonly string[]).includes(act)
 /** Avatars whose face detection was already attempted in this page (one try each). */
 const faceAttempts = new Set<string>()
@@ -161,6 +162,8 @@ export default function BotAvatarCanvas({ appearance, pose, activity, analyser, 
     let rounding = .5
     let activeScene: AvatarActivity | null = null
     let sceneStartedAt = 0
+    let lastPose: AvatarPose | null = null
+    let poseStartedAt = 0
     let lastCue: AvatarCue | null = null
     let cueScene: AvatarActivity | null = null
     let cueEmotion: AvatarEmotion | null = null
@@ -241,10 +244,11 @@ export default function BotAvatarCanvas({ appearance, pose, activity, analyser, 
         activeScene = sceneActivity
         sceneStartedAt = now
       }
-      const time = (sceneActivity ? now - sceneStartedAt : now) / 1000
+      if (current.pose !== lastPose) { lastPose = current.pose; poseStartedAt = now }
+      const time = (sceneActivity ? now - sceneStartedAt : now - poseStartedAt) / 1000 * MOTION_SPEED
       const animated = remoteRig
         ? gentle || (facialOnly && remoteRig.hasFace) || (!reduced && (remoteRig.animated || remoteRig.hasFace || !!cueScene)) || (!!(remote || spoken) && remoteRig.hasFacialRig)
-        : gentle || (!reduced && (!!sceneActivity || current.pose === 'thinking' || current.pose === 'speaking'))
+        : gentle || (!reduced && (!!sceneActivity || current.pose === 'thinking' || current.pose === 'speaking' || current.pose === 'listening'))
       const blend = animated ? 1 - Math.exp(-13 * dt) : 1
       const sceneZoom = sceneActivity === 'dance' && !portrait ? .89 : 1
       if (camera.zoom !== sceneZoom) {
@@ -254,7 +258,7 @@ export default function BotAvatarCanvas({ appearance, pose, activity, analyser, 
       }
       if (remoteRig) {
         remoteRig.setExpression(current.expression ?? cueEmotion ?? (current.pose === 'thinking' ? 'thinking' : current.pose === 'listening' ? 'curious' : 'neutral'))
-        remoteRig.pose(current.pose, sceneActivity, time, loudness, rounding, blend, reduced, dt)
+        remoteRig.pose(current.pose, sceneActivity, time, loudness, rounding, blend, reduced, dt * MOTION_SPEED)
         if (gentle) remoteRig.poseGentle(current.pose, time, loudness)
         props.show(remoteRig.hand ? sceneActivity : null, remoteRig.hand ?? remoteRig.root, time)
       } else if (rig.root.visible) {

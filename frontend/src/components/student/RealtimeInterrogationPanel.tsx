@@ -22,6 +22,21 @@ export type VoiceSessionSource =
   | { kind: 'support'; botName: string; avatarStyle?: BotAvatarStyle | null; showAvatar: boolean }
   | { kind: 'teacherbot' | 'inquiry'; teacherbotId: string; botName: string; avatarStyle?: BotAvatarStyle | null }
 
+export interface InlineVoiceState {
+  phase: 'setup' | 'connecting' | 'live' | 'error'
+  turn: 'idle' | 'recording' | 'responding'
+  progress: 'thinking' | 'synthesizing' | 'speaking' | null
+  status: string
+  error: string | null
+  audioBlocked: boolean
+  analyser: AnalyserNode | null
+  cue: AvatarCue | null
+  lipSync: () => import('@/lib/lipSync').MouthShape | null
+  toggleTalk: () => void
+  unlockAudio: () => void
+  end: () => void
+}
+
 interface RealtimeInterrogationPanelProps {
   /** Pre-filled exam topic; the student can still edit it before starting. */
   initialTopic?: string
@@ -29,11 +44,18 @@ interface RealtimeInterrogationPanelProps {
   accent: AccentColors
   onClose: () => void
   /** Called with each finalised spoken turn so it can be mirrored into the chat. */
-  onTurn?: (role: 'user' | 'assistant', text: string) => void
+  onTurn?: (role: 'user' | 'assistant', text: string, id?: string) => void
+  onTurnProgress?: (id: string, text: string) => void
+  onVoiceState?: (state: InlineVoiceState) => void
+  inline?: boolean
   /** Which backend session to mint. Defaults to the oral-exam interrogation. */
   sessionSource?: VoiceSessionSource
   /** Existing text turns used to continue the same conversation in voice. */
   conversationHistory?: Array<{ role: 'user' | 'assistant'; content: string }>
+  /** Use the enclosing chat's model and tools to answer transcribed speech. */
+  answerVoiceTurn?: (text: string, history: Array<{ role: 'user' | 'assistant'; content: string }>, signal: AbortSignal, options?: { onChunk: (chunk: string) => void; onStatus: (status: string) => void; opening: boolean }) => Promise<string>
+  studentSpeech?: boolean
+  autoStart?: boolean
 }
 
 type Phase = 'setup' | 'connecting' | 'live' | 'error'
@@ -228,12 +250,19 @@ export default function RealtimeInterrogationPanel({
   accent,
   onClose,
   onTurn,
+  onTurnProgress,
+  onVoiceState,
+  inline = false,
   sessionSource = { kind: 'interrogation' },
   conversationHistory = [],
+  answerVoiceTurn,
+  studentSpeech = false,
+  autoStart = false,
 }: RealtimeInterrogationPanelProps) {
   const isEnglish = language === 'en'
   const isInquiry = sessionSource.kind === 'inquiry'
   const isBotChat = sessionSource.kind !== 'interrogation'
+  const usesChatVoice = !!answerVoiceTurn
   const seededHistory = (isInquiry ? [] : conversationHistory)
     .filter(turn => turn.content?.trim())
     .slice(-24)
@@ -242,8 +271,10 @@ export default function RealtimeInterrogationPanel({
   const speakerName = sessionSource.kind !== 'interrogation'
     ? sessionSource.botName
     : (isEnglish ? 'Professor' : 'Professore')
-  const [phase, setPhase] = useState<Phase>('setup')
+  const [phase, setPhase] = useState<Phase>(autoStart ? 'connecting' : 'setup')
   const [turnState, setTurnState] = useState<TurnState>('idle')
+  const [voiceProgress, setVoiceProgress] = useState<'thinking' | 'synthesizing' | 'speaking' | null>(null)
+  const [voiceStatus, setVoiceStatus] = useState('')
   const [topic, setTopic] = useState(initialTopic)
   const [prefs, setPrefs] = useState<VoicePrefs>(loadVoicePrefs)
   const [error, setError] = useState<string | null>(null)
@@ -287,6 +318,18 @@ export default function RealtimeInterrogationPanel({
   // Gesture of the avatar: reacts to what the user just said, then to the tone of the spoken answer.
   const [avatarCue, setAvatarCue] = useState<AvatarCue | null>(null)
   const speechTextRef = useRef<Record<string, string>>({})
+  const voiceHistoryRef = useRef(seededHistory)
+  const voiceAbortRef = useRef<AbortController | null>(null)
+  const partialVoiceTurnRef = useRef<string | null>(null)
+  const progressCallbackRef = useRef(onTurnProgress)
+  progressCallbackRef.current = onTurnProgress
+  const voiceStateCallbackRef = useRef(onVoiceState)
+  voiceStateCallbackRef.current = onVoiceState
+  const closeCallbackRef = useRef(onClose)
+  closeCallbackRef.current = onClose
+  const endInlineCall = useCallback(() => closeCallbackRef.current(), [])
+  const answerVoiceTurnRef = useRef(answerVoiceTurn)
+  answerVoiceTurnRef.current = answerVoiceTurn
   const lipSync = useCallback(() => speechRef.current?.mouth() ?? null, [])
   const [aiAnalyser, setAiAnalyser] = useState<AnalyserNode | null>(null)
   const [micAnalyser, setMicAnalyser] = useState<AnalyserNode | null>(null)
@@ -302,6 +345,10 @@ export default function RealtimeInterrogationPanel({
   const userBufferRef = useRef<Record<string, string>>({})
 
   const cleanup = useCallback(() => {
+    if (partialVoiceTurnRef.current) progressCallbackRef.current?.(partialVoiceTurnRef.current, '')
+    partialVoiceTurnRef.current = null
+    voiceAbortRef.current?.abort()
+    voiceAbortRef.current = null
     speechRef.current?.stop()
     speechRef.current = null
     speechTextRef.current = {}
@@ -324,6 +371,8 @@ export default function RealtimeInterrogationPanel({
     setAiAnalyser(null)
     setMicAnalyser(null)
     setTurnState('idle')
+    setVoiceProgress(null)
+    setVoiceStatus('')
     fillerActiveRef.current = false
     fillerIdRef.current = null
     awaitingTurnRef.current = false
@@ -350,6 +399,10 @@ export default function RealtimeInterrogationPanel({
   }, [])
 
   const interruptReply = useCallback((replyExpected: boolean) => {
+    if (partialVoiceTurnRef.current) progressCallbackRef.current?.(partialVoiceTurnRef.current, '')
+    partialVoiceTurnRef.current = null
+    voiceAbortRef.current?.abort()
+    voiceAbortRef.current = null
     if (audioElRef.current) audioElRef.current.muted = true
     const activeResponse = responseIdRef.current
     const playingResponse = playingResponseRef.current
@@ -368,6 +421,8 @@ export default function RealtimeInterrogationPanel({
     inquiryTurnVersion.current++
     aiBufferRef.current = {}
     speechRef.current?.stop()
+    setVoiceProgress(null)
+    setVoiceStatus('')
     speechTextRef.current = {}
     setTurns(previous => previous.filter(turn => turn.role !== 'assistant' || turn.final))
   }, [sendEvent])
@@ -386,7 +441,7 @@ export default function RealtimeInterrogationPanel({
           void llmApi.inquiryLog(inquirySessionRef.current, [{ role, text: text.trim() }], activeSuspectRef.current ?? undefined).catch(() => {})
         }
       } else {
-        onTurn?.(role, text.trim())
+        onTurn?.(role, text.trim(), id)
       }
     }
   }, [onTurn])
@@ -443,6 +498,68 @@ export default function RealtimeInterrogationPanel({
     }
     flushInquiryReply()
   }, [language, flushInquiryReply])
+
+  const runChatVoiceTurn = useCallback(async (text: string, opening = false) => {
+    if (!answerVoiceTurn || !text.trim()) { setTurnState('idle'); return }
+    const controller = new AbortController()
+    voiceAbortRef.current = controller
+    setTurnState('responding')
+    setVoiceProgress('thinking')
+    setVoiceStatus('')
+    const turnId = `chat-${Date.now()}`
+    partialVoiceTurnRef.current = turnId
+    let streamed = ''
+    let pending = ''
+    let speechPrefix = ''
+    let speechBlocked = false
+    try {
+      const answer = await answerVoiceTurnRef.current!(text, voiceHistoryRef.current, controller.signal, {
+        opening,
+        onStatus: status => { if (!controller.signal.aborted) setVoiceStatus(status) },
+        onChunk: chunk => {
+          if (controller.signal.aborted) return
+          streamed += chunk
+          upsertTurn(turnId, 'assistant', streamed, false)
+          progressCallbackRef.current?.(turnId, streamed)
+          if (speechBlocked) return
+          const unsafe = chunk.search(/[<`]/)
+          const speakable = unsafe < 0 ? chunk : chunk.slice(0, unsafe)
+          speechPrefix += speakable
+          if (unsafe >= 0) speechBlocked = true
+          const result = takeSpeakable(pending + speakable, false)
+          pending = result.rest
+          if (result.chunks.length) {
+            setVoiceStatus('')
+            setVoiceProgress(previous => previous === 'speaking' ? previous : 'synthesizing')
+            result.chunks.forEach(part => speechRef.current?.enqueue(part))
+          }
+        },
+      })
+      if (controller.signal.aborted || voiceAbortRef.current !== controller) return
+      voiceHistoryRef.current = [...voiceHistoryRef.current, ...(opening ? [] : [{ role: 'user' as const, content: text }]), { role: 'assistant' as const, content: answer }].slice(-24)
+      partialVoiceTurnRef.current = null
+      upsertTurn(turnId, 'assistant', answer, true)
+      const reaction = cueForReply(answer, false)
+      if (reaction) setAvatarCue(reaction)
+      const prefix = speechBlocked ? speechPrefix : streamed
+      const tail = !streamed ? answer : answer.startsWith(prefix) ? pending + answer.slice(prefix.length) : pending
+      const { chunks } = takeSpeakable(tail, true)
+      if (chunks.length) { setVoiceStatus(''); setVoiceProgress(previous => previous === 'speaking' ? previous : 'synthesizing') }
+      chunks.forEach(chunk => speechRef.current?.enqueue(chunk))
+      speechRef.current?.end()
+    } catch (err) {
+      if (!controller.signal.aborted) {
+        if (partialVoiceTurnRef.current === turnId) { progressCallbackRef.current?.(turnId, ''); partialVoiceTurnRef.current = null }
+        console.error('Voice chat failed:', err)
+        speechRef.current?.stop()
+        setError(isEnglish ? 'Could not answer this voice message.' : 'Impossibile rispondere al messaggio vocale.')
+        setTurnState('idle')
+        setVoiceProgress(null)
+      }
+    } finally {
+      if (voiceAbortRef.current === controller) voiceAbortRef.current = null
+    }
+  }, [answerVoiceTurn, isEnglish, upsertTurn])
 
   const handleServerEvent = useCallback((evt: any) => {
     const type: string = evt?.type || ''
@@ -552,6 +669,17 @@ export default function RealtimeInterrogationPanel({
           flushInquiryReply()
         }
       }
+      else if (answerVoiceTurn && awaitingTurnRef.current) {
+        awaitingTurnRef.current = false
+        void runChatVoiceTurn(finalText.trim())
+      }
+      return
+    }
+
+    if (type.endsWith('input_audio_transcription.failed')) {
+      awaitingTurnRef.current = false
+      setError(isEnglish ? 'Could not transcribe the audio. Please try again.' : 'Trascrizione audio non riuscita. Riprova.')
+      if (!recordingRef.current) setTurnState('idle')
       return
     }
 
@@ -560,7 +688,7 @@ export default function RealtimeInterrogationPanel({
       const message = evt?.error?.message
       if (message) setError(message)
     }
-  }, [upsertTurn, flushInquiryReply, runInquiryTurn, sendEvent])
+  }, [upsertTurn, flushInquiryReply, runInquiryTurn, runChatVoiceTurn, answerVoiceTurn, sendEvent, isEnglish])
 
   const start = useCallback(async (suspectId?: string) => {
     setError(null)
@@ -603,7 +731,7 @@ export default function RealtimeInterrogationPanel({
       if (audioCtxRef.current !== audioCtx) return
       const ephemeralKey = data.value
       const model = data.model
-      const elevenVoice = sessionSource.kind === 'support' && (data as { voice_engine?: string }).voice_engine === 'elevenlabs'
+      const elevenVoice = !!answerVoiceTurn || (sessionSource.kind === 'support' && (data as { voice_engine?: string }).voice_engine === 'elevenlabs')
 
       const micStream = await navigator.mediaDevices.getUserMedia({
         audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
@@ -633,10 +761,18 @@ export default function RealtimeInterrogationPanel({
         setAiAnalyser(aiAn)
         speechRef.current = new SpeechQueue(
           audioCtx, aiAn,
-          async text => (await llmApi.synthesizeSupportSpeech(text, language)).data,
+          async text => studentSpeech && sessionSource.kind === 'teacherbot'
+            ? (await llmApi.synthesizeTeacherbotSpeech(sessionSource.teacherbotId, text, language)).data
+            : (await llmApi.synthesizeSupportSpeech(text, language)).data,
           {
-            onStart: () => setTurnState('responding'),
-            onIdle: () => { if (!recordingRef.current && !responseIdRef.current) setTurnState('idle') },
+            onStart: text => {
+              setTurnState('responding')
+              setVoiceProgress('speaking')
+              if (audioCtx.state !== 'running') setAudioBlocked(true)
+              setAvatarCue(cueForReply(text, false))
+            },
+            onIdle: () => { if (!recordingRef.current && !responseIdRef.current) { setTurnState('idle'); setVoiceProgress(null) } },
+            onPause: () => { if (voiceAbortRef.current && !recordingRef.current) setVoiceProgress('thinking') },
             onError: err => {
               const detail = (err as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail
               setError(typeof detail === 'string' ? detail : (isEnglish ? 'Voice synthesis is unavailable.' : 'Sintesi vocale non disponibile.'))
@@ -670,7 +806,12 @@ export default function RealtimeInterrogationPanel({
       dc.onopen = () => {
         if (dcRef.current !== dc) return
         setPhase('live')
-        if (hasPreviousContext || resumedInquiry) {
+        if (autoStart && answerVoiceTurn) {
+          const opening = isEnglish
+            ? 'The voice call has just started. Greet me briefly and naturally, referring to the previous conversation if useful. Do not invent context.'
+            : 'La chiamata vocale è appena iniziata. Salutami brevemente e in modo naturale, facendo riferimento alla conversazione precedente se utile. Non inventare contesto.'
+          void runChatVoiceTurn(opening, true)
+        } else if (hasPreviousContext || resumedInquiry || answerVoiceTurn) {
           // The text transcript is already included in the session instructions.
           // Wait for the next spoken user turn instead of greeting and restarting.
           setTurnState('idle')
@@ -705,7 +846,14 @@ export default function RealtimeInterrogationPanel({
       cleanup()
       setPhase('error')
     }
-  }, [topic, language, prefs, isEnglish, handleServerEvent, cleanup, sessionSource, hasPreviousContext, seededHistory, restartNext])
+  }, [topic, language, prefs, isEnglish, handleServerEvent, cleanup, sessionSource, hasPreviousContext, seededHistory, restartNext, answerVoiceTurn, studentSpeech, autoStart, runChatVoiceTurn])
+
+  const autoStarted = useRef(false)
+  useEffect(() => {
+    if (!autoStart || autoStarted.current) return
+    const timer = window.setTimeout(() => { autoStarted.current = true; void start() }, 0)
+    return () => window.clearTimeout(timer)
+  }, [autoStart, start])
 
   // Pre-connection cast gallery + saved progress.
   const inquiryBotId = sessionSource.kind === 'inquiry' ? sessionSource.teacherbotId : null
@@ -733,6 +881,7 @@ export default function RealtimeInterrogationPanel({
     if (phase !== 'live' || dcRef.current?.readyState !== 'open') return
     const track = micStreamRef.current?.getAudioTracks()[0]
     if (!track) return
+    setError(null)
     recordingRef.current = true
     interruptReply(turnState === 'responding')
     holdStartRef.current = Date.now()
@@ -758,11 +907,14 @@ export default function RealtimeInterrogationPanel({
       awaitingTurnRef.current = true
       pendingDirectiveRef.current = null
       sendFiller()
+    } else if (usesChatVoice) {
+      awaitingTurnRef.current = true
+      setVoiceProgress('thinking')
     } else {
       sendEvent({ type: 'response.create' })
     }
     setTurnState('responding')
-  }, [sendEvent, isInquiry, sendFiller])
+  }, [sendEvent, isInquiry, sendFiller, usesChatVoice])
 
   const [textDraft, setTextDraft] = useState('')
   const sendTextTurn = useCallback(() => {
@@ -802,15 +954,16 @@ export default function RealtimeInterrogationPanel({
 
   const stop = useCallback(() => {
     cleanup()
+    if (autoStart) { onClose(); return }
     setPhase('setup')
     setTurns([])
     setRestartNext(false)
     turnsCacheRef.current = {}
-  }, [cleanup])
+  }, [cleanup, autoStart, onClose])
 
   const unlockAudio = useCallback(() => {
-    void audioCtxRef.current?.resume().catch(() => undefined)
-    audioElRef.current?.play().then(() => setAudioBlocked(false)).catch(() => setAudioBlocked(true))
+    void audioCtxRef.current?.resume().then(() => setAudioBlocked(false)).catch(() => setAudioBlocked(true))
+    if (audioElRef.current?.srcObject) audioElRef.current.play().then(() => setAudioBlocked(false)).catch(() => setAudioBlocked(true))
   }, [])
 
   const cardStyle = {
@@ -823,10 +976,10 @@ export default function RealtimeInterrogationPanel({
 
   const activeSuspect = inquiry?.suspects.find((sp) => sp.id === activeSuspectId) ?? null
   const liveAvatar = sessionSource.kind !== 'interrogation' && (sessionSource.kind !== 'support' || sessionSource.showAvatar) && <BotAvatar appearance={sessionSource.avatarStyle}
-    pose={turnState === 'responding' ? 'speaking' : turnState === 'recording' ? 'listening' : 'idle'}
+    pose={voiceProgress === 'thinking' || voiceProgress === 'synthesizing' ? 'thinking' : turnState === 'responding' ? 'speaking' : turnState === 'recording' ? 'listening' : 'idle'}
     analyser={audioBlocked || turnState === 'recording' ? null : aiAnalyser}
     lipSync={lipSync}
-    cue={avatarCue}
+    cue={turnState === 'recording' ? null : avatarCue}
     autoFace
     facialOnly
     bust
@@ -841,8 +994,19 @@ export default function RealtimeInterrogationPanel({
     : turnState === 'recording'
     ? (isEnglish ? 'Recording — tap to send' : 'Registrazione — tocca per inviare')
     : turnState === 'responding'
-      ? (isEnglish ? `${speakerName} is speaking…` : `${speakerName} sta parlando…`)
-      : (isEnglish ? 'Your turn — hold to answer' : 'Tocca a te — tieni premuto per rispondere')
+      ? voiceProgress === 'thinking' ? (isEnglish ? `${speakerName} is thinking…` : `${speakerName} sta pensando…`)
+        : voiceProgress === 'synthesizing' ? (isEnglish ? 'Preparing voice…' : 'Preparo la voce…')
+        : (isEnglish ? `${speakerName} is speaking…` : `${speakerName} sta parlando…`)
+      : (isEnglish ? 'Your turn — tap to answer' : 'Tocca a te — tocca per rispondere')
+
+  useEffect(() => {
+    if (!inline) return
+    voiceStateCallbackRef.current?.({ phase, turn: turnState, progress: voiceProgress,
+      status: error || (phase === 'connecting' ? (isEnglish ? 'Connecting…' : 'Connessione in corso…') : (voiceProgress === 'thinking' && voiceStatus) || statusLabel),
+      error, audioBlocked, analyser: aiAnalyser, cue: avatarCue, lipSync, toggleTalk, unlockAudio, end: endInlineCall })
+  }, [inline, phase, turnState, voiceProgress, voiceStatus, statusLabel, error, audioBlocked, aiAnalyser, avatarCue, lipSync, toggleTalk, unlockAudio, endInlineCall, isEnglish])
+
+  if (inline) return <audio ref={audioElRef} autoPlay className="hidden" />
 
   return createPortal(
     <div role="dialog" aria-label={tl('Voce live')} className={`fixed inset-0 z-[110] flex items-center justify-center bg-slate-900/40 backdrop-blur-md ${isInquiry ? 'p-0' : 'p-4'}`}>
@@ -1303,6 +1467,7 @@ export default function RealtimeInterrogationPanel({
 
             {/* Visualiser */}
             <div className="px-6 pt-5">
+              {error && <p role="alert" className="mb-3 text-center text-xs font-medium text-rose-600">{error}</p>}
               <div className="flex items-center gap-3">
                 {liveAvatar}
                 <div className="h-12 min-w-0 flex-1 overflow-hidden rounded-2xl bg-[var(--ds-well)]">
@@ -1319,6 +1484,10 @@ export default function RealtimeInterrogationPanel({
                   {isEnglish ? 'You' : 'Tu'}
                 </span>
               </div>
+              {voiceProgress && voiceProgress !== 'speaking' && <div role="status" aria-live="polite" className="mt-3 flex items-center justify-center gap-2 text-xs font-medium text-[var(--text-secondary)]">
+                <Loader2 className="h-4 w-4 animate-spin motion-reduce:animate-none" />
+                <span>{voiceStatus || statusLabel}</span>
+              </div>}
             </div>
 
             {/* Transcript */}
@@ -1370,7 +1539,7 @@ export default function RealtimeInterrogationPanel({
                 {turnState === 'recording'
                   ? (isEnglish ? 'Tap to send your answer' : 'Tocca per inviare la risposta')
                   : turnState === 'responding'
-                    ? (isEnglish ? `${speakerName} speaking — tap to reply` : `${speakerName} parla — tocca per rispondere`)
+                    ? `${statusLabel} ${isEnglish ? 'Tap to reply.' : 'Tocca per rispondere.'}`
                     : (isEnglish ? 'Tap to answer' : 'Tocca per rispondere')}
               </p>
 

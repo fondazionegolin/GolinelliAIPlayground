@@ -187,6 +187,16 @@ export default function TeacherbotTestChat({ teacherbotId, onBack, mode = 'test'
           sessionSource={{ kind: teacherbot.enable_inquiry ? 'inquiry' : 'teacherbot', teacherbotId,
             botName: teacherbot.name, avatarStyle: teacherbot.avatar_style }}
           conversationHistory={messages}
+          answerVoiceTurn={teacherbot.enable_inquiry ? undefined : async (text, history, signal) => {
+            const response = mode === 'chat'
+              ? await teacherbotsApi.chatMessage(teacherbotId, text, conversationId, signal)
+              : await teacherbotsApi.test(teacherbotId, text, history, signal)
+            if (response.data.conversation_id) {
+              setConversationId(response.data.conversation_id)
+              if (response.data.conversation_id !== conversationId) onConversationChange?.(response.data.conversation_id, text)
+            }
+            return response.data.content
+          }}
           onClose={() => setVoiceOpen(false)}
           onTurn={(role, content) => setMessages(previous => [...previous, {
             id: `voice-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, role, content, timestamp: new Date(),

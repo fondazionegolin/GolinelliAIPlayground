@@ -21,6 +21,9 @@ STATELESS_ROUTES = {
     "/api/v1/coding/projects/{project_id}/shared/{key}/append",
     "/api/v1/coding/projects/{project_id}/data",
     "/api/v1/coding/projects/{project_id}/data/{key}",
+    "/api/v1/meshy/avatar/{model_id}",
+    "/api/v1/meshy/avatar-library",
+    "/api/v1/meshy/avatar-library/{index}",
 }
 
 

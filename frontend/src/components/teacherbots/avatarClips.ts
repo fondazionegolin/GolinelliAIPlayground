@@ -19,7 +19,8 @@ const isHips = (name: string) => /^mixamorig\d*[:_]?Hips$/i.test(name)
 export function restPose(root: THREE.Object3D): RestPose {
   const pose: RestPose = new Map()
   root.traverse(node => {
-    if ((node as THREE.Bone).isBone || node.name.startsWith('mixamorig')) {
+    // The shared library ships bones without a skin: the server marks them with extras.bone.
+    if ((node as THREE.Bone).isBone || node.userData?.bone || node.name.startsWith('mixamorig')) {
       pose.set(node.name, { quaternion: node.quaternion.clone(), position: node.position.clone() })
     }
   })

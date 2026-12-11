@@ -57,17 +57,18 @@ async def duration(data):
     return await asyncio.to_thread(_duration, data)
 
 
-async def reserve(db, teacher, price, model="", provider="elevenlabs"):
+async def reserve(db, teacher, price, model="", provider="elevenlabs", *, class_id=None, session_id=None, student_id=None):
     # Serialize reservations on the same budget; never hold locks during provider I/O.
-    limits = await credit_service.get_applicable_limits(db, teacher.tenant_id, teacher_id=teacher.id)
+    scope = dict(teacher_id=teacher.id, class_id=class_id, session_id=session_id, student_id=student_id)
+    limits = await credit_service.get_applicable_limits(db, teacher.tenant_id, **scope)
     if limits:
         limits = list((await db.scalars(select(CreditLimit).where(CreditLimit.id.in_([v.id for v in limits])).order_by(CreditLimit.id).with_for_update().execution_options(populate_existing=True))).all())
-    if not await credit_service.check_availability(db, teacher.tenant_id, price["cost"], teacher_id=teacher.id):
+    if not await credit_service.check_availability(db, teacher.tenant_id, price["cost"], **scope):
         raise HTTPException(402, "Crediti insufficienti per questa generazione")
     details = {"type": "voice_lab", "service": "Audio Lab", "action": price["action"],
                "billing_status": "reserved", "pricing": price,
                "limit_periods": {str(v.id): v.period_start.isoformat() for v in limits}}
-    tx = await credit_service.track_usage(db, teacher.tenant_id, provider, model or price["action"], price["cost"], details, teacher_id=teacher.id)
+    tx = await credit_service.track_usage(db, teacher.tenant_id, provider, model or price["action"], price["cost"], details, **scope)
     return tx
 
 

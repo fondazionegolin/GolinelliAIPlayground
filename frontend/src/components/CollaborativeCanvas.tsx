@@ -1512,7 +1512,8 @@ export const CollaborativeCanvas = forwardRef<CanvasHandle, CollaborativeCanvasP
     lastTransformEmitRef.current = now
     const socket = (window as any).socket
     if (!socket?.connected || !sessionId) return
-    updates.forEach(({ itemId, transform }) => socket.emit('canvas_item_transform', { session_id: sessionId, canvas_key: collaborationKey, item_id: itemId, transform }))
+    // volatile: a drag frame that cannot be sent now is dropped, never queued and replayed on a slow link.
+    updates.forEach(({ itemId, transform }) => (socket.volatile ?? socket).emit('canvas_item_transform', { session_id: sessionId, canvas_key: collaborationKey, item_id: itemId, transform }))
   }
   const emitTransientTransform = (itemId: string, transform: Partial<{ x: number; y: number; w: number; h: number }>) => {
     emitTransientTransforms([{ itemId, transform }])
@@ -1597,11 +1598,11 @@ export const CollaborativeCanvas = forwardRef<CanvasHandle, CollaborativeCanvasP
 
   const emitCursor = (point: Point, active = true) => {
     const now = performance.now()
-    if (active && now - lastCursorEmitRef.current < 50) return
+    if (active && now - lastCursorEmitRef.current < 100) return
     lastCursorEmitRef.current = now
     const socket = (window as any).socket
     if (!socket?.connected || !sessionId) return
-    socket.emit('canvas_cursor', { session_id: sessionId, canvas_key: collaborationKey, x: point.x, y: point.y, active })
+    ;(active ? (socket.volatile ?? socket) : socket).emit('canvas_cursor', { session_id: sessionId, canvas_key: collaborationKey, x: point.x, y: point.y, active })
   }
   const isLockedByOther = (itemId: string) => {
     const lock = locks[itemId]

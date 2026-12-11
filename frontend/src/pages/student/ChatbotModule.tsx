@@ -2941,6 +2941,22 @@ REGOLE IMPORTANTI:
         conversationHistory={messages
           .filter(message => message.content?.trim() && (message.role === 'user' || message.role === 'assistant'))
           .map(message => ({ role: message.role, content: message.content }))}
+        studentSpeech={!isTeacherPreview}
+        answerVoiceTurn={voiceSource?.kind !== 'teacherbot' || !selectedTeacherbot ? undefined : async (text, history, signal) => {
+          if (isTeacherPreview) {
+            const response = await teacherbotsApi.test(selectedTeacherbot.id, text, history, signal,
+              effectiveSelectedModel ? { llm_provider: effectiveSelectedModel.provider, llm_model: effectiveSelectedModel.model } : undefined)
+            return response.data.content
+          }
+          let convId = teacherbotConversationId
+          if (!convId) {
+            const response = await teacherbotsApi.startConversation(selectedTeacherbot.id, sessionId, signal)
+            convId = response.data.id
+            setTeacherbotConversationId(convId)
+          }
+          const response = await teacherbotsApi.sendMessage(convId!, text, signal, effectiveSelectedModel || undefined)
+          return response.data.content
+        }}
         onClose={() => {
           setShowVoiceInterrogation(false)
           if (voiceSource?.kind === 'inquiry' && !isTeacherPreview) setSelectedTeacherbot(null)

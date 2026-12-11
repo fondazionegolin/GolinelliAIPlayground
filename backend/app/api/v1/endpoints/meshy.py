@@ -3,7 +3,7 @@ import hashlib
 import logging
 import re
 from urllib.parse import quote, urlparse
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field, StringConstraints
 from typing import Annotated, Optional
@@ -17,6 +17,7 @@ from app.models.session import Class, Session, SessionModule
 from app.services.meshy_service import meshy_service
 from app.services import avatar_clip_library, avatar_face, background_jobs, bot_avatar_assets, meshy_archive
 from app.services.storage_service import storage_service
+from app.services.glb_optimize import shrink_glb_textures
 from app.models.teacherbot import Teacherbot
 from app.models.background_job import BackgroundJob
 from app.models.file import File as StoredFile
@@ -148,18 +149,41 @@ async def get_avatar_library(_actor: Annotated[StudentOrTeacher, Depends(get_stu
     return await asyncio.to_thread(avatar_clip_library.manifest)
 
 
+def _glb_response(request: Request, storage_key: str, etag: str, cache_control: str):
+    """Serve a stored GLB with an ETag: a browser that already has it gets a 304 without touching MinIO,
+    otherwise the file is streamed in chunks instead of being held whole in the worker's memory."""
+    headers = {"Cache-Control": cache_control, "ETag": etag}
+    # nginx gzips GLBs and then weakens the ETag (W/"..."): browsers send that form back.
+    if etag in [tag.strip().removeprefix("W/") for tag in request.headers.get("if-none-match", "").split(",")]:
+        return Response(status_code=304, headers=headers)
+    stream = storage_service.client.get_object(storage_service.bucket, storage_key)
+    headers["Content-Length"] = str(stream.headers.get("Content-Length", ""))
+
+    def chunks():
+        try:
+            yield from stream.stream(256 * 1024)
+        finally:
+            stream.close()
+            stream.release_conn()
+
+    if not headers["Content-Length"]:
+        headers.pop("Content-Length")
+    return StreamingResponse(chunks(), media_type=bot_avatar_assets.GLB_TYPE, headers=headers)
+
+
 @router.get("/avatar-library/{index}")
-async def get_avatar_library_part(index: int, _actor: Annotated[StudentOrTeacher, Depends(get_student_or_teacher)]):
+async def get_avatar_library_part(index: int, request: Request, _actor: Annotated[StudentOrTeacher, Depends(get_student_or_teacher)]):
     manifest = await asyncio.to_thread(avatar_clip_library.manifest)
     if not manifest or not any(part["index"] == index for part in manifest["parts"]):
         raise HTTPException(404, "Animazioni non disponibili")
-    data = await asyncio.to_thread(storage_service.download_file, avatar_clip_library.part_key(index))
-    return Response(data, media_type=bot_avatar_assets.GLB_TYPE, headers={"Cache-Control": "private, max-age=86400"})
+    key = avatar_clip_library.part_key(index, manifest.get("version", 1))  # versioned key: its content never changes
+    return await asyncio.to_thread(_glb_response, request, key, f'"{key.rsplit("/", 1)[-1]}"', "private, max-age=86400")
 
 
 @router.get("/avatar/{model_id}")
 async def get_avatar(
     model_id: UUID,
+    request: Request,
     actor: Annotated[StudentOrTeacher, Depends(get_student_or_teacher)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
@@ -179,8 +203,10 @@ async def get_avatar(
                 break
         else:
             raise HTTPException(404, "Mascotte non disponibile")
-    data = await asyncio.to_thread(storage_service.download_file, asset.storage_key)
-    return Response(data, media_type=bot_avatar_assets.GLB_TYPE, headers={"Cache-Control": "private, no-store"})
+    # The face step rewrites the GLB in place: revalidate every time, the checksum is the version.
+    return await asyncio.to_thread(
+        _glb_response, request, asset.storage_key, f'"{asset.checksum_sha256}"', "private, no-cache",
+    )
 
 
 async def _own_avatar_file(db: AsyncSession, actor: StudentOrTeacher, model_id: UUID) -> StoredFile:
@@ -225,6 +251,7 @@ async def detect_avatar_face(
         result = avatar_face.store(data, face)
     except ValueError as error:
         raise HTTPException(422, "Il modello non è un GLB valido.") from error
+    result = await asyncio.to_thread(shrink_glb_textures, result)  # no-op once already shrunk
     await asyncio.to_thread(storage_service.upload_file, asset.storage_key, result, bot_avatar_assets.GLB_TYPE)
     asset.size_bytes = len(result)
     asset.checksum_sha256 = hashlib.sha256(result).hexdigest()
@@ -289,7 +316,7 @@ async def get_model_avatar(
         "clips": list(bot_avatar_assets.DEFAULT_ACTIONS[rig_type]) if rig_type else [],
         "job": animation,
         "remesh_job": background_jobs.serialize(remesh) if remesh else None,
-        "avatar_error": (source.result_json or {}).get("avatar_error") if not asset else None,
+        "avatar_error": (source.result_json or {}).get("avatar_error") if not rig_type else None,
     }
 
 
@@ -548,22 +575,30 @@ MESHY_MAX_WAIT_SECONDS = 25 * 60
 
 
 async def _follow_meshy_task(
-    actor: StudentOrTeacher, mode: str, task_id: str, description: str, *, as_avatar: bool = False,
+    actor: StudentOrTeacher, mode: str, task_id: str, description: str, *, as_avatar: bool = False, credit_scope: dict | None = None,
 ) -> str:
     """Watch a Meshy task server-side as a background job, so the 3D Lab can show progress in the
     navbar and pick the task up again after the user changes page or reloads."""
     owner = background_jobs.JobOwner.from_actor(actor)
+    scope = credit_scope or {}
     fetch = meshy_service.get_text_to_3d_status if mode == "text" else meshy_service.get_image_to_3d_status
+
+    class AvatarProgress:
+        def __init__(self, ctx):
+            self.ctx = ctx
+
+        async def progress(self, value, label, **kwargs):
+            await self.ctx.progress(.60 + .36 * value if value is not None else None, label, **kwargs)
 
     async def work(ctx: background_jobs.JobContext) -> dict:
         if as_avatar:
             async with bot_avatar_assets.meshy_client() as client:
-                output = await bot_avatar_assets.wait_for_task(client, ctx, task_id, "Creo l’avatar 3D", .02, .87)
+                output = await bot_avatar_assets.wait_for_task(client, ctx, task_id, "Creo l’avatar 3D", .02, .53)
             result = {
                 "mode": mode, "task_id": task_id, "status": "SUCCEEDED",
                 "model_urls": output.get("model_urls"), "thumbnail_url": output.get("thumbnail_url"),
             }
-            await ctx.progress(.94, "Aggiungo l’avatar alla libreria", force=True)
+            await ctx.progress(.56, "Salvo il modello nella libreria", force=True)
             await meshy_archive.archive([*(result["model_urls"] or {}).values(), result["thumbnail_url"]])
             try:
                 model = await bot_avatar_assets.download_glb((result["model_urls"] or {}).get("glb"))
@@ -573,6 +608,32 @@ async def _follow_meshy_task(
                 result["avatar_error"] = (
                     error.detail if isinstance(error, HTTPException)
                     else "Modello generato. Il salvataggio nella libreria avatar non è riuscito."
+                )
+                # A raw mesh too heavy for the chat may still become a lighter rigged avatar.
+                if not (isinstance(error, HTTPException) and error.detail == bot_avatar_assets.TOO_DETAILED_FOR_CHAT):
+                    return result
+
+            async def charge(stage: str, count: int):
+                async with AsyncSessionLocal() as work_db:
+                    await credit_service.track_usage(
+                        work_db, owner.tenant_id, "meshy", "meshy-animation", count * MESHY_CREDIT_EUR,
+                        {"type": stage, "meshy_credits": count, "service": "AI 3D", "source_task_id": task_id}, **scope,
+                    )
+
+            try:
+                async with AsyncSessionLocal() as work_db:
+                    if not await credit_service.check_availability(
+                        work_db, owner.tenant_id, bot_avatar_assets.MAX_ANIMATION_CREDITS * MESHY_CREDIT_EUR, **scope,
+                    ):
+                        raise HTTPException(402, "Crediti insufficienti per il rigging e le animazioni.")
+                model, variant = await bot_avatar_assets.animate_model(task_id, AvatarProgress(ctx), charge)
+                await bot_avatar_assets.save_avatar(model, owner, description, source_id=ctx.job_id, variant=variant)
+                result.pop("avatar_error", None)
+            except Exception as error:
+                logger.warning("Automatic rigging for Meshy model %s failed: %s", task_id, error)
+                result["avatar_error"] = (
+                    error.detail if isinstance(error, HTTPException)
+                    else "Modello creato, ma rigging automatico non riuscito. Puoi riprovare con Anima."
                 )
             return result
         waited = 0.0
@@ -629,7 +690,7 @@ async def _follow_meshy_task(
         description=description,
         route=_lab_route(actor),
         resource_id=task_id,
-        expected_seconds=150.0 if mode == "text" else 300.0,
+        expected_seconds=(300.0 if mode == "text" else 450.0) if as_avatar else (150.0 if mode == "text" else 300.0),
         work=work,
     )
     return str(job_id)
@@ -723,9 +784,13 @@ async def _start_meshy_generation(request: dict, actor: StudentOrTeacher, db: As
     options = _mesh_options(request, has_image=has_image)
     if as_avatar:
         options["target_formats"] = list(dict.fromkeys(["glb", *options["target_formats"]]))
+        options["target_polycount"] = 10_000
+        options["topology"] = "triangle"
+        options["should_remesh"] = options["model_type"] == "standard"
+        options["pose_mode"] = options["pose_mode"] or "t-pose"
     actual_model = options["ai_model"]
     meshy_credit_cost = _meshy_credit_cost(options, has_image=has_image) + (10 if as_avatar and not has_image else 0)
-    estimated_cost = round(meshy_credit_cost * MESHY_CREDIT_EUR, 6)
+    estimated_cost = round((meshy_credit_cost + (bot_avatar_assets.MAX_ANIMATION_CREDITS if as_avatar else 0)) * MESHY_CREDIT_EUR, 6)
     tenant_id, credit_scope = await _credit_context(db, actor)
     if not await credit_service.check_availability(db, tenant_id, estimated_cost=estimated_cost, **credit_scope):
         raise HTTPException(status_code=402, detail="Crediti insufficienti")
@@ -755,6 +820,8 @@ async def _start_meshy_generation(request: dict, actor: StudentOrTeacher, db: As
                     unknown = re.search(r'Unknown parameter \\?"(\w+)\\?"', created.text) if created.status_code == 400 else None
                     if not unknown or unknown.group(1) not in payload:
                         break
+                    if unknown.group(1) in {"should_remesh", "target_polycount", "topology"}:
+                        break
                     logger.warning("Meshy v2 rejected parameter %s: retrying without it", unknown.group(1))
                     payload.pop(unknown.group(1))
                 created.raise_for_status()
@@ -770,7 +837,7 @@ async def _start_meshy_generation(request: dict, actor: StudentOrTeacher, db: As
             task_id = await meshy_service.start_text_to_3d(prompt=prompt, **options)
             mode = "text"
         await credit_service.track_usage(
-            db, tenant_id, "meshy", actual_model, estimated_cost,
+            db, tenant_id, "meshy", actual_model, meshy_credit_cost * MESHY_CREDIT_EUR,
             {
                 "image_count": 1,
                 "type": f"{mode}_to_3d",
@@ -803,7 +870,7 @@ async def _start_meshy_generation(request: dict, actor: StudentOrTeacher, db: As
         raise HTTPException(status_code=500, detail=str(exc))
 
     description = prompt or "Modello 3D da immagine"
-    job_id = await _follow_meshy_task(actor, mode, task_id, description, as_avatar=as_avatar)
+    job_id = await _follow_meshy_task(actor, mode, task_id, description, as_avatar=as_avatar, credit_scope=credit_scope)
     return {"task_id": task_id, "job_id": job_id, "task_type": mode, "ai_model": actual_model, "meshy_credits": meshy_credit_cost}
 
 

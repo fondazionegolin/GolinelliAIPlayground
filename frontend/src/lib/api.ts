@@ -1329,6 +1329,10 @@ export const llmApi = {
     api.post<{ audio: string; mime: string; visemes: Array<[number, number, string]> }>(
       '/llm/realtime/support-chat-speech', { text, language }, { timeout: 60000 }
     ),
+  synthesizeTeacherbotSpeech: (teacherbotId: string, text: string, language: string) =>
+    api.post<{ audio: string; mime: string; visemes: Array<[number, number, string]> }>(
+      '/llm/realtime/teacherbot-speech', { teacherbot_id: teacherbotId, text, language }, { timeout: 60000 }
+    ),
   createRealtimeInterrogationSession: (
     topic: string,
     language: string,
@@ -1733,7 +1737,7 @@ export interface InquiryTurnResult {
 
 export const teacherbotsApi = {
   chatHistory: (id: string, conversationId?: string | null) => api.get(`/teacher/teacherbots/${id}/chat`, { params: { conversation_id: conversationId || undefined } }),
-  chatMessage: (id: string, content: string, conversationId?: string | null) => api.post(`/teacher/teacherbots/${id}/chat`, { content, conversation_id: conversationId || undefined }, { timeout: 180000 }),
+  chatMessage: (id: string, content: string, conversationId?: string | null, signal?: AbortSignal) => api.post(`/teacher/teacherbots/${id}/chat`, { content, conversation_id: conversationId || undefined }, { timeout: 180000, signal }),
   defaults: () => api.get('/teacher/teacherbots/defaults'),
   chatInfo: (id: string) => api.get(`/teacher/teacherbots/${id}/chat-info`),
   // Teacher endpoints

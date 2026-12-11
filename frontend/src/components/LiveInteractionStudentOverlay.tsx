@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
-import { io, Socket } from 'socket.io-client'
+import type { Socket } from 'socket.io-client'
+import { acquireSocket, releaseSocket } from '@/hooks/useSocket'
 import { liveInteractionApi } from '@/lib/api'
 import LiveEscapeRoomStudent, { type LiveEscapeState } from '@/components/LiveEscapeRoomStudent'
 import { useToast } from '@/components/ui/use-toast'
@@ -278,13 +279,8 @@ export default function LiveInteractionStudentOverlay({ sessionId, interactionId
     const socketToken = studentToken || localStorage.getItem('student_token')
     if (!socketToken || !sessionId) return
 
-    const socket = io(window.location.origin, {
-      path: '/socket.io',
-      auth: { token: socketToken },
-      transports: ['websocket', 'polling'],
-      reconnection: true,
-      reconnectionDelay: 3000,
-    })
+    // The tab's shared socket: a dedicated one per overlay added a connection for every student in the session.
+    const socket = acquireSocket(socketToken)
     socketRef.current = socket
 
     const handleState = (data: {
@@ -340,7 +336,12 @@ export default function LiveInteractionStudentOverlay({ sessionId, interactionId
     socket.on('live_interaction_state', handleState)
     socket.on('live_interaction_answer_count', handleCount)
 
-    return () => { socket.disconnect(); socketRef.current = null }
+    return () => {
+      socket.off('live_interaction_state', handleState)
+      socket.off('live_interaction_answer_count', handleCount)
+      releaseSocket(socketToken, socket)
+      socketRef.current = null
+    }
   }, [interactionId, resetAnswerState, sessionId, studentToken])
 
   const submit = async () => {

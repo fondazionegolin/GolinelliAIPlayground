@@ -15,6 +15,7 @@ from app.core.database import AsyncSessionLocal
 from app.models.enums import OwnerType, Scope
 from app.models.file import File
 from app.services.background_jobs import JobOwner
+from app.services.glb_optimize import shrink_glb_textures
 from app.services.meshy_service import MESHY_V2_URL
 from app.services.storage_service import storage_service
 
@@ -32,6 +33,10 @@ DEFAULT_ACTIONS = {
 }
 MAX_ANIMATION_CREDITS = RIG_CHECK_CREDITS + RIG_CREDITS + ACTION_CREDITS * max(map(len, DEFAULT_ACTIONS.values()))
 MAX_ASSET_BYTES = 35 * 1024 * 1024
+# What one student downloads to see the mascot, after texture shrinking. Rigged avatars
+# (15k polygons) stay near 1-2 MB; only raw high-poly 3D Lab meshes go past this.
+CHAT_AVATAR_MAX_BYTES = 8 * 1024 * 1024
+TOO_DETAILED_FOR_CHAT = "Modello troppo dettagliato per la chat: rimaglialo nel Lab 3D (30.000 poligoni o meno) e riprova."
 ASSET_PREFIX = "bot-avatars/"
 GLB_TYPE = "model/gltf-binary"
 MARINO_ID = UUID("00000000-0000-4000-8000-000000000001")
@@ -235,6 +240,10 @@ async def save_avatar(
     if variant:
         key = f"{ASSET_PREFIX}{owner.tenant_id}/{file_id}/{variant}.glb"
     name = " ".join(instructions.replace("\0", "").split())[:90] or "Mascotte"
+    # Every student who meets the mascot downloads it: 2048 px textures made it ~12 MB.
+    data = await asyncio.to_thread(shrink_glb_textures, data)
+    if len(data) > CHAT_AVATAR_MAX_BYTES:
+        raise HTTPException(422, TOO_DETAILED_FOR_CHAT)
     await asyncio.to_thread(storage_service.upload_file, key, data, GLB_TYPE)
     try:
         async with AsyncSessionLocal() as db:

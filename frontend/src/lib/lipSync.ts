@@ -79,7 +79,7 @@ export function takeSpeakable(buffer: string, flush: boolean): { chunks: string[
 
 export interface SpokenChunk { audio: string; mime: string; visemes: VisemeSegment[] }
 
-interface Playable { buffer: AudioBuffer; visemes: VisemeSegment[] }
+interface Playable { buffer: AudioBuffer; visemes: VisemeSegment[]; text: string }
 
 /**
  * Speaks text chunks one after the other. Synthesis of the next chunk starts as soon as it is enqueued, so the
@@ -98,7 +98,7 @@ export class SpeechQueue {
     private readonly context: AudioContext,
     private readonly analyser: AnalyserNode,
     private readonly synthesize: (text: string) => Promise<SpokenChunk>,
-    private readonly hooks: { onStart: () => void; onIdle: () => void; onError: (error: unknown) => void },
+    private readonly hooks: { onStart: (text: string) => void; onIdle: () => void; onError: (error: unknown) => void; onPause?: () => void },
   ) {
     analyser.connect(context.destination)
   }
@@ -111,7 +111,7 @@ export class SpeechQueue {
     this.items.push(this.synthesize(text).then(async chunk => {
       const bytes = Uint8Array.from(atob(chunk.audio), char => char.charCodeAt(0))
       const buffer = await this.context.decodeAudioData(bytes.buffer)
-      return { buffer, visemes: chunk.visemes }
+      return { buffer, visemes: chunk.visemes, text }
     }).catch(error => {
       if (generation === this.generation) this.hooks.onError(error)
       return null
@@ -160,12 +160,13 @@ export class SpeechQueue {
         this.source = source
         this.visemes = playable.visemes
         this.startedAt = this.context.currentTime
-        this.hooks.onStart()
+        this.hooks.onStart(playable.text)
         source.start()
       })
       if (generation !== this.generation) return
     }
     this.running = false
     if (this.ended) this.hooks.onIdle()
+    else this.hooks.onPause?.()
   }
 }

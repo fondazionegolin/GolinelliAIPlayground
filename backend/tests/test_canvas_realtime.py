@@ -42,7 +42,7 @@ async def test_canvas_transform_relays_only_valid_bounded_values(monkeypatch):
             "user_id": "teacher-1",
             "transform": {"x": 120.5, "y": -10.0, "w": 10_000.0},
         },
-        room="session:session-1",
+        room="canvas:session-1:geometria 1",  # only sockets with this board open
         skip_sid="canvas-test-sid",
     )
 
@@ -99,6 +99,6 @@ async def test_canvas_cursor_broadcasts_presence_without_persisting(monkeypatch)
             "x": 125.5,
             "y": -40.0,
         },
-        room="session:session-1",
+        room="canvas:session-1:geometria 1",  # only sockets with this board open
         skip_sid="canvas-cursor-sid",
     )

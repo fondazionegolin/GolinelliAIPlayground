@@ -126,7 +126,7 @@ export function meshyAvatarFromGltf(gltf: Awaited<ReturnType<GLTFLoader['parseAs
   const direction = new THREE.Vector3()
 
   /** Arms (and legs when dancing) of a procedural scene, laid over whatever the clips did this frame. */
-  function overlayScene(mode: AvatarPose, activity: AvatarActivity, time: number, loudness: number, reduced: boolean) {
+  function overlayScene(mode: AvatarPose, activity: AvatarActivity | null, time: number, loudness: number, reduced: boolean) {
     const motion = avatarMotion(mode, activity, time, loudness, reduced)
     for (const { side, upper, elbow } of arms) {
       const arm = motion.arm(side)
@@ -221,7 +221,7 @@ export function meshyAvatarFromGltf(gltf: Awaited<ReturnType<GLTFLoader['parseAs
           wasReduced = reduced
         }
         mixer.update(reduced ? 0 : dt)
-        if (scene && arms.length === 2) overlayScene(mode, scene, time, loudness, reduced)
+        if ((scene || (!reduced && !performing && mode === 'listening')) && arms.length === 2) overlayScene(mode, scene, time, loudness, reduced)
         poseMouth(loudness, rounding, blend)
       },
     }
