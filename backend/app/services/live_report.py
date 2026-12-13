@@ -64,8 +64,14 @@ def is_graded(slide: dict) -> bool:
     return slide.get("type") == "mcq" and isinstance(slide.get("correct_option"), int)
 
 
-async def collect(db: AsyncSession, li: LiveInteraction) -> dict[str, Any]:
-    """Everything the report prints, as plain data (also what the tests assert on)."""
+async def collect(db: AsyncSession, li: LiveInteraction, run_id: UUID | None = None) -> dict[str, Any]:
+    """Everything the report prints, as plain data (also what the tests assert on).
+
+    A module can run many times: the report covers one run (the requested one, else the current/latest), with the
+    slides as they were in that run. A module that never ran reads its own slides and has no answers yet.
+    """
+    from app.services import live_runs
+    li = live_runs.view(li, await live_runs.resolve(db, li, run_id))
     session = (await db.execute(select(Session).where(Session.id == li.session_id))).scalar_one_or_none()
     klass = (await db.execute(select(Class).where(Class.id == session.class_id))).scalar_one_or_none() if session else None
     teacher = (await db.execute(select(User).where(User.id == li.created_by))).scalar_one_or_none()
@@ -78,12 +84,18 @@ async def collect(db: AsyncSession, li: LiveInteraction) -> dict[str, Any]:
         "started_at": li.started_at,
         "ended_at": li.ended_at,
         "duration": (li.ended_at - li.started_at).total_seconds() if li.started_at and li.ended_at else None,
+        "run_id": str(li.run_id) if li.run_id else None,
         "enrolled": len(students),
         "type": li.interaction_type,
     }
     if li.interaction_type == "escape_room":
         return {"meta": meta, **await _collect_escape(db, li)}
     return {"meta": meta, **await _collect_slides(db, li, students)}
+
+
+def _run_filter(column, view):
+    """Answers of the reported run; a module that never ran has none (lobby rows have no run)."""
+    return column == view.run_id if view.run_id else column.is_(None)
 
 
 async def _collect_slides(db: AsyncSession, li: LiveInteraction, students: list[SessionStudent]) -> dict[str, Any]:
@@ -95,6 +107,7 @@ async def _collect_slides(db: AsyncSession, li: LiveInteraction, students: list[
         select(LiveInteractionResponse, SessionStudent.nickname)
         .join(SessionStudent, LiveInteractionResponse.student_id == SessionStudent.id)
         .where(LiveInteractionResponse.live_interaction_id == li.id)
+        .where(_run_filter(LiveInteractionResponse.run_id, li))
         .order_by(LiveInteractionResponse.slide_index, LiveInteractionResponse.created_at)
     )).all()
 
@@ -155,6 +168,7 @@ async def _collect_escape(db: AsyncSession, li: LiveInteraction) -> dict[str, An
         select(LiveEscapeParticipant, SessionStudent.nickname)
         .join(SessionStudent, LiveEscapeParticipant.student_id == SessionStudent.id)
         .where(LiveEscapeParticipant.live_interaction_id == li.id)
+        .where(_run_filter(LiveEscapeParticipant.run_id, li))
     )).all()
     now = datetime.now(timezone.utc)
     participants = []
@@ -354,8 +368,8 @@ def html_to_pdf(body: str, footer: str) -> bytes:
     return out
 
 
-async def build_pdf(db: AsyncSession, li: LiveInteraction) -> bytes:
+async def build_pdf(db: AsyncSession, li: LiveInteraction, run_id: UUID | None = None) -> bytes:
     import asyncio
 
-    data = await collect(db, li)
+    data = await collect(db, li, run_id)
     return await asyncio.to_thread(html_to_pdf, render_html(data), f"Golinelli.ai · {li.title}"[:90])

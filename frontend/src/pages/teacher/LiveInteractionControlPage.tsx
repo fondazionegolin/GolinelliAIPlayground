@@ -1,7 +1,7 @@
 import { ToolbarButton } from '@/design'
 import { SectionHeading } from '@/design/primitives/SectionHeading'
 import { useState, useEffect, useRef } from 'react'
-import { useParams, useNavigate } from 'react-router-dom'
+import { useParams, useNavigate, useSearchParams } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { io, Socket } from 'socket.io-client'
 import { motion } from 'framer-motion'
@@ -11,8 +11,11 @@ import { useToast } from '@/components/ui/use-toast'
 import { downloadLiveReport } from '@/lib/liveReport'
 import EndSessionDialog from '@/components/live/EndSessionDialog'
 import LiveEscapeRoomControl from '@/components/teacher/LiveEscapeRoomControl'
+import { LiveRunHistory, LiveRunLauncher, runDate, runPlace, useLiveRuns } from '@/components/live/LiveRuns'
+import { AskSupportButton } from '@/components/teacher/AskSupportButton'
+import { useSupportView, type SupportViewContext } from '@/lib/supportContext'
 import {
-  Play, SkipForward, Square, Users, Clock, CheckCircle2,
+  SkipForward, Square, Users, Clock, CheckCircle2,
   ListChecks, CloudLightning, MessageSquare, ThumbsUp, Zap, ArrowLeft, Trophy, FileDown, Loader2,
 } from '@/components/icons'
 import { tl } from '@/i18n/tl'
@@ -400,25 +403,38 @@ export default function LiveInteractionControlPage() {
   const [answerCount, setAnswerCount] = useState<{ count: number; total: number } | null>(null)
   const [confirmEnd, setConfirmEnd] = useState(false)
   const [downloadingReport, setDownloadingReport] = useState(false)
+  const [searchParams, setSearchParams] = useSearchParams()
+  const runParam = searchParams.get('run')
 
   const { data: interaction, isLoading } = useQuery({
     queryKey: ['live-interaction', interactionId],
     queryFn: () => liveInteractionApi.get(interactionId!).then(r => r.data),
     enabled: !!interactionId,
   })
+  const { data: runs = [] } = useLiveRuns(interactionId)
+  const moduleActive = (liveState?.status || interaction?.status) === 'ACTIVE'
+  // While a run is live the page follows it; otherwise the chosen past run (default: the latest).
+  const resultsRunId: string | null = moduleActive
+    ? (interaction?.current_run_id ?? null)
+    : (runParam && runs.some(run => run.id === runParam) ? runParam : runs[0]?.id ?? null)
+  const selectedRun = runs.find(run => run.id === resultsRunId) ?? null
+  const selectRun = (runId: string) => setSearchParams(params => { params.set('run', runId); return params }, { replace: true })
 
   const { data: results, refetch: refetchResults } = useQuery<ResultsData>({
-    queryKey: ['live-interaction-results', interactionId],
-    queryFn: () => liveInteractionApi.results(interactionId!).then(r => r.data),
-    enabled: false,
+    queryKey: ['live-interaction-results', interactionId, resultsRunId],
+    queryFn: () => liveInteractionApi.results(interactionId!, resultsRunId).then(r => r.data),
+    enabled: !!interactionId && !!resultsRunId,
     staleTime: 0,
   })
 
-  useEffect(() => {
-    if (interaction?.status === 'ACTIVE' || interaction?.status === 'CLOSED') {
-      refetchResults()
-    }
-  }, [interaction?.status])
+  const supportView: SupportViewContext | null = interaction ? (selectedRun
+    ? { kind: 'live_run', label: `Live · ${interaction.title} · ${runPlace(selectedRun)} ${runDate(selectedRun.started_at)}`, liveInteractionId: interaction.id, liveRunId: selectedRun.id, sessionId: selectedRun.session_id }
+    : { kind: 'live', label: `Live · ${interaction.title}`, liveInteractionId: interaction.id }) : null
+  useSupportView(supportView)
+  const refreshRuns = () => {
+    queryClient.invalidateQueries({ queryKey: ['live-interaction-runs', interactionId] })
+    queryClient.invalidateQueries({ queryKey: ['live-interactions'] })
+  }
 
   useEffect(() => {
     if (!interaction?.session_id) return
@@ -445,6 +461,7 @@ export default function LiveInteractionControlPage() {
       if (data.status === 'CLOSED') {
         refetchResults()
         queryClient.invalidateQueries({ queryKey: ['live-interaction', interactionId] })
+        refreshRuns()
       }
     })
 
@@ -464,8 +481,11 @@ export default function LiveInteractionControlPage() {
   // ── Mutations ──
 
   const startMutation = useMutation({
-    mutationFn: () => liveInteractionApi.start(interactionId!),
-    onSuccess: (res) => {
+    mutationFn: (sessionId: string | null) => liveInteractionApi.start(interactionId!, sessionId),
+    onSuccess: async (res) => {
+      setSearchParams(params => { params.delete('run'); return params }, { replace: true })
+      await queryClient.invalidateQueries({ queryKey: ['live-interaction', interactionId] })
+      refreshRuns()
       setLiveState(prev => ({
         live_interaction_id: interactionId!,
         title: interaction?.title || '',
@@ -478,9 +498,11 @@ export default function LiveInteractionControlPage() {
         total_students: prev?.total_students || 0,
       }))
       setAnswerCount(prev => ({ count: 0, total: prev?.total || 0 }))
-      refetchResults()
     },
-    onError: () => toast({ title: tl("Errore nell'avvio"), variant: 'destructive' }),
+    onError: (err: unknown) => {
+      const msg = (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail
+      toast({ title: typeof msg === 'string' ? msg : tl("Errore nell'avvio"), variant: 'destructive' })
+    },
   })
 
   const nextMutation = useMutation({
@@ -489,6 +511,7 @@ export default function LiveInteractionControlPage() {
       if (res.data.status === 'CLOSED') {
         setLiveState(prev => prev ? { ...prev, status: 'CLOSED' } : null)
         refetchResults()
+        refreshRuns()
       } else {
         const nextIdx = res.data.current_slide_index
         setLiveState(prev => prev ? {
@@ -514,7 +537,7 @@ export default function LiveInteractionControlPage() {
       setConfirmEnd(false)
       setLiveState(prev => prev ? { ...prev, status: 'CLOSED' } : null)
       refetchResults()
-      queryClient.invalidateQueries({ queryKey: ['live-interactions'] })
+      refreshRuns()
     },
     onError: () => toast({ title: tl("Errore"), variant: 'destructive' }),
   })
@@ -530,9 +553,9 @@ export default function LiveInteractionControlPage() {
   const totalStudents  = answerCount?.total ?? liveState?.total_students ?? 0
   const startedAt      = liveState?.current_slide_started_at
   const isLastSlide    = slideIndex >= totalSlides - 1
-  const isClosed       = status === 'CLOSED'
   const isActive       = status === 'ACTIVE'
-  const isDraft        = !status || status === 'DRAFT'
+  // A finished run is shown as a report; the module itself is always ready for a new run.
+  const isClosed       = !isActive && selectedRun?.status === 'CLOSED'
   const remaining      = useTimer(startedAt, currentSlide?.max_seconds || 60, isActive)
   const timerUrgent    = remaining !== null && remaining <= 10
   const allAnswered    = totalStudents > 0 && responseCount >= totalStudents
@@ -558,7 +581,7 @@ export default function LiveInteractionControlPage() {
   )
 
   if (interaction.interaction_type === 'escape_room') {
-    return <LiveEscapeRoomControl interaction={interaction} onBack={() => navigate('/teacher/live-interaction')} />
+    return <LiveEscapeRoomControl interaction={interaction} supportView={supportView} runs={runs} selectedRunId={resultsRunId} onSelectRun={selectRun} onRunsChanged={refreshRuns} onBack={() => navigate('/teacher/live-interaction')} />
   }
 
   const SlideIcon = currentSlide ? SLIDE_ICON[currentSlide.type] : Zap
@@ -576,38 +599,31 @@ export default function LiveInteractionControlPage() {
             <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" /> LIVE
           </span>
         )}
-        {isClosed && (
-          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-slate-100 text-slate-600 text-sm font-medium flex-shrink-0">
-            <CheckCircle2 className="h-3.5 w-3.5" /> {tl("Completata")}
+        {!isActive && (
+          <span className="flex-shrink-0 text-sm text-[var(--text-secondary)]">
+            {runs.length ? (runs.length === 1 ? tl("1 sessione") : tl("{0} sessioni", runs.length)) : tl("Mai avviato")}
           </span>
         )}
-        {isDraft && (
-          <span className="px-3 py-1 rounded-full bg-amber-100 text-amber-700 text-sm font-medium flex-shrink-0">{tl("Bozza")}</span>
-        )}
+        <AskSupportButton view={supportView} className="h-9" />
       </div>
 
-      {/* ── DRAFT: start prompt ── */}
-      {isDraft && (
-        <div className="relative overflow-hidden bg-gradient-to-br from-indigo-600 via-purple-600 to-pink-600 rounded-3xl p-12 text-center text-white shadow-2xl">
-          <div className="absolute top-0 right-0 w-72 h-72 bg-white/5 rounded-full -translate-y-24 translate-x-24" />
-          <div className="absolute bottom-0 left-0 w-48 h-48 bg-white/5 rounded-full translate-y-16 -translate-x-12" />
-          <div className="relative z-10">
-            <div className="w-24 h-24 rounded-2xl bg-white/20 backdrop-blur-sm flex items-center justify-center mx-auto mb-6 shadow-inner">
-              <Play className="h-12 w-12 text-white" />
-            </div>
-            <h2 className="text-3xl font-semibold mb-3">{tl("Pronto per iniziare?")}</h2>
-            <p className="text-white/70 mb-8 text-base max-w-sm mx-auto">
-              {totalSlides} {totalSlides === 1 ? tl("domanda") : tl("domande")} {tl("· Gli studenti vedranno la prima slide non appena premi Avvia")}
+      {/* ── Not running: open a new run, then explore the past ones ── */}
+      {!isActive && (
+        <div className="space-y-5">
+          <LiveRunLauncher
+            lastSessionId={interaction.session_id ?? null}
+            hasRuns={runs.length > 0}
+            pending={startMutation.isPending}
+            onStart={sessionId => startMutation.mutate(sessionId)}
+            onEdit={() => navigate(`/teacher/live-interaction?edit=${interaction.id}`)}
+            startLabel={tl("Avvia sessione live")}
+          />
+          {!runs.length && (
+            <p className="text-sm text-[var(--text-secondary)]">
+              {totalSlides} {totalSlides === 1 ? tl("domanda") : tl("domande")} {tl("· Gli studenti vedranno la prima slide non appena premi Avvia. Ogni avvio è una nuova sessione: il quiz resta lo stesso e lo storico si conserva qui.")}
             </p>
-            <button
-              onClick={() => startMutation.mutate()}
-              disabled={startMutation.isPending}
-              className="inline-flex items-center gap-3 bg-white text-indigo-700 font-semibold px-10 py-4 rounded-2xl shadow-xl hover:shadow-2xl hover:bg-indigo-50 transition duration-200 disabled:opacity-60 text-lg"
-            >
-              <Play className="h-6 w-6" />
-              {startMutation.isPending ? tl("Avvio in corso...") : tl("Avvia sessione live")}
-            </button>
-          </div>
+          )}
+          <LiveRunHistory interactionId={interaction.id} title={interaction.title} runs={runs} selectedRunId={resultsRunId} onSelect={selectRun} />
         </div>
       )}
 
@@ -744,16 +760,17 @@ export default function LiveInteractionControlPage() {
             <div className="w-16 h-16 rounded-2xl bg-white/20 flex items-center justify-center mx-auto mb-4">
               <CheckCircle2 className="h-9 w-9 text-white" />
             </div>
-            <h2 className="text-2xl font-semibold mb-1">{tl("Sessione completata")}</h2>
+            <h2 className="text-2xl font-semibold mb-1">{selectedRun ? runPlace(selectedRun) : tl("Sessione completata")}</h2>
             <p className="text-white/80 text-sm">
-              {results?.results?.length || totalSlides} slide · {totalStudents} {tl("studenti partecipanti")}
+              {selectedRun ? `${runDate(selectedRun.started_at)} · ` : ''}{results?.results?.length || totalSlides} slide · {selectedRun?.participants ?? totalStudents} {tl("studenti partecipanti")}
             </p>
+            {selectedRun?.edited_since && <p className="mt-1 text-xs text-white/70">{tl("Il quiz è stato modificato dopo questa sessione: qui vedi le domande com'erano allora.")}</p>}
             <button
               type="button"
               disabled={downloadingReport}
               onClick={async () => {
                 setDownloadingReport(true)
-                try { await downloadLiveReport(interactionId!, interaction?.title || results?.title || '') }
+                try { await downloadLiveReport(interactionId!, interaction?.title || results?.title || '', resultsRunId) }
                 catch { toast({ title: tl("Impossibile scaricare il report"), variant: 'destructive' }) }
                 finally { setDownloadingReport(false) }
               }}

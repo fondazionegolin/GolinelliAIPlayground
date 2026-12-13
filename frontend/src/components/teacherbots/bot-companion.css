@@ -42,13 +42,6 @@
   visibility: hidden;
 }
 
-.bot-companion .bot-companion-phone {
-  position: absolute;
-  right: 0;
-  bottom: -0.75rem;
-  z-index: 1;
-}
-
 .teacher-support-header:has(.bot-companion-header-avatar) {
   --support-avatar-bar-height: 5.5rem;
   block-size: var(--support-avatar-bar-height);
@@ -80,24 +73,30 @@
   outline-color: var(--ds-avatar-bubble-ink);
 }
 
-.bot-companion-header-actions {
-  display: flex;
-  flex-direction: column;
-  gap: 0.25rem;
-}
-
-.bot-companion-compact .bot-companion-header-actions button {
-  width: 1.75rem;
-  height: 1.75rem;
-}
-
 .bot-companion-floating {
   position: fixed;
   inset: 0 auto auto 0;
-  z-index: 100;
+  z-index: 30;
+  will-change: transform;
 }
 
-.bot-companion-floating-avatar {
+/* The canvas lives inside the bubble while docked, so it shares its clipping and stacking. */
+.bot-companion-avatar-host,
+.bot-companion-avatar-slot {
+  position: absolute;
+  inset: 0;
+}
+
+.bot-companion-bubble .bot-companion-avatar-host {
+  pointer-events: none;
+}
+
+.bot-companion-bubble .bot-companion-floating-avatar canvas {
+  transform: scale(1.35);
+  transform-origin: 50% 30%;
+}
+
+.bot-companion-avatar-slot .bot-companion-floating-avatar {
   filter: drop-shadow(0 10px 12px rgb(0 0 0 / 28%));
 }
 
@@ -172,7 +171,6 @@
 .bot-companion-pill:has(:focus-visible) .bot-companion-pill-actions,
 .bot-companion-pill-open .bot-companion-pill-actions {
   max-width: 12rem;
-  margin-left: 0.25rem;
   opacity: 1;
 }
 

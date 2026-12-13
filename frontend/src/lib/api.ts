@@ -2405,16 +2405,20 @@ export const liveInteractionApi = {
     api.post(`/teacher/live-interactions/${id}/duplicate`, data),
   delete: (id: string) =>
     api.delete(`/teacher/live-interactions/${id}`),
-  start: (id: string) =>
-    api.post(`/teacher/live-interactions/${id}/start`),
+  /** Opens a new run of the module, in the given class session (default: where it last ran). */
+  start: (id: string, sessionId?: string | null) =>
+    api.post(`/teacher/live-interactions/${id}/start`, sessionId ? { session_id: sessionId } : undefined),
+  /** Every run (class session) of the module, newest first. */
+  runs: (id: string) =>
+    api.get(`/teacher/live-interactions/${id}/runs`),
   next: (id: string) =>
     api.post(`/teacher/live-interactions/${id}/next`),
   end: (id: string) =>
     api.post(`/teacher/live-interactions/${id}/end`),
-  results: (id: string) =>
-    api.get(`/teacher/live-interactions/${id}/results`),
-  reportPdf: (id: string) =>
-    api.get(`/teacher/live-interactions/${id}/report.pdf`, { responseType: 'blob' }),
+  results: (id: string, runId?: string | null) =>
+    api.get(`/teacher/live-interactions/${id}/results`, { params: runId ? { run_id: runId } : undefined }),
+  reportPdf: (id: string, runId?: string | null) =>
+    api.get(`/teacher/live-interactions/${id}/report.pdf`, { responseType: 'blob', params: runId ? { run_id: runId } : undefined }),
   enablePublicLink: (id: string) =>
     api.post(`/teacher/live-interactions/${id}/public-link`),
   disablePublicLink: (id: string) =>
@@ -2494,6 +2498,27 @@ export type BackgroundJob = {
   updated_at?: string | null
   finished_at?: string | null
   seen_at?: string | null
+}
+
+export interface PaintingStroke {
+  start: number
+  duration: number
+  color: number
+  angle: number
+  reverse: boolean
+}
+
+export type CompanionScene =
+  | { version: 1; kind: 'juggle'; frames: number[][] }
+  | { version: 1; kind: 'paint'; strokes: PaintingStroke[] }
+
+export const companionScenesApi = {
+  resolve: (text: string, avatarActive: boolean, signal: AbortSignal) =>
+    api.post<
+      | { status: 'unmatched' | 'inactive' }
+      | { status: 'ready'; scene: CompanionScene }
+      | { status: 'working'; job_id: string; kind: CompanionScene['kind']; started?: boolean }
+    >('/avatar-scenes/resolve', { text: text.slice(0, 1500), avatar_active: avatarActive }, { signal }),
 }
 
 export const jobsApi = {

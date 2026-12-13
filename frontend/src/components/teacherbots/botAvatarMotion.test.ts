@@ -64,3 +64,13 @@ describe('listening gestures', () => {
     expect(avatarMotion('listening', null, 7, 0, true).head).toEqual(avatarMotion('listening', null, 16, 0, true).head)
   })
 })
+
+describe('juggling scene', () => {
+  it('moves both arms and respects reduced motion', () => {
+    const start = avatarMotion('idle', 'juggle', 0, 0, false)
+    const later = avatarMotion('idle', 'juggle', .5, 0, false)
+    expect(later.arm(1).upperX).not.toBe(start.arm(1).upperX)
+    expect(later.arm(-1).upperX).not.toBe(start.arm(-1).upperX)
+    expect(avatarMotion('idle', 'juggle', .5, 0, true).arm(1)).toEqual(start.arm(1))
+  })
+})

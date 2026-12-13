@@ -17,14 +17,14 @@ from app.services.session_capacity import concurrent_students, full_message
 from app.core.database import get_db
 from app.core.security import create_student_join_token, generate_join_code
 from app.core.permissions import teacher_can_access_session
-from app.models.live_interaction import LiveEscapeParticipant, LiveInteraction, LiveInteractionResponse
+from app.models.live_interaction import LiveEscapeParticipant, LiveInteraction, LiveInteractionResponse, LiveInteractionRun
 from app.models.session import Class, Session, SessionStudent
 from app.models.teacherbot import Teacherbot
 from app.models.tenant import Tenant
 from app.models.user import User
 from app.realtime.gateway import sio
 from app.services.credit_service import credit_service
-from app.services import reference_pdf
+from app.services import live_runs, reference_pdf
 from app.services.json_extract import extract_json
 from app.services.llm_service import llm_service
 from app.services.teacherbot_escape_room import ESCAPE_PROMPT, answers_match, generate_plan, judge_semantic_answer, validate_plan
@@ -146,6 +146,16 @@ def _duplicate_as_draft(
 LOBBY_MAX_AGE = timedelta(hours=3)
 
 
+async def _can_manage(db: AsyncSession, teacher: User, li: LiveInteraction) -> bool:
+    """The module's author, or a teacher of the session it belongs to (its current/last run)."""
+    return li.created_by == teacher.id or await teacher_can_access_session(db, teacher, li.session_id)
+
+
+class LiveStart(BaseModel):
+    # Class session to run the module in; default: the session of its previous run.
+    session_id: str | None = None
+
+
 def _public_code_needs_rotation(interaction: LiveInteraction) -> bool:
     return (
         not interaction.public_enabled
@@ -205,6 +215,7 @@ async def _save_report(db: AsyncSession, li: LiveInteraction):
                 select(LiveEscapeParticipant, SessionStudent.nickname)
                 .join(SessionStudent, LiveEscapeParticipant.student_id == SessionStudent.id)
                 .where(LiveEscapeParticipant.live_interaction_id == li.id)
+                .where(live_runs.run_clause(LiveEscapeParticipant.run_id, li))
             )).all()
             report = {
                 "live_interaction_id": str(li.id),
@@ -237,6 +248,7 @@ async def _save_report(db: AsyncSession, li: LiveInteraction):
             select(LiveInteractionResponse, SessionStudent.nickname)
             .join(SessionStudent, LiveInteractionResponse.student_id == SessionStudent.id)
             .where(LiveInteractionResponse.live_interaction_id == li.id)
+            .where(live_runs.run_clause(LiveInteractionResponse.run_id, li))
             .order_by(LiveInteractionResponse.slide_index, LiveInteractionResponse.created_at)
         )).all()
 
@@ -274,10 +286,11 @@ async def _save_report(db: AsyncSession, li: LiveInteraction):
         print(f"[LiveInteraction] Failed to save report: {exc}")
 
 
-async def _count_responses(db: AsyncSession, li_id: UUID, slide_index: int) -> int:
+async def _count_responses(db: AsyncSession, li: LiveInteraction, slide_index: int) -> int:
     return (await db.scalar(
         select(func.count()).select_from(LiveInteractionResponse)
-        .where(LiveInteractionResponse.live_interaction_id == li_id)
+        .where(LiveInteractionResponse.live_interaction_id == li.id)
+        .where(live_runs.run_clause(LiveInteractionResponse.run_id, li))
         .where(LiveInteractionResponse.slide_index == slide_index)
     )) or 0
 
@@ -330,7 +343,10 @@ async def list_live_interactions(
     if session_id:
         if not await teacher_can_access_session(db, teacher, UUID(session_id)):
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Session not found")
-        condition = LiveInteraction.session_id == UUID(session_id)
+        condition = or_(
+            LiveInteraction.session_id == UUID(session_id),
+            LiveInteraction.id.in_(select(LiveInteractionRun.live_interaction_id).where(LiveInteractionRun.session_id == UUID(session_id))),
+        )
     else:
         condition = LiveInteraction.created_by == teacher.id
     rows = (await db.execute(
@@ -346,6 +362,7 @@ async def list_live_interactions(
             .where(Session.id.in_({li.session_id for li in rows}))
         )
         places = {row[0]: (row[1], row[2]) for row in place_rows.all()}
+    runs = await live_runs.run_counts(db, [li.id for li in rows])
     return [
         {
             "id": str(li.id),
@@ -363,6 +380,9 @@ async def list_live_interactions(
             "started_at": li.started_at.isoformat() if li.started_at else None,
             "updated_at": li.updated_at.isoformat() if li.updated_at else None,
             "created_at": li.created_at.isoformat(),
+            "runs_count": runs.get(li.id, (0, None))[0],
+            "last_run_at": runs[li.id][1].isoformat() if li.id in runs and runs[li.id][1] else None,
+            "current_run_id": str(li.current_run_id) if li.current_run_id else None,
         }
         for li in rows
     ]
@@ -488,7 +508,7 @@ async def get_live_interaction(
     li = (await db.execute(select(LiveInteraction).where(LiveInteraction.id == interaction_id))).scalar_one_or_none()
     if not li:
         raise HTTPException(404, "Not found")
-    if not await teacher_can_access_session(db, teacher, li.session_id):
+    if not await _can_manage(db, teacher, li):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Session not found")
     return {
         "id": str(li.id),
@@ -503,6 +523,7 @@ async def get_live_interaction(
         "started_at": li.started_at.isoformat() if li.started_at else None,
         "ended_at": li.ended_at.isoformat() if li.ended_at else None,
         "escape_config": li.escape_config_json,
+        "current_run_id": str(li.current_run_id) if li.current_run_id else None,
         "created_at": li.created_at.isoformat(),
         "updated_at": li.updated_at.isoformat(),
     }
@@ -518,7 +539,7 @@ async def update_live_interaction(
     li = (await db.execute(select(LiveInteraction).where(LiveInteraction.id == interaction_id))).scalar_one_or_none()
     if not li:
         raise HTTPException(404, "Not found")
-    if not await teacher_can_access_session(db, teacher, li.session_id):
+    if not await _can_manage(db, teacher, li):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Session not found")
     if li.status == "ACTIVE":
         raise HTTPException(400, "Cannot edit an active live interaction")
@@ -526,8 +547,6 @@ async def update_live_interaction(
         li.title = body.title
     if li.interaction_type == "escape_room":
         if body.challenges is not None or body.narrative_intro is not None or body.mission is not None:
-            if li.status != "DRAFT":
-                raise HTTPException(400, "L'escape room si può modificare solo prima dell'avvio")
             config = dict(li.escape_config_json or {})
             challenges = body.challenges if body.challenges is not None else (li.slides_json or [])
             if not challenges:
@@ -563,10 +582,10 @@ async def regenerate_escape_room(
 ):
     """Propose a fresh set of clues for a draft escape room. Nothing is saved: the teacher reviews and saves."""
     li = (await db.execute(select(LiveInteraction).where(LiveInteraction.id == interaction_id))).scalar_one_or_none()
-    if not li or li.interaction_type != "escape_room" or not await teacher_can_access_session(db, teacher, li.session_id):
+    if not li or li.interaction_type != "escape_room" or not await _can_manage(db, teacher, li):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Escape room not found")
-    if li.status != "DRAFT":
-        raise HTTPException(400, "L'escape room si può rigenerare solo prima dell'avvio")
+    if li.status == "ACTIVE":
+        raise HTTPException(400, "L'escape room si può rigenerare solo quando non è in corso")
     if not li.teacherbot_id:
         raise HTTPException(400, "Questa escape room non è collegata a un Teacherbot")
     bot = (await db.execute(select(Teacherbot).where(Teacherbot.id == li.teacherbot_id))).scalar_one_or_none()
@@ -645,7 +664,7 @@ async def delete_live_interaction(
     li = (await db.execute(select(LiveInteraction).where(LiveInteraction.id == interaction_id))).scalar_one_or_none()
     if not li:
         raise HTTPException(404, "Not found")
-    if not await teacher_can_access_session(db, teacher, li.session_id):
+    if not await _can_manage(db, teacher, li):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Session not found")
     await db.delete(li)
     await db.commit()
@@ -658,10 +677,15 @@ async def enable_public_live_link(
     teacher: Annotated[User, Depends(get_current_teacher)],
 ):
     li = (await db.execute(select(LiveInteraction).where(LiveInteraction.id == interaction_id))).scalar_one_or_none()
-    if not li or not await teacher_can_access_session(db, teacher, li.session_id):
+    if not li or not await _can_manage(db, teacher, li):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Live interaction not found")
     if li.status == "CLOSED":
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Non puoi condividere una sessione conclusa")
+        # The previous run is kept in the history: the link opens the lobby of the next one.
+        li.status = "DRAFT"
+        li.current_slide_index = 0
+        li.current_slide_started_at = None
+        li.started_at = None
+        li.ended_at = None
     # The public token doubles as a short-lived, human-readable Live code.
     # Preserve it while the link is enabled so reopening the share dialog does
     # not invalidate an already projected QR; rotate it after revocation.
@@ -691,7 +715,7 @@ async def disable_public_live_link(
     teacher: Annotated[User, Depends(get_current_teacher)],
 ):
     li = (await db.execute(select(LiveInteraction).where(LiveInteraction.id == interaction_id))).scalar_one_or_none()
-    if not li or not await teacher_can_access_session(db, teacher, li.session_id):
+    if not li or not await _can_manage(db, teacher, li):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Live interaction not found")
     _disable_public_access(li)
     await db.commit()
@@ -789,16 +813,34 @@ async def start_live_interaction(
     interaction_id: UUID,
     db: Annotated[AsyncSession, Depends(get_db)],
     teacher: Annotated[User, Depends(get_current_teacher)],
+    body: LiveStart | None = None,
 ):
-    li = (await db.execute(select(LiveInteraction).where(LiveInteraction.id == interaction_id))).scalar_one_or_none()
+    """Open a new run (session) of the module, in the requested class session or in the one it last ran in."""
+    li = (await db.execute(select(LiveInteraction).where(LiveInteraction.id == interaction_id).with_for_update())).scalar_one_or_none()
     if not li:
         raise HTTPException(404, "Not found")
-    if not await teacher_can_access_session(db, teacher, li.session_id):
+    if not await _can_manage(db, teacher, li):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Session not found")
     if not li.slides_json:
         raise HTTPException(400, "No slides or escape-room clues defined")
+    if li.status == "ACTIVE":
+        raise HTTPException(status.HTTP_409_CONFLICT, "Questo modulo ha già una sessione in corso: chiudila prima di aprirne un'altra")
+    if body and body.session_id:
+        try:
+            target = UUID(body.session_id)
+        except ValueError:
+            raise HTTPException(422, "Sessione non valida")
+        if not await teacher_can_access_session(db, teacher, target):
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Session not found")
+        if target != li.session_id:
+            # Lobby students of the previous class cannot follow the module into another class.
+            await db.execute(LiveEscapeParticipant.__table__.delete().where(
+                LiveEscapeParticipant.live_interaction_id == li.id, LiveEscapeParticipant.run_id.is_(None)))
+            _disable_public_access(li)
+            li.session_id = target
 
     now = datetime.now(timezone.utc)
+    await live_runs.start_run(db, li, li.session_id, teacher.id, now)
     li.status = "ACTIVE"
     li.current_slide_index = 0
     li.current_slide_started_at = now
@@ -811,11 +853,12 @@ async def start_live_interaction(
         await db.execute(
             update(LiveEscapeParticipant)
             .where(LiveEscapeParticipant.live_interaction_id == li.id)
+            .where(LiveEscapeParticipant.run_id == li.current_run_id)
             .values(started_at=now)
         )
     await db.commit()
 
-    rc = await _count_responses(db, li.id, 0)
+    rc = await _count_responses(db, li, 0)
     sc = await _count_students(db, li.session_id)
     await _broadcast_state(str(li.session_id), li, rc, sc)
     return {"status": "ACTIVE", "current_slide_index": 0}
@@ -830,7 +873,7 @@ async def next_slide(
     li = (await db.execute(select(LiveInteraction).where(LiveInteraction.id == interaction_id))).scalar_one_or_none()
     if not li:
         raise HTTPException(404, "Not found")
-    if not await teacher_can_access_session(db, teacher, li.session_id):
+    if not await _can_manage(db, teacher, li):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Session not found")
     if li.status != "ACTIVE":
         raise HTTPException(400, "Interaction not active")
@@ -844,6 +887,7 @@ async def next_slide(
         li.status = "CLOSED"
         li.ended_at = datetime.now(timezone.utc)
         _disable_public_access(li)
+        await live_runs.close_run(db, li)
         await db.commit()
         await _save_report(db, li)
         await sio.emit("live_interaction_state", {"live_interaction_id": str(li.id), "status": "CLOSED"}, room=f"session:{li.session_id}")
@@ -852,9 +896,10 @@ async def next_slide(
     li.current_slide_index = next_index
     li.current_slide_started_at = datetime.now(timezone.utc)
     li.slide_timings = {**(li.slide_timings or {}), str(next_index): li.current_slide_started_at.isoformat()}
+    await live_runs.sync_timings(db, li)
     await db.commit()
 
-    rc = await _count_responses(db, li.id, next_index)
+    rc = await _count_responses(db, li, next_index)
     sc = await _count_students(db, li.session_id)
     await _broadcast_state(str(li.session_id), li, rc, sc)
     return {"status": "ACTIVE", "current_slide_index": next_index}
@@ -869,12 +914,13 @@ async def end_live_interaction(
     li = (await db.execute(select(LiveInteraction).where(LiveInteraction.id == interaction_id))).scalar_one_or_none()
     if not li:
         raise HTTPException(404, "Not found")
-    if not await teacher_can_access_session(db, teacher, li.session_id):
+    if not await _can_manage(db, teacher, li):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Session not found")
 
     li.status = "CLOSED"
     li.ended_at = datetime.now(timezone.utc)
     _disable_public_access(li)
+    await live_runs.close_run(db, li)
     await db.commit()
     await _save_report(db, li)
     await sio.emit(
@@ -885,34 +931,56 @@ async def end_live_interaction(
     return {"status": "CLOSED"}
 
 
+@teacher_router.get("/live-interactions/{interaction_id}/runs")
+async def list_live_runs(
+    interaction_id: UUID,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    teacher: Annotated[User, Depends(get_current_teacher)],
+):
+    """Every session (run) of the module, newest first, with where it ran and how many took part."""
+    li = (await db.execute(select(LiveInteraction).where(LiveInteraction.id == interaction_id))).scalar_one_or_none()
+    if not li or not await _can_manage(db, teacher, li):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Not found")
+    return await live_runs.list_runs(db, li)
+
+
 @teacher_router.get("/live-interactions/{interaction_id}/results")
 async def get_results(
     interaction_id: UUID,
     db: Annotated[AsyncSession, Depends(get_db)],
     teacher: Annotated[User, Depends(get_current_teacher)],
+    run_id: UUID | None = Query(default=None),
 ):
+    """Answers of one run (the requested one, else the current/latest), with the slides as they were in it."""
     li = (await db.execute(select(LiveInteraction).where(LiveInteraction.id == interaction_id))).scalar_one_or_none()
     if not li:
         raise HTTPException(404, "Not found")
-    if not await teacher_can_access_session(db, teacher, li.session_id):
+    if not await _can_manage(db, teacher, li):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Session not found")
+    # A draft module asked without a run is its lobby (students waiting for the next run), not the last report.
+    run = None if (run_id is None and li.status == "DRAFT") else await live_runs.resolve(db, li, run_id)
+    if run_id and run is None:
+        raise HTTPException(404, "Sessione del modulo non trovata")
+    v = live_runs.view(li, run)
+    run_filter = (lambda column: column == run.id) if run else (lambda column: column.is_(None))
 
-    if li.interaction_type == "escape_room":
+    if v.interaction_type == "escape_room":
         participants = (await db.execute(
             select(LiveEscapeParticipant, SessionStudent.nickname)
             .join(SessionStudent, LiveEscapeParticipant.student_id == SessionStudent.id)
             .where(LiveEscapeParticipant.live_interaction_id == interaction_id)
+            .where(run_filter(LiveEscapeParticipant.run_id))
             .order_by(LiveEscapeParticipant.completed_at.asc().nullslast(), LiveEscapeParticipant.started_at.asc())
         )).all()
         leaderboard = []
         for participant, nickname in participants:
-            end_time = participant.completed_at or li.ended_at or datetime.now(timezone.utc)
+            end_time = participant.completed_at or v.ended_at or datetime.now(timezone.utc)
             duration_seconds = max(0, int((end_time - participant.started_at).total_seconds()))
             leaderboard.append({
                 "student_id": str(participant.student_id),
                 "student_nickname": nickname,
                 "current_step": participant.current_step,
-                "total_steps": len(li.slides_json or []),
+                "total_steps": len(v.slides_json or []),
                 "attempts": participant.attempts,
                 "answers": participant.answers_json or [],
                 "inventory": participant.inventory_json or [],
@@ -926,22 +994,23 @@ async def get_results(
             item["rank"] = index
         return {
             "live_interaction_id": str(li.id),
+            "run_id": str(run.id) if run else None,
             "interaction_type": "escape_room",
-            "title": li.title,
-            "session_id": str(li.session_id),
-            "status": li.status,
-            "total_steps": len(li.slides_json or []),
+            "title": v.title,
+            "session_id": str(v.session_id),
+            "status": v.status,
+            "total_steps": len(v.slides_json or []),
             "challenges": [
                 {
                     "false_statement": challenge.get("false_statement", ""),
                     "prompt": challenge.get("prompt", ""),
                     "accepted_answers": challenge.get("accepted_answers") or [],
                 }
-                for challenge in (li.slides_json or [])
+                for challenge in (v.slides_json or [])
             ],
-            "started_at": li.started_at.isoformat() if li.started_at else None,
-            "ended_at": li.ended_at.isoformat() if li.ended_at else None,
-            "total_students": await _count_students(db, li.session_id),
+            "started_at": v.started_at.isoformat() if v.started_at else None,
+            "ended_at": v.ended_at.isoformat() if v.ended_at else None,
+            "total_students": await _count_students(db, v.session_id),
             "participants": leaderboard,
         }
 
@@ -949,16 +1018,18 @@ async def get_results(
         select(LiveInteractionResponse, SessionStudent.nickname)
         .join(SessionStudent, LiveInteractionResponse.student_id == SessionStudent.id)
         .where(LiveInteractionResponse.live_interaction_id == interaction_id)
+        .where(run_filter(LiveInteractionResponse.run_id))
         .order_by(LiveInteractionResponse.slide_index, LiveInteractionResponse.created_at)
     )).all()
 
+    slides = v.slides_json or []
     slides_data: dict[int, dict] = {}
     for resp, nickname in rows:
         idx = resp.slide_index
         if idx not in slides_data:
             slides_data[idx] = {
                 "slide_index": idx,
-                "slide_config": (li.slides_json or [])[idx] if idx < len(li.slides_json or []) else {},
+                "slide_config": slides[idx] if idx < len(slides) else {},
                 "responses": [],
             }
         slides_data[idx]["responses"].append({
@@ -969,11 +1040,14 @@ async def get_results(
 
     return {
         "live_interaction_id": str(li.id),
-        "title": li.title,
-        "session_id": str(li.session_id),
-        "status": li.status,
-        "slides": li.slides_json,
+        "run_id": str(run.id) if run else None,
+        "title": v.title,
+        "session_id": str(v.session_id),
+        "status": v.status,
+        "slides": slides,
         "results": [slides_data[i] for i in sorted(slides_data.keys())],
+        "started_at": v.started_at.isoformat() if v.started_at else None,
+        "ended_at": v.ended_at.isoformat() if v.ended_at else None,
         "created_at": li.created_at.isoformat(),
     }
 
@@ -983,16 +1057,18 @@ async def download_report(
     interaction_id: UUID,
     db: Annotated[AsyncSession, Depends(get_db)],
     teacher: Annotated[User, Depends(get_current_teacher)],
+    run_id: UUID | None = Query(default=None),
 ):
     """Revised PDF report of a finished session: per-student indicators, response times and all answers."""
     from app.services import live_report
 
     li = (await db.execute(select(LiveInteraction).where(LiveInteraction.id == interaction_id))).scalar_one_or_none()
-    if not li or not await teacher_can_access_session(db, teacher, li.session_id):
+    if not li or not await _can_manage(db, teacher, li):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Not found")
-    if li.status != "CLOSED":
+    run = await live_runs.resolve(db, li, run_id)
+    if run is None or run.status != "CLOSED":
         raise HTTPException(status.HTTP_409_CONFLICT, "Il report è disponibile solo a sessione terminata")
-    pdf = await live_report.build_pdf(db, li)
+    pdf = await live_report.build_pdf(db, li, run.id)
     safe_title = "".join(c for c in li.title if c.isalnum() or c in (" ", "-", "_")).strip()[:50] or "sessione"
     return Response(
         content=pdf,
@@ -1270,6 +1346,7 @@ async def get_current_live_interaction(
         participant = (await db.execute(
             select(LiveEscapeParticipant)
             .where(LiveEscapeParticipant.live_interaction_id == li.id)
+            .where(live_runs.run_clause(LiveEscapeParticipant.run_id, li))
             .where(LiveEscapeParticipant.student_id == student.id)
         )).scalar_one_or_none()
         if not participant and li.status == "CLOSED":
@@ -1277,6 +1354,7 @@ async def get_current_live_interaction(
         if not participant:
             participant = LiveEscapeParticipant(
                 live_interaction_id=li.id,
+                run_id=live_runs.runtime_run_id(li),
                 student_id=student.id,
                 started_at=datetime.now(timezone.utc),
                 inventory_json=[],
@@ -1297,11 +1375,12 @@ async def get_current_live_interaction(
     already_answered = (await db.execute(
         select(LiveInteractionResponse)
         .where(LiveInteractionResponse.live_interaction_id == li.id)
+        .where(live_runs.run_clause(LiveInteractionResponse.run_id, li))
         .where(LiveInteractionResponse.slide_index == li.current_slide_index)
         .where(LiveInteractionResponse.student_id == student.id)
     )).scalar_one_or_none() is not None
 
-    rc = await _count_responses(db, li.id, li.current_slide_index)
+    rc = await _count_responses(db, li, li.current_slide_index)
     sc = await _count_students(db, student.session_id)
 
     return {
@@ -1340,6 +1419,7 @@ async def get_escape_summary(
         select(LiveEscapeParticipant, SessionStudent.nickname)
         .join(SessionStudent, LiveEscapeParticipant.student_id == SessionStudent.id)
         .where(LiveEscapeParticipant.live_interaction_id == li.id)
+        .where(live_runs.run_clause(LiveEscapeParticipant.run_id, li))
     )).all()
     challenges = li.slides_json or []
     end_fallback = li.ended_at or datetime.now(timezone.utc)
@@ -1435,6 +1515,7 @@ async def submit_answer(
     existing = (await db.execute(
         select(LiveInteractionResponse)
         .where(LiveInteractionResponse.live_interaction_id == li.id)
+        .where(live_runs.run_clause(LiveInteractionResponse.run_id, li))
         .where(LiveInteractionResponse.slide_index == body.slide_index)
         .where(LiveInteractionResponse.student_id == student.id)
     )).scalar_one_or_none()
@@ -1444,13 +1525,14 @@ async def submit_answer(
 
     db.add(LiveInteractionResponse(
         live_interaction_id=li.id,
+        run_id=li.current_run_id,
         slide_index=body.slide_index,
         student_id=student.id,
         response_json=body.response,
     ))
     await db.commit()
 
-    rc = await _count_responses(db, li.id, body.slide_index)
+    rc = await _count_responses(db, li, body.slide_index)
     sc = await _count_students(db, student.session_id)
 
     await sio.emit(
@@ -1486,6 +1568,7 @@ async def submit_escape_answer(
     participant = (await db.execute(
         select(LiveEscapeParticipant)
         .where(LiveEscapeParticipant.live_interaction_id == li.id)
+        .where(live_runs.run_clause(LiveEscapeParticipant.run_id, li))
         .where(LiveEscapeParticipant.student_id == student.id)
         .with_for_update()
     )).scalar_one_or_none()
@@ -1558,6 +1641,7 @@ async def submit_escape_answer(
     completed_count = (await db.scalar(
         select(func.count()).select_from(LiveEscapeParticipant)
         .where(LiveEscapeParticipant.live_interaction_id == li.id)
+        .where(live_runs.run_clause(LiveEscapeParticipant.run_id, li))
         .where(LiveEscapeParticipant.completed_at.is_not(None))
     )) or 0
     if participant.completed_at:

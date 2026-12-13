@@ -1,5 +1,7 @@
 import { SearchPill } from '@/design/primitives/SearchPill'
 import { SectionHeading } from '@/design/primitives/SectionHeading'
+import { AskSupportButton } from '@/components/teacher/AskSupportButton'
+import { useSupportView, type SupportViewContext, type SupportViewKind } from '@/lib/supportContext'
 import { SearchableSelect } from '@/components/ui/searchable-select'
 import { useState, useEffect, useMemo, useRef } from 'react'
 import { useParams, Link, useLocation, useSearchParams, useNavigate } from 'react-router-dom'
@@ -85,6 +87,18 @@ interface SessionLiveData {
   }[]
 }
 
+
+/** What the support chatbot is told the teacher is looking at, per session tab. */
+const SUPPORT_TABS: Record<string, { kind: SupportViewKind; label: string }> = {
+  modules: { kind: 'session', label: 'Sessione' },
+  documents: { kind: 'session', label: 'Documenti' },
+  tasks: { kind: 'tasks', label: 'Compiti' },
+  history: { kind: 'chat_history', label: 'Storico chat' },
+  ai: { kind: 'ai_interactions', label: 'Interazioni AI' },
+  writing: { kind: 'writing', label: 'Scrittura autenticata' },
+  calls: { kind: 'calls', label: 'Chiamate' },
+}
+
 export default function SessionLivePage() {
   const { sessionId } = useParams<{ sessionId: string }>()
   const queryClient = useQueryClient()
@@ -102,6 +116,8 @@ export default function SessionLivePage() {
     if (tab === 'tasks' || tab === 'history' || tab === 'documents' || tab === 'calls' || tab === 'ai' || tab === 'writing') setActiveTab(tab)
   }, [searchParams])
   const [showPedagogicalAnalysis, setShowPedagogicalAnalysis] = useState(false)
+  const [focusStudent, setFocusStudent] = useState<{ id: string; name: string } | null>(null)
+  const [focusRecording, setFocusRecording] = useState<{ id: string; title: string } | null>(null)
   const [selectedConversationId, setSelectedConversationId] = useState<string | null>(null)
 
   // Demo mode: teacherbot slide-over
@@ -243,6 +259,22 @@ export default function SessionLivePage() {
 
 
 
+  // The support column reads the tab on screen (and the student opened in «Interazioni AI»).
+  const supportSession = data?.session
+  const supportTab = SUPPORT_TABS[activeTab] ?? SUPPORT_TABS.modules
+  const supportStudent = activeTab === 'ai' ? focusStudent : null
+  const supportRecording = activeTab === 'calls' ? focusRecording : null
+  const supportView: SupportViewContext | null = supportSession ? {
+    kind: supportRecording ? 'recording' : supportTab.kind,
+    label: [supportTab.label, supportSession.title, supportStudent?.name, supportRecording?.title].filter(Boolean).join(' · '),
+    sessionId: sessionId,
+    classId: supportSession.class_id,
+    studentId: supportStudent?.id,
+    studentName: supportStudent?.name,
+    recordingId: supportRecording?.id,
+  } : null
+  useSupportView(supportView)
+
   if (isLoading) {
     return (
       <div className="flex items-center justify-center h-full min-h-[40vh] text-sm text-slate-400">
@@ -367,6 +399,7 @@ export default function SessionLivePage() {
 
             {/* Right: actions */}
             <div className="flex flex-wrap items-center justify-end gap-2">
+              <AskSupportButton view={supportView} />
               {session.status === 'draft' && (
                 <Button size="sm" tone="accent" surface="solid" onClick={() => updateStatusMutation.mutate('active')}>
                   <Play className="h-3.5 w-3.5 mr-1.5" />
@@ -613,8 +646,8 @@ export default function SessionLivePage() {
               )}
 
               {/* ── Chiamate: log delle videochiamate, registrazioni e strumenti AI ── */}
-              {activeTab === 'calls' && <SessionCallsPanel sessionId={sessionId!} />}
-              {activeTab === 'ai' && <InteractionsPanel sessionId={sessionId!} />}
+              {activeTab === 'calls' && <SessionCallsPanel sessionId={sessionId!} onFocusRecording={setFocusRecording} />}
+              {activeTab === 'ai' && <InteractionsPanel sessionId={sessionId!} onFocusStudent={setFocusStudent} />}
               {activeTab === 'writing' && <AuthenticatedWritingPanel sessionId={sessionId!} />}
 
               {/* ── Storico ── */}

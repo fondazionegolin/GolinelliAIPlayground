@@ -4,7 +4,7 @@ import { LibraryScopeFilter, type LibraryScope } from '@/design/primitives/Proje
 import AchievementIcon, { ACHIEVEMENT_ICON_KEYS } from '@/components/live/AchievementIcon'
 import { useState, useEffect, useRef } from 'react'
 import { takeHandoff } from '@/lib/platformHandoff'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { motion, AnimatePresence, Reorder, useDragControls } from 'framer-motion'
 import { liveInteractionApi, teacherApi, teacherbotsApi } from '@/lib/api'
@@ -1530,13 +1530,14 @@ export default function LiveInteractionBuilderPage({ sessionId }: { sessionId?: 
   // Session of the item being edited (it may live in another session when browsing «Tutti i miei»).
   const [editingSessionId, setEditingSessionId] = useState<string | null>(null)
   // Teacher filter: this session's activities, or every activity they made in all classes and sessions.
+  // The landing lists the teacher's modules (owner request 2026-12-11): each module keeps its runs in every class.
   const [scopeChoice, setScopeChoice] = useState<LibraryScope>(() => {
-    try { return window.localStorage.getItem('live-library-scope') === 'mine' ? 'mine' : 'session' } catch { return 'session' }
+    try { return window.localStorage.getItem('live-library-scope-v2') === 'session' ? 'session' : 'mine' } catch { return 'mine' }
   })
   const scope: LibraryScope = activeSessionId ? scopeChoice : 'mine'
   const changeScope = (next: LibraryScope) => {
     setScopeChoice(next)
-    try { window.localStorage.setItem('live-library-scope', next) } catch { /* storage unavailable */ }
+    try { window.localStorage.setItem('live-library-scope-v2', next) } catch { /* storage unavailable */ }
   }
   const [creating, setCreating] = useState(false)
   const [showTutorial, setShowTutorial] = useState(false) // on demand only: opened with the «?» button
@@ -1558,6 +1559,19 @@ export default function LiveInteractionBuilderPage({ sessionId }: { sessionId?: 
   const [editingEscapeId, setEditingEscapeId] = useState<string | null>(null)
   const [shareTarget, setShareTarget] = useState<LiveInteractionItem | null>(null)
   const [duplicateTarget, setDuplicateTarget] = useState<LiveInteractionItem | null>(null)
+  // «Modifica» from the module page: /teacher/live-interaction?edit=<id>.
+  const [searchParams, setSearchParams] = useSearchParams()
+  const editParam = searchParams.get('edit')
+  useEffect(() => {
+    if (!editParam) return
+    setSearchParams(params => { params.delete('edit'); return params }, { replace: true })
+    liveInteractionApi.get(editParam).then(({ data }) => {
+      setEditingSessionId(data.session_id ?? null)
+      if (data.interaction_type === 'escape_room') setEditingEscapeId(data.id)
+      else setEditingId(data.id)
+    }).catch(() => toast({ title: tl("Modulo non trovato"), variant: 'destructive' }))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editParam])
   const [endTarget, setEndTarget] = useState<LiveInteractionItem | null>(null)
   const [prefill, setPrefill] = useState<{ title: string; slides: Slide[] } | null>(null)
 
@@ -1637,7 +1651,7 @@ export default function LiveInteractionBuilderPage({ sessionId }: { sessionId?: 
     return (
       <div className="max-w-2xl mx-auto px-4 py-8">
         <h2 className="text-xl font-semibold text-slate-800 mb-6">
-          {editingId ? tl("Modifica sessione live") : tl("Nuova sessione live")}
+          {editingId ? tl("Modifica modulo live") : tl("Nuovo modulo live")}
         </h2>
         <InteractionEditor
           sessionId={(editingId && editingSessionId) || activeSessionId!}
@@ -1681,7 +1695,7 @@ export default function LiveInteractionBuilderPage({ sessionId }: { sessionId?: 
           <FrameFullscreenToggle />
           {activeSessionId && (
             <Button tone="accent" surface="solid" density="roomy" onClick={() => setShowNewSessionModal(true)}>
-              <Plus className="h-4 w-4" /> {tl("Nuova sessione")}
+              <Plus className="h-4 w-4" /> {tl("Nuovo modulo")}
             </Button>
           )}
         </div>
@@ -1790,7 +1804,7 @@ export default function LiveInteractionBuilderPage({ sessionId }: { sessionId?: 
       {!isLoading && interactions?.length === 0 && scope === 'mine' && (
         <div className="space-y-5">
           <LibraryScopeFilter value={scope} onChange={changeScope} sessionDisabled={!activeSessionId} />
-          <p className="ui-card px-6 py-16 text-center text-sm text-[var(--text-secondary)]">{activeSessionId ? tl("Non hai ancora creato attività live.") : tl("Non hai ancora creato attività live. Seleziona una sessione dalla navbar per crearne una.")}</p>
+          <p className="ui-card px-6 py-16 text-center text-sm text-[var(--text-secondary)]">{activeSessionId ? tl("Non hai ancora creato moduli live.") : tl("Non hai ancora creato moduli live. Seleziona una sessione dalla navbar per crearne uno.")}</p>
         </div>
       )}
 

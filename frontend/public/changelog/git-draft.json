@@ -1,9 +1,9 @@
 {
-  "generated_at": "2026-12-10T19:41:27.023480+00:00",
-  "version_label": "2026.12.10-94c11c99",
-  "title": "Aggiornamenti branch new_pp",
-  "summary": "Bozza generata automaticamente da 63 commit dall'ultima release pubblicata.",
-  "git_ref": "94c11c998b8e7e8d2a8c8c1e8f674e93a2e5438d",
+  "generated_at": "2026-12-11T16:11:22.115623+00:00",
+  "version_label": "2026.12.11-74484735",
+  "title": "Aggiornamenti branch interactive-voice",
+  "summary": "Bozza generata automaticamente da 65 commit dall'ultima release pubblicata.",
+  "git_ref": "74484735073abb15cc9e1b63eff656dcd09ac2dd",
   "items": [
     {
       "category": "new",
@@ -319,6 +319,16 @@
       "category": "new",
       "title": "Update labs and voice avatars",
       "description": "Update labs and voice avatars"
+    },
+    {
+      "category": "fixed",
+      "title": "Stop presence traffic storm (inline avatars, join rebroadcasts, per-component sockets)",
+      "description": "Stop presence traffic storm (inline avatars, join rebroadcasts, per-component sockets)"
+    },
+    {
+      "category": "new",
+      "title": "Interactive voice mascots, lighter 3D avatars, leaner realtime traffic",
+      "description": "Interactive voice mascots, lighter 3D avatars, leaner realtime traffic"
     }
   ]
 }

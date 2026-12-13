@@ -25,6 +25,8 @@ class LiveInteraction(Base):
     slide_timings = Column(JSONB, nullable=True)  # {"<slide_index>": iso start time of that slide}
     started_at = Column(DateTime(timezone=True), nullable=True)
     ended_at = Column(DateTime(timezone=True), nullable=True)
+    # The session (run) in progress, or the last one that ran. One run at a time per module (owner decision 2026-12-11).
+    current_run_id = Column(UUID(as_uuid=True), ForeignKey("live_interaction_runs.id", ondelete="SET NULL", use_alter=True), nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
 
@@ -32,14 +34,37 @@ class LiveInteraction(Base):
     escape_participants = relationship("LiveEscapeParticipant", back_populates="live_interaction", cascade="all, delete-orphan")
 
 
+class LiveInteractionRun(Base):
+    """One time a Live module was run: in which class session, when, and the slides as they were.
+
+    The module (quiz, poll, escape room) stays one object that can be edited; every run keeps its own answers and a
+    snapshot of the slides, so later edits never change an old report and the module is never duplicated to reuse it.
+    """
+    __tablename__ = "live_interaction_runs"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    live_interaction_id = Column(UUID(as_uuid=True), ForeignKey("live_interactions.id", ondelete="CASCADE"), nullable=False, index=True)
+    session_id = Column(UUID(as_uuid=True), ForeignKey("sessions.id", ondelete="SET NULL"), nullable=True, index=True)
+    started_by = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    status = Column(String, default="ACTIVE", nullable=False)  # ACTIVE | CLOSED
+    title = Column(String, nullable=False)
+    interaction_type = Column(String, default="slides", nullable=False)
+    slides_json = Column(JSONB, default=list, nullable=False)
+    slide_timings = Column(JSONB, nullable=True)
+    started_at = Column(DateTime(timezone=True), nullable=False)
+    ended_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
 class LiveInteractionResponse(Base):
     __tablename__ = "live_interaction_responses"
     __table_args__ = (
-        UniqueConstraint("live_interaction_id", "slide_index", "student_id", name="uq_live_response"),
+        UniqueConstraint("live_interaction_id", "run_id", "slide_index", "student_id", name="uq_live_response"),
     )
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     live_interaction_id = Column(UUID(as_uuid=True), ForeignKey("live_interactions.id"), nullable=False, index=True)
+    run_id = Column(UUID(as_uuid=True), ForeignKey("live_interaction_runs.id", ondelete="CASCADE"), nullable=True, index=True)
     slide_index = Column(Integer, nullable=False)
     student_id = Column(UUID(as_uuid=True), ForeignKey("session_students.id"), nullable=False)
     response_json = Column(JSONB, nullable=False)
@@ -51,11 +76,13 @@ class LiveInteractionResponse(Base):
 class LiveEscapeParticipant(Base):
     __tablename__ = "live_escape_participants"
     __table_args__ = (
-        UniqueConstraint("live_interaction_id", "student_id", name="uq_live_escape_participant"),
+        UniqueConstraint("live_interaction_id", "run_id", "student_id", name="uq_live_escape_participant"),
     )
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     live_interaction_id = Column(UUID(as_uuid=True), ForeignKey("live_interactions.id", ondelete="CASCADE"), nullable=False, index=True)
+    # NULL while the student waits in the lobby of a module that has not started yet.
+    run_id = Column(UUID(as_uuid=True), ForeignKey("live_interaction_runs.id", ondelete="CASCADE"), nullable=True, index=True)
     student_id = Column(UUID(as_uuid=True), ForeignKey("session_students.id", ondelete="CASCADE"), nullable=False, index=True)
     current_step = Column(Integer, default=0, nullable=False)
     attempts = Column(Integer, default=0, nullable=False)

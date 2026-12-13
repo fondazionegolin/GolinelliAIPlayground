@@ -1,4 +1,5 @@
 import api from '@/lib/api'
+import { tl } from '@/i18n/tl'
 
 export type AvatarAccessory = 'antenna' | 'visor' | 'headphones' | 'scarf' | 'backpack'
 export type AvatarMascot = 'robot' | 'fox' | 'alien'
@@ -16,6 +17,14 @@ export interface BotAvatarStyle {
 }
 
 export const MARINO_ID = '00000000-0000-4000-8000-000000000001'
+
+export function avatarName(style?: BotAvatarStyle | null): string | undefined {
+  if (style?.model_id === MARINO_ID) return 'Marino'
+  if (style?.model_id) return undefined
+  if (style?.mascot === 'fox') return tl('Volpe')
+  if (style?.mascot === 'alien') return tl('Alieno')
+  return tl('Robot')
+}
 
 export const DEFAULT_BOT_AVATAR: BotAvatarStyle = {
   mascot: 'robot',

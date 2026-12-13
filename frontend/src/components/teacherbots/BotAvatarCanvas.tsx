@@ -222,6 +222,7 @@ export default function BotAvatarCanvas({ appearance, pose, activity, analyser, 
         cueEmotion = current.cue?.emotion ?? null
         cueUntil = current.cue?.loop ? Infinity : now + ONE_SHOT_MS
         cueScene = null
+        sceneStartedAt = now
       }
       // A cue reaching a rig loaded (or given its clips) later is played then.
       const performer = remoteRig ? `meshy:${remoteRig.hasClips}` : 'mascot'
@@ -250,7 +251,7 @@ export default function BotAvatarCanvas({ appearance, pose, activity, analyser, 
         ? gentle || (facialOnly && remoteRig.hasFace) || (!reduced && (remoteRig.animated || remoteRig.hasFace || !!cueScene)) || (!!(remote || spoken) && remoteRig.hasFacialRig)
         : gentle || (!reduced && (!!sceneActivity || current.pose === 'thinking' || current.pose === 'speaking' || current.pose === 'listening'))
       const blend = animated ? 1 - Math.exp(-13 * dt) : 1
-      const sceneZoom = sceneActivity === 'dance' && !portrait ? .89 : 1
+      const sceneZoom = !portrait && (sceneActivity === 'dance' || (sceneActivity === 'paint' && lastCue?.scene?.kind === 'paint')) ? .89 : 1
       if (camera.zoom !== sceneZoom) {
         const zoom = THREE.MathUtils.lerp(camera.zoom, sceneZoom, blend)
         camera.zoom = Math.abs(zoom - sceneZoom) < .001 ? sceneZoom : zoom
@@ -260,10 +261,10 @@ export default function BotAvatarCanvas({ appearance, pose, activity, analyser, 
         remoteRig.setExpression(current.expression ?? cueEmotion ?? (current.pose === 'thinking' ? 'thinking' : current.pose === 'listening' ? 'curious' : 'neutral'))
         remoteRig.pose(current.pose, sceneActivity, time, loudness, rounding, blend, reduced, dt * MOTION_SPEED)
         if (gentle) remoteRig.poseGentle(current.pose, time, loudness)
-        props.show(remoteRig.hand ? sceneActivity : null, remoteRig.hand ?? remoteRig.root, time)
+        props.show(remoteRig.hand ? sceneActivity : null, remoteRig.hand ?? remoteRig.root, time, lastCue?.scene)
       } else if (rig.root.visible) {
         rig.pose(current.pose, sceneActivity, time, remote ? loudness : 0, rounding, blend, reduced, gentle)
-        props.show(sceneActivity, rig.hand, time)
+        props.show(sceneActivity, rig.hand, time, lastCue?.scene)
       } else {
         props.show(null, rig.hand, time)
       }

@@ -1,5 +1,6 @@
 import * as THREE from 'three'
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js'
+import type { CompanionScene } from '@/lib/api'
 import type { AvatarAccessory, BotAvatarStyle } from '@/lib/botAvatar'
 import { avatarMotion, liveConversationMotion, coffeePour, type AvatarActivity, type AvatarPose } from './botAvatarMotion'
 
@@ -312,8 +313,9 @@ export function createAvatarProps() {
   const strokes = Array.from({ length: 7 }, (_, index) => {
     const start = joint(easel, [-.33, .22 - index * .07, .02])
     start.rotation.z = Math.sin(index * 1.7) * .25
-    part(start, box, paints[index % paints.length], [.5 + .15 * Math.sin(index * 2.3), .05, .01], [.27, 0, 0])
-    return start
+    const length = .5 + .15 * Math.sin(index * 2.3)
+    const ink = part(start, box, paints[index % paints.length], [length, .05, .01], [length / 2, 0, 0])
+    return { start, ink, length }
   })
   const brush = joint(root, origin)
   part(brush, cylinder, wood, [.035, .36, .035], [0, .05, 0])
@@ -323,16 +325,16 @@ export function createAvatarProps() {
 
   const chalkboard = joint(root, [1.05, 1.65, .55])
   chalkboard.rotation.y = -.45
-  const boardGreen = new THREE.MeshStandardMaterial({ color: '#315b50', roughness: .9 })
+  const boardGreen = new THREE.MeshStandardMaterial({ color: '#f5f7f8', roughness: .75 })
   part(chalkboard, box, wood, [1.05, .86, .08], origin)
   part(chalkboard, box, boardGreen, [.96, .77, .025], [0, 0, .05])
   const chalkLines = Array.from({ length: 4 }, (_, row) => {
     const line = joint(chalkboard, [-.38, .25 - row * .16, .07])
-    part(line, box, paper, [.55 - row * .06, .018, .012], [.27, 0, 0])
+    part(line, box, dark, [.55 - row * .06, .018, .012], [.27, 0, 0])
     return line
   })
   const chalk = joint(root, origin)
-  part(chalk, cylinder, paper, [.035, .16, .035], origin)
+  part(chalk, cylinder, dark, [.035, .16, .035], origin)
   chalk.rotation.z = .6
 
   const laboratory = joint(desk, origin)
@@ -355,7 +357,23 @@ export function createAvatarProps() {
   artStripe.rotation.z = .45
   part(artwork, sphere, paints[2], [.20, .20, .025], [.22, .18, .07])
 
-  function show(activity: AvatarActivity | null, hand: THREE.Object3D, time: number) {
+  const jugglingBalls = paints.slice(0, 3).map(material => part(root, sphere, material, [.18, .18, .18], origin))
+  const brushTarget = new THREE.Vector3()
+  const brushDirection = new THREE.Vector3(0, -1, 0)
+
+  function show(activity: AvatarActivity | null, hand: THREE.Object3D, time: number, scene?: CompanionScene) {
+    const frames = scene?.kind === 'juggle' ? scene.frames : undefined
+    for (const [index, ball] of jugglingBalls.entries()) {
+      ball.visible = activity === 'juggle' && !!frames?.length
+      if (!ball.visible || !frames?.length) continue
+      const at = ((time * .38 + index / jugglingBalls.length) % 1) * frames.length
+      const first = frames[Math.floor(at)]
+      const next = frames[(Math.floor(at) + 1) % frames.length]
+      const fraction = at % 1
+      ball.position.set(THREE.MathUtils.lerp(first[0], next[0], fraction) * .55,
+        1.65 + THREE.MathUtils.lerp(first[1], next[1], fraction) * .75, .65)
+    }
+
     chalkboard.visible = chalk.visible = activity === 'blackboard'
     artwork.visible = activity === 'art'
     laboratory.visible = flask.visible = activity === 'chemistry'
@@ -383,8 +401,25 @@ export function createAvatarProps() {
     if (brush.visible) {
       hand.getWorldPosition(brush.position)
       brush.position.y -= .05
+      brush.rotation.set(.5, 0, .5)
       tip.material = paints[Math.floor(time / 1.4) % paints.length]
-      for (const [index, stroke] of strokes.entries()) stroke.scale.x = THREE.MathUtils.clamp((time - .4 - .7 * index) * 1.6, .001, 1)
+      const sequence = scene?.kind === 'paint' ? scene.strokes : undefined
+      for (const [index, { start, ink, length }] of strokes.entries()) {
+        const stroke = sequence?.[index]
+        const progress = (time - (stroke?.start ?? (.4 + .7 * index))) / (stroke?.duration ?? .625)
+        const angle = stroke?.angle ?? Math.sin(index * 1.7) * .25
+        start.rotation.z = angle
+        start.position.x = -.33 + (stroke?.reverse ? length * Math.cos(angle) : 0)
+        start.position.y = .22 - index * .07 + (stroke?.reverse ? length * Math.sin(angle) : 0)
+        start.scale.x = (stroke?.reverse ? -1 : 1) * THREE.MathUtils.clamp(progress, .001, 1)
+        ink.material = paints[stroke?.color ?? index % paints.length]
+        if (stroke && progress >= 0 && progress <= 1) {
+          tip.material = ink.material
+          start.localToWorld(brushTarget.set(length, 0, 0))
+          brushTarget.sub(brush.position).normalize()
+          brush.quaternion.setFromUnitVectors(brushDirection, brushTarget)
+        }
+      }
     }
     desk.visible = activity === 'computer' || activity === 'notes' || activity === 'coffee' || activity === 'chemistry'
     laptop.visible = activity === 'computer'

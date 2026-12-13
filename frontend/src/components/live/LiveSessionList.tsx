@@ -21,7 +21,17 @@ export interface LiveSessionItem {
   session_id?: string
   session_title?: string | null
   class_name?: string | null
+  /** Runs (class sessions) opened with this module: the quiz is reused, never duplicated. */
+  runs_count?: number
+  last_run_at?: string | null
 }
+
+const runsOf = (item: LiveSessionItem) => item.runs_count ?? (item.status === 'DRAFT' ? 0 : 1)
+/** Short state of a module: running, lobby, how many times it was used, or never started. */
+export const moduleStatusLabel = (item: LiveSessionItem) => item.status === 'ACTIVE' ? tl("In corso")
+  : isOpenLobby(item) ? tl("Lobby aperta")
+  : runsOf(item) === 0 ? tl("Mai avviato")
+  : runsOf(item) === 1 ? tl("1 sessione") : tl("{0} sessioni", runsOf(item))
 
 /** Draft escape room whose public lobby is still open: students can be waiting in it. */
 export const isOpenLobby = (item: LiveSessionItem) => item.status === 'DRAFT' && item.interaction_type === 'escape_room' && !!item.public_enabled
@@ -117,11 +127,11 @@ function ItemMenu({ item, actions }: { item: LiveSessionItem; actions: Actions }
   }, [open])
   const entries: Array<{ label: string; icon: IconType; run: () => void; danger?: boolean; hidden?: boolean }> = [
     { label: tl("Link pubblico"), icon: Share2, run: () => actions.onShare(item), hidden: item.status === 'CLOSED' },
-    { label: tl("Modifica"), icon: Pencil, run: () => actions.onEdit(item), hidden: item.status !== 'DRAFT' },
-    { label: 'Report', icon: FileBarChart2, run: () => actions.onOpen(item), hidden: item.status === 'DRAFT' || item.status === 'CLOSED' },
-    { label: tl("Scarica report PDF"), icon: FileBarChart2, run: () => actions.onDownloadReport(item), hidden: item.status !== 'CLOSED' },
+    { label: tl("Modifica"), icon: Pencil, run: () => actions.onEdit(item), hidden: item.status === 'ACTIVE' },
+    { label: tl("Sessioni e report"), icon: FileBarChart2, run: () => actions.onOpen(item), hidden: runsOf(item) === 0 },
+    { label: tl("Report PDF dell'ultima"), icon: FileBarChart2, run: () => actions.onDownloadReport(item), hidden: runsOf(item) === 0 || item.status === 'ACTIVE' },
     { label: isOpenLobby(item) ? tl("Chiudi lobby") : tl("Concludi per tutti"), icon: Square, run: () => actions.onEnd(item), danger: true, hidden: !isPending(item) },
-    { label: tl("Duplica in una classe o sessione…"), icon: Copy, run: () => actions.onDuplicate(item) },
+    { label: tl("Duplica come nuovo modulo…"), icon: Copy, run: () => actions.onDuplicate(item) },
     { label: tl("Elimina"), icon: Trash2, run: () => actions.onDelete(item), danger: true, hidden: item.status === 'ACTIVE' },
   ]
   return (
@@ -152,9 +162,9 @@ const isEscape = (item: LiveSessionItem) => item.interaction_type === 'escape_ro
 function StatusBadge({ item }: { item: LiveSessionItem }) {
   const active = item.status === 'ACTIVE'
   const lobby = isOpenLobby(item)
-  const closed = item.status === 'CLOSED'
-  const label = active ? tl("In corso") : lobby ? tl("Lobby aperta") : closed ? tl("Conclusa") : tl("Bozza")
-  const style = active ? 'bg-emerald-500 text-white' : lobby ? 'bg-amber-500 text-white' : closed ? 'bg-[var(--ds-field-bg)] text-[var(--text-secondary)]' : 'bg-amber-400/20 text-amber-600'
+  const used = runsOf(item) > 0
+  const label = moduleStatusLabel(item)
+  const style = active ? 'bg-emerald-500 text-white' : lobby ? 'bg-amber-500 text-white' : used ? 'bg-[var(--ds-field-bg)] text-[var(--text-secondary)]' : 'bg-amber-400/20 text-amber-600'
   return (
     <span className={`flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${style}`}>
       {(active || lobby) && <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-white" />}{label}
@@ -181,7 +191,7 @@ function Card({ item, actions, onOpen, showPlace }: { item: LiveSessionItem; act
           <span className="absolute left-3 top-3 flex max-w-[80%] flex-wrap gap-1.5">
             <span className={`flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[10px] font-semibold text-white ${active ? 'bg-emerald-600' : 'bg-black/55'}`}>
               {active && <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-white" />}
-              {item.status === 'ACTIVE' ? tl("In corso") : isOpenLobby(item) ? tl("Lobby aperta") : item.status === 'CLOSED' ? tl("Conclusa") : tl("Bozza")}
+              {moduleStatusLabel(item)}
             </span>
             {showPlace && (item.class_name || item.session_title) && (
               <span className="max-w-full truncate rounded-full bg-black/55 px-2.5 py-1 text-[10px] font-semibold text-white" title={[item.class_name, item.session_title].filter(Boolean).join(' · ')}>
@@ -193,7 +203,7 @@ function Card({ item, actions, onOpen, showPlace }: { item: LiveSessionItem; act
         <div className="px-4 pb-4 pt-3">
           <h2 className="line-clamp-1 text-sm font-semibold text-[var(--text-primary)]" title={item.title}>{item.title}</h2>
           <p className="mt-1 line-clamp-2 min-h-[2.5rem] text-xs leading-5 text-[var(--text-secondary)]">{summary(item)}</p>
-          <p className="mt-2 text-[11px] text-[var(--text-secondary)] opacity-80">{isEscape(item) ? 'Escape Room' : label} · {unit(item)}</p>
+          <p className="mt-2 text-[11px] text-[var(--text-secondary)] opacity-80">{isEscape(item) ? 'Escape Room' : label} · {unit(item)}{item.last_run_at ? ` · ${tl("ultima")} ${date(item.last_run_at)}` : ''}</p>
         </div>
       </button>
       <div className="absolute right-2 top-2 rounded-xl bg-black/30 text-white opacity-0 transition group-hover:opacity-100 focus-within:opacity-100 [&_button]:text-white">
@@ -217,7 +227,7 @@ function PreviewDialog({ item, actions, onClose }: { item: LiveSessionItem; acti
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [onClose, slides.length])
-  const closed = item.status === 'CLOSED'
+  const used = runsOf(item) > 0
   const current = slides[safe]
 
   return createPortal(
@@ -261,10 +271,10 @@ function PreviewDialog({ item, actions, onClose }: { item: LiveSessionItem; acti
         </div>
 
         <div className="flex flex-wrap justify-end gap-3 px-6 pb-6 pt-2">
-          {item.status === 'DRAFT' && <Button tone="neutral" surface="ghost" onClick={() => { onClose(); actions.onEdit(item) }}><Pencil className="h-4 w-4" /> {tl("Modifica")}</Button>}
+          {item.status !== 'ACTIVE' && <Button tone="neutral" surface="ghost" onClick={() => { onClose(); actions.onEdit(item) }}><Pencil className="h-4 w-4" /> {tl("Modifica")}</Button>}
           <Button tone="neutral" surface="ghost" onClick={() => { onClose(); actions.onDuplicate(item) }}><Copy className="h-4 w-4" /> {tl("Duplica")}</Button>
           <Button tone="accent" surface="solid" onClick={() => { onClose(); actions.onOpen(item) }}>
-            {closed ? <><FileBarChart2 className="h-4 w-4" /> Report</> : item.status === 'ACTIVE' ? <><Radio className="h-4 w-4" /> {tl("Pannello live")}</> : <><Play className="h-4 w-4" /> {tl("Avvia")}</>}
+            {item.status === 'ACTIVE' ? <><Radio className="h-4 w-4" /> {tl("Pannello live")}</> : used ? <><FileBarChart2 className="h-4 w-4" /> {tl("Avvia o vedi lo storico")}</> : <><Play className="h-4 w-4" /> {tl("Avvia")}</>}
           </Button>
         </div>
       </div>
@@ -293,33 +303,36 @@ export default function LiveSessionList({ items, filters, showPlace, ...actions 
   const [previewId, setPreviewId] = useState<string | null>(null)
   const previewItem = items.find((item) => item.id === previewId) ?? null
 
+  // Chips: running now, never started, already used in at least one class session.
+  const matches = (item: LiveSessionItem, filter: StatusFilter) => filter === 'all'
+    || (filter === 'ACTIVE' ? isPending(item) : filter === 'DRAFT' ? !isPending(item) && runsOf(item) === 0 : !isPending(item) && runsOf(item) > 0)
   const counts = useMemo(() => ({
     all: items.length,
-    ACTIVE: items.filter((i) => i.status === 'ACTIVE').length,
-    DRAFT: items.filter((i) => i.status === 'DRAFT').length,
-    CLOSED: items.filter((i) => i.status === 'CLOSED').length,
-  }), [items])
+    ACTIVE: items.filter((i) => matches(i, 'ACTIVE')).length,
+    DRAFT: items.filter((i) => matches(i, 'DRAFT')).length,
+    CLOSED: items.filter((i) => matches(i, 'CLOSED')).length,
+  }), [items]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const visible = useMemo(() => {
     const needle = query.trim().toLowerCase()
     const list = items.filter((item) =>
-      (status === 'all' || item.status === status) &&
+      matches(item, status) &&
       (type === 'all' || (item.interaction_type ?? 'slides') === type) &&
       (!needle || item.title.toLowerCase().includes(needle) || `${item.class_name || ''} ${item.session_title || ''}`.toLowerCase().includes(needle) || sessionEmblem(item).label.toLowerCase().includes(needle) || contentText(item).toLowerCase().includes(needle)))
     const time = (i: LiveSessionItem) => new Date(i.created_at).getTime()
     return list.sort((a, b) => sort === 'name' ? a.title.localeCompare(b.title, 'it') : sort === 'oldest' ? time(a) - time(b) : time(b) - time(a))
-  }, [items, query, status, type, sort])
+  }, [items, query, status, type, sort]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Running sessions first, then drafts, then the archive; the chosen sort applies inside each group.
-  const rank = (i: LiveSessionItem) => (i.status === 'ACTIVE' || isOpenLobby(i) ? 0 : i.status === 'DRAFT' ? 1 : 2)
+  // Running modules first; the chosen sort applies to the rest.
+  const rank = (i: LiveSessionItem) => (isPending(i) ? 0 : 1)
   const ordered = [...visible].sort((a, b) => rank(a) - rank(b))
   const pending = items.filter(isPending)
-  const chips: Array<[StatusFilter, string]> = [['all', tl("Tutte")], ['ACTIVE', tl("In corso")], ['DRAFT', tl("Bozze")], ['CLOSED', tl("Concluse")]]
+  const chips: Array<[StatusFilter, string]> = [['all', tl("Tutti")], ['ACTIVE', tl("In corso")], ['DRAFT', tl("Mai avviati")], ['CLOSED', tl("Già usati")]]
 
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center gap-3">
-        <SearchPill value={query} placeholder={tl("Cerca per titolo, argomento o domanda")} aria-label={tl("Cerca sessioni")} onValueChange={setQuery} className="w-full sm:w-80" />
+        <SearchPill value={query} placeholder={tl("Cerca per titolo, argomento o domanda")} aria-label={tl("Cerca moduli")} onValueChange={setQuery} className="w-full sm:w-80" />
         {filters}
         <div className="flex flex-wrap items-center gap-1" role="group" aria-label={tl("Filtra per stato")}>
           {chips.map(([id, label]) => (
@@ -363,7 +376,7 @@ export default function LiveSessionList({ items, filters, showPlace, ...actions 
       ) : (
         <div className="ds-well py-14 text-center text-[var(--text-secondary)]">
           <Zap className="mx-auto mb-2 h-8 w-8 opacity-40" />
-          <p className="text-sm font-medium text-[var(--text-primary)]">{tl("Nessuna sessione corrisponde ai filtri")}</p>
+          <p className="text-sm font-medium text-[var(--text-primary)]">{tl("Nessun modulo corrisponde ai filtri")}</p>
           <button type="button" onClick={() => { setQuery(''); setStatus('all'); setType('all') }} className="mt-2 text-xs font-semibold text-[var(--app-accent,#7c3aed)] underline">{tl("Azzera i filtri")}</button>
         </div>
       )}

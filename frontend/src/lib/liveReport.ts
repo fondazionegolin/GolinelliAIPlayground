@@ -1,8 +1,8 @@
 import { liveInteractionApi } from '@/lib/api'
 
 /** Downloads the PDF report of a finished live session. Throws on failure so the caller can toast. */
-export async function downloadLiveReport(id: string, title: string): Promise<void> {
-  const response = await liveInteractionApi.reportPdf(id)
+export async function downloadLiveReport(id: string, title: string, runId?: string | null): Promise<void> {
+  const response = await liveInteractionApi.reportPdf(id, runId)
   const url = URL.createObjectURL(response.data as Blob)
   const link = document.createElement('a')
   link.href = url

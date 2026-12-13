@@ -16,9 +16,10 @@ from app.api.v1.endpoints import document_shares
 from app.api.v1.endpoints import teaching_protocol
 from app.api.v1.endpoints import vibe_platform
 from app.api.v1.endpoints import session_insights
-from app.api.v1.endpoints import authenticated_writing
+from app.api.v1.endpoints import authenticated_writing, avatar_scenes
 
 api_router = APIRouter()
+api_router.include_router(avatar_scenes.router, prefix="/avatar-scenes", tags=["avatar-scenes"])
 api_router.include_router(document_shares.router, prefix="/document-shares", tags=["document-shares"])
 api_router.include_router(session_insights.router, prefix="/teacher", tags=["session-insights"])
 api_router.include_router(authenticated_writing.router, tags=["authenticated-writing"])

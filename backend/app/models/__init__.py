@@ -32,7 +32,7 @@ from app.models.desktop import UserDesktop, DesktopWidget, AdminDesktopWidgetTem
 from app.models.calendar import CalendarEvent, CalendarEventTarget, SessionCalendarEvent
 from app.models.voice_call import VoiceCall, VoiceCallAnalysis, VoiceCallRecording, VoiceCallRecordingSegment
 from app.models.changelog import PlatformChangelogRelease
-from app.models.live_interaction import LiveEscapeParticipant, LiveInteraction, LiveInteractionResponse
+from app.models.live_interaction import LiveEscapeParticipant, LiveInteraction, LiveInteractionResponse, LiveInteractionRun
 from app.models.toy_lm import ToyLMJob, ToyLMJobPublication
 from app.models.presentation_style import PresentationStyle
 from app.models.presentation_theme import PresentationTheme
@@ -130,6 +130,7 @@ __all__ = [
     "PlatformChangelogRelease",
     "LiveInteraction",
     "LiveInteractionResponse",
+    "LiveInteractionRun",
     "LiveEscapeParticipant",
     "ToyLMJob",
     "ToyLMJobPublication",

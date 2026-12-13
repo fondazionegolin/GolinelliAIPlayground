@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { teacherApi } from '@/lib/api'
 import { Button, KindLabel, ProgressBar, SearchPill, StatusPill, type ContentKind, type StatusTone } from '@/design'
@@ -61,7 +61,11 @@ function ToolChip({ tool, label, count }: { tool: string; label: string; count: 
   return <StatusPill tone="idle">{label} {count}</StatusPill>
 }
 
-export default function InteractionsPanel({ sessionId }: { sessionId: string }) {
+export default function InteractionsPanel({ sessionId, onFocusStudent }: {
+  sessionId: string
+  /** The student whose detail is open (null when closed): the support chat focuses on them. */
+  onFocusStudent?: (student: { id: string; name: string } | null) => void
+}) {
   const queryClient = useQueryClient()
   const { toast } = useToast()
   const [search, setSearch] = useState('')
@@ -72,6 +76,10 @@ export default function InteractionsPanel({ sessionId }: { sessionId: string }) 
     queryFn: async () => (await teacherApi.getSessionInteractions(sessionId)).data,
     refetchInterval: 60000,
   })
+  const openName = data?.students.find(s => s.student_id === openId)?.name ?? null
+  useEffect(() => {
+    onFocusStudent?.(openId && openName ? { id: openId, name: openName } : null)
+  }, [openId, openName, onFocusStudent])
   const annotate = useMutation({
     mutationFn: async (studentIds?: string[]) => (await teacherApi.annotateInteractions(sessionId, { student_ids: studentIds })).data,
     onSuccess: () => { queryClient.invalidateQueries({ queryKey: key }); queryClient.invalidateQueries({ queryKey: ['student-interactions', sessionId] }) },

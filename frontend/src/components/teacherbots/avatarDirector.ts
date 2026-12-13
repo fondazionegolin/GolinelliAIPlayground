@@ -1,5 +1,6 @@
 import type { AvatarActivity } from './botAvatarMotion'
 import type { AvatarEmotion } from './livingFace'
+import type { CompanionScene } from '@/lib/api'
 
 /**
  * Avatar director: what the avatar does in response to the conversation.
@@ -12,11 +13,12 @@ export const CLIP_ACTS = [
   'hello', 'dance', 'sway', 'cheer', 'victory', 'agree', 'think', 'shrug', 'bow', 'phone', 'explain', 'present',
   'passion', 'tada', 'thumbs', 'jump', 'search', 'angry',
 ] as const
-export const SCENE_ACTS = ['write', 'read', 'paint', 'type', 'quiz', 'coffee', 'music', 'sing', 'blackboard', 'chemistry', 'art'] as const
+export const SCENE_ACTS = ['write', 'read', 'paint', 'type', 'quiz', 'coffee', 'music', 'sing', 'blackboard', 'chemistry', 'art', 'juggle'] as const
 export type AvatarAct = typeof CLIP_ACTS[number] | typeof SCENE_ACTS[number]
 
 export interface AvatarCue {
   act: AvatarAct | null
+  scene?: CompanionScene
   emotion?: AvatarEmotion | null
   /** Keep playing until the next cue (work in progress, dancing); otherwise played once. */
   loop?: boolean
@@ -27,7 +29,7 @@ export interface AvatarCue {
 /** Procedural scene (with props) of an act, also the fallback of clip acts on rigs without the library. */
 export function sceneFor(act: AvatarAct | null, hasClips: boolean): AvatarActivity | null {
   switch (act) {
-    case 'blackboard': case 'chemistry': case 'art': return act
+    case 'blackboard': case 'chemistry': case 'art': case 'juggle': return act
     case 'write': return 'notes'
     case 'read': return 'reading'
     case 'type': return 'computer'
@@ -56,7 +58,7 @@ const RULES: [RegExp, AvatarAct | null, AvatarEmotion | null, boolean?][] = [
   [/\b(barzelletta|battuta|fammi ridere|joke)\b/i, 'tada', 'laugh'],
   [/\b(canta|canzone|sing)\b/i, 'sing', 'happy'],
   [/\b(musica|music)\b/i, 'music', 'happy'],
-  [/\b(caff[eè]|coffee)\b/i, 'coffee', 'happy'],
+  [/\b(caff[eè]|coffee)(?![\p{L}\p{N}_])/iu, 'coffee', 'happy'],
   [/\b(telefon|chiama|phone)\w*/i, 'phone', null],
   [/\b(arrabbia|furios|angry)\w*/i, 'angry', 'angry'],
   [/\b(non (lo )?so|boh|chiss[àa]|who knows)\b/i, 'shrug', 'curious'],
@@ -70,7 +72,7 @@ const RULES: [RegExp, AvatarAct | null, AvatarEmotion | null, boolean?][] = [
   [/\b(codice|programm|python|html|javascript|code)\w*/i, 'type', 'thinking', true],
   [/\b(leggi|riassum|documento|pdf|articolo|read|summar)\w*/i, 'read', 'thinking', true],
   [/\b(scrivi|scriver|lettera|email|testo|tema|write)\w*/i, 'write', 'thinking', true],
-  [/\b(presenta|presentazione|slide|lezione|presentation|lesson)\w*/i, 'present', 'happy'],
+  [/\b(presenta|presentazione|slide|lezione|presentation|lesson)\w*/i, 'blackboard', 'thinking', true],
   [/\b(cerca|ricerca|trova|search|look up)\w*/i, 'search', 'curious', true],
   [/\b(spiega|spiegami|come funziona|perch[ée]|explain|why|how)\b/i, 'explain', 'curious'],
 ]
@@ -86,7 +88,8 @@ export function cueForWork(mode: string): AvatarCue {
   switch (mode) {
     case 'image': return cue('paint', 'curious', true)
     case 'quiz': return cue('quiz', 'happy', true)
-    case 'presentation': case 'brochure': case 'html_page': return cue('type', 'thinking', true)
+    case 'presentation': return cue('blackboard', 'thinking', true)
+    case 'brochure': case 'html_page': return cue('type', 'thinking', true)
     case 'dispensa': case 'report': case 'tema': case 'writing_task': case 'teaching_protocol': case 'protocol': return cue('write', 'thinking', true)
     case 'analysis': case 'ocr': return cue('read', 'thinking', true)
     case 'dataset': return cue('type', 'thinking', true)

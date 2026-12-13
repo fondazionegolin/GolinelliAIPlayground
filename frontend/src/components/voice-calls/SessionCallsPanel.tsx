@@ -589,7 +589,12 @@ function useViewport() {
  * Session configuration › «Chiamate». At first only the list of recorded calls, full width. Opening one slides the
  * list into a sidebar on the left and shows the call in the rest of the panel (fixed height, the text scrolls inside).
  */
-export function SessionCallsPanel({ sessionId, personal = false }: { sessionId?: string; personal?: boolean }) {
+export function SessionCallsPanel({ sessionId, personal = false, onFocusRecording }: {
+  sessionId?: string
+  personal?: boolean
+  /** The recording open in the page (null when closed): the support chat reads its transcript. */
+  onFocusRecording?: (recording: { id: string; title: string } | null) => void
+}) {
   // `?recording=<id>` (link from the «registrazione terminata» notice) opens that call straight away.
   const [openId, setOpenId] = useState<string | null>(() => new URLSearchParams(window.location.search).get('recording'))
   const [settingsOpen, setSettingsOpen] = useState(false)
@@ -605,6 +610,9 @@ export function SessionCallsPanel({ sessionId, personal = false }: { sessionId?:
     refetchInterval: (query) => (query.state.data ?? []).some((r) => r.status === 'processing' || r.status === 'recording') ? 5000 : 60_000,
   })
   const opened = recordings.find((r) => r.id === openId) ?? null
+  useEffect(() => {
+    onFocusRecording?.(opened ? { id: opened.id, title: opened.title } : null)
+  }, [opened?.id, opened?.title, onFocusRecording]) // eslint-disable-line react-hooks/exhaustive-deps
   const live = calls.find((call) => call.live)
   // With a call open (wide screens) the body has a fixed, fairly short height: the call's text scrolls inside it
   // and the section never grows past the screen (scrolling starts early on purpose).

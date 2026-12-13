@@ -10,6 +10,9 @@ import AchievementIcon from '@/components/live/AchievementIcon'
 import LiveInteractionPublicShareModal from '@/components/teacher/LiveInteractionPublicShareModal'
 import { EscapeRoomEditDialog } from '@/pages/teacher/LiveInteractionBuilderPage'
 import { tl } from '@/i18n/tl'
+import { LiveRunHistory, runDate, runPlace, type LiveRun } from '@/components/live/LiveRuns'
+import { AskSupportButton } from '@/components/teacher/AskSupportButton'
+import type { SupportViewContext } from '@/lib/supportContext'
 
 interface Interaction {
   id: string
@@ -43,15 +46,36 @@ function formatTime(seconds: number) {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`
 }
 
-export default function LiveEscapeRoomControl({ interaction, onBack }: { interaction: Interaction; onBack: () => void }) {
+export default function LiveEscapeRoomControl({ interaction, onBack, supportView, runs, selectedRunId, onSelectRun, onRunsChanged }: {
+  interaction: Interaction
+  onBack: () => void
+  supportView: SupportViewContext | null
+  /** Every run of the room (newest first); a closed module shows the selected one. */
+  runs: LiveRun[]
+  selectedRunId: string | null
+  onSelectRun: (runId: string) => void
+  onRunsChanged: () => void
+}) {
   const { toast } = useToast()
   const queryClient = useQueryClient()
   const [, forceTick] = useState(0)
   const [confirmEnd, setConfirmEnd] = useState(false)
+  const closed = interaction.status === 'CLOSED'
+  // Lobby and live race read the current participants; a closed room reads the chosen past run.
+  const resultsRun = closed ? selectedRunId : null
+  const selectedRun = closed ? runs.find(run => run.id === selectedRunId) ?? null : null
   const { data: results, refetch } = useQuery({
-    queryKey: ['live-interaction-results', interaction.id, 'escape'],
-    queryFn: () => liveInteractionApi.results(interaction.id).then(response => response.data),
-    refetchInterval: interaction.status === 'CLOSED' ? false : 2000,
+    queryKey: ['live-interaction-results', interaction.id, 'escape', interaction.status, resultsRun],
+    queryFn: () => liveInteractionApi.results(interaction.id, resultsRun).then(response => response.data),
+    refetchInterval: closed ? false : 2000,
+  })
+  const reopen = useMutation({
+    mutationFn: () => liveInteractionApi.enablePublicLink(interaction.id),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ['live-interaction', interaction.id] })
+      onRunsChanged()
+    },
+    onError: () => toast({ title: tl("Impossibile aprire una nuova lobby"), variant: 'destructive' }),
   })
 
   // Lobby: open the public link as soon as the teacher lands on a draft room,
@@ -92,6 +116,7 @@ export default function LiveEscapeRoomControl({ interaction, onBack }: { interac
     mutationFn: () => liveInteractionApi.start(interaction.id),
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ['live-interaction', interaction.id] })
+      onRunsChanged()
       await refetch()
     },
     onError: () => toast({ title: tl("Impossibile avviare la sessione"), variant: 'destructive' }),
@@ -100,7 +125,7 @@ export default function LiveEscapeRoomControl({ interaction, onBack }: { interac
     mutationFn: () => liveInteractionApi.end(interaction.id),
     onSuccess: async () => {
       setConfirmEnd(false)
-      queryClient.invalidateQueries({ queryKey: ['live-interactions'] })
+      onRunsChanged()
       await queryClient.invalidateQueries({ queryKey: ['live-interaction', interaction.id] })
       await refetch()
     },
@@ -117,17 +142,29 @@ export default function LiveEscapeRoomControl({ interaction, onBack }: { interac
       <div className="flex flex-wrap items-center gap-3">
         <button onClick={onBack} className="flex items-center gap-1.5 text-sm text-slate-500 hover:text-slate-800"><ArrowLeft className="h-4 w-4" /> {tl("Lista")}</button>
         <h1 className="min-w-0 flex-1 truncate text-xl font-semibold text-slate-900">{interaction.title}</h1>
-        {interaction.status === 'CLOSED' && (
+        {closed && (
           <button
             type="button"
-            onClick={() => { downloadLiveReport(interaction.id, interaction.title).catch(() => toast({ title: tl("Impossibile scaricare il report"), variant: 'destructive' })) }}
+            onClick={() => reopen.mutate()}
+            disabled={reopen.isPending}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-violet-600 px-3 py-1.5 text-sm font-semibold text-white hover:bg-violet-700 disabled:opacity-60"
+          >
+            {reopen.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />} {tl("Nuova sessione")}
+          </button>
+        )}
+        {closed && selectedRunId && (
+          <button
+            type="button"
+            onClick={() => { downloadLiveReport(interaction.id, interaction.title, selectedRunId).catch(() => toast({ title: tl("Impossibile scaricare il report"), variant: 'destructive' })) }}
             className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-sm font-semibold text-white hover:bg-slate-700"
           >
             <FileDown className="h-4 w-4" /> {tl("Scarica report PDF")}
           </button>
         )}
-        <span className={`rounded-full px-3 py-1 text-sm font-semibold ${interaction.status === 'ACTIVE' ? 'bg-emerald-100 text-emerald-700' : interaction.status === 'CLOSED' ? 'bg-slate-100 text-slate-600' : 'bg-amber-100 text-amber-700'}`}>{interaction.status === 'ACTIVE' ? '● LIVE' : interaction.status === 'CLOSED' ? tl("Completata") : tl("Bozza")}</span>
+        <span className={`rounded-full px-3 py-1 text-sm font-semibold ${interaction.status === 'ACTIVE' ? 'bg-emerald-100 text-emerald-700' : interaction.status === 'CLOSED' ? 'bg-slate-100 text-slate-600' : 'bg-amber-100 text-amber-700'}`}>{interaction.status === 'ACTIVE' ? '● LIVE' : closed ? tl("Conclusa") : runs.length ? tl("Lobby") : tl("Bozza")}</span>
+        <AskSupportButton view={supportView} className="h-9" />
       </div>
+      {selectedRun && <p className="-mt-3 text-sm text-[var(--text-secondary)]">{runPlace(selectedRun)} · {runDate(selectedRun.started_at)}</p>}
 
       {confirmEnd && <EndSessionDialog title={interaction.title} kind="escape_room" pending={end.isPending} onConfirm={() => end.mutate()} onCancel={() => setConfirmEnd(false)} />}
 
@@ -174,7 +211,7 @@ export default function LiveEscapeRoomControl({ interaction, onBack }: { interac
           {interaction.status === 'ACTIVE' && <div className="flex justify-end"><button onClick={() => setConfirmEnd(true)} disabled={end.isPending} className="flex items-center gap-2 rounded-xl bg-rose-600 px-4 py-2.5 text-sm font-semibold text-white"><Square className="h-4 w-4" /> {tl("Chiudi e calcola classifica")}</button></div>}
 
           <section className="overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-sm">
-            <div className="flex items-center gap-2 border-b border-slate-100 px-5 py-4"><Trophy className="h-5 w-5 text-amber-500" /><h2 className="font-semibold text-slate-900">{interaction.status === 'CLOSED' ? tl("Classifica finale") : tl("Avanzamento in tempo reale")}</h2></div>
+            <div className="flex items-center gap-2 border-b border-slate-100 px-5 py-4"><Trophy className="h-5 w-5 text-amber-500" /><h2 className="font-semibold text-slate-900">{closed ? tl("Classifica finale") : tl("Avanzamento in tempo reale")}</h2></div>
             <div className="divide-y divide-slate-100">
               {participants.map((item, index) => (
                 <div key={item.student_id} className="grid grid-cols-[auto_1fr_auto] items-center gap-3 px-5 py-4">
@@ -216,6 +253,10 @@ export default function LiveEscapeRoomControl({ interaction, onBack }: { interac
             </div>
           </section>
         </>
+      )}
+
+      {interaction.status !== 'ACTIVE' && (
+        <LiveRunHistory interactionId={interaction.id} title={interaction.title} runs={runs} selectedRunId={selectedRun?.id ?? null} onSelect={onSelectRun} />
       )}
     </div>
   )

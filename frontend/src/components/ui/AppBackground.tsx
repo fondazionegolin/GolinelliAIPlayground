@@ -22,7 +22,7 @@ export function AppBackground({ className = "", gradient = DEFAULT_GRADIENT, chi
                     }}
                 />
             )}
-            <div className="relative z-0 h-full flex flex-col">
+            <div data-app-overlay-root className="relative z-0 h-full flex flex-col">
                 {children}
             </div>
         </div>

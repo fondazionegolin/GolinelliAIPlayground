@@ -1,5 +1,7 @@
 import { SearchPill } from '@/design/primitives/SearchPill'
 import { SectionHeading } from '@/design/primitives/SectionHeading'
+import { AskSupportButton } from '@/components/teacher/AskSupportButton'
+import { useSupportView, type SupportViewContext } from '@/lib/supportContext'
 import { useEffect, useMemo, useState } from 'react'
 import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate, useSearchParams } from 'react-router-dom'
@@ -478,6 +480,12 @@ export default function TeacherClassesSessionsManager({
     ? t('classes.empty_body')
     : (isEnglish ? 'Select a class from the side menu to manage its sessions.' : 'Seleziona una classe dal menu laterale per gestire le sessioni in modo ordinato.')
 
+  // The support column reads the class on screen, or the teacher's classes when none is selected.
+  const supportView: SupportViewContext = selectedClass
+    ? { kind: 'class', label: `Classe · ${selectedClass.name}`, classId: selectedClass.id }
+    : { kind: 'classes', label: 'Classi e sessioni' }
+  useSupportView(supportView)
+
   if (isMobile) {
     return (
       <div className="min-h-full w-full overflow-y-auto bg-neutral-100 px-4 pb-[max(2rem,env(safe-area-inset-bottom))] pt-4">
@@ -835,6 +843,7 @@ export default function TeacherClassesSessionsManager({
             </>} subtitleClassName="mt-1 text-sm text-slate-500">{t('classes.title')}</SectionHeading>
           </div>
           <div className="flex shrink-0 flex-wrap items-center gap-2">
+            <AskSupportButton view={supportView} className="h-9" />
             <InvitationsPanel />
             <Button onClick={() => setShowArchivedClasses(true)} tone="neutral" surface="soft" density="compact" className="h-9 rounded-full px-3 text-xs font-semibold">
               <Archive className="mr-1.5 h-3.5 w-3.5" />

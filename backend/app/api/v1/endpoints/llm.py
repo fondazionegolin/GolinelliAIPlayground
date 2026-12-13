@@ -35,8 +35,9 @@ from app.schemas.llm import (
     LLMProfileResponse, ConversationCreate, ConversationResponse,
     MessageCreate, ConversationMessageResponse, ExplainRequest, ExplainResponse,
 )
-from app.schemas.teacherbot import BotLiveVoiceSettings, RealtimeVoice
+from app.schemas.teacherbot import BotAvatarStyle, BotLiveVoiceSettings, RealtimeVoice
 from app.schemas.support_chat import SupportChatSettings
+from app.services.avatar_persona import avatar_instructions, support_avatar_instructions
 from app.services.llm_service import DEFAULT_OPENAI_CHAT_MODEL, default_model_for, llm_service, normalize_llm_model
 from app.services import teacher_memory
 from app.services.credit_service import credit_service
@@ -873,7 +874,8 @@ async def create_realtime_support_chat_session(
         "Se l'utente ne ha bisogno, indirizzalo alla chat testuale senza dichiarare di aver agito."
     )
     instructions = _voice_mode_wrapper(
-        f"{prompt}\n\n{voice_scope}", request.language, preferences.style, preferences.pace,
+        "\n\n".join(filter(None, (prompt, support_avatar_instructions(settings_), voice_scope))),
+        request.language, preferences.style, preferences.pace,
         exam_mode=False, history=request.history,
     )
     interaction = {
@@ -4458,21 +4460,22 @@ async def load_session_context(db: AsyncSession, session_id_str: str, teacher: U
                 parts.append(f"- [{timestamp}] {sender}: {text[:220]}")
 
     # Live interactions (sondaggi, MCQ, word wall, opinion, feedback)
-    from app.models.live_interaction import LiveInteraction, LiveInteractionResponse
+    # One entry per run held in this class session (a module can run several times), with the slides of that run.
+    from app.models.live_interaction import LiveInteractionResponse, LiveInteractionRun
     li_rows = (await db.execute(
-        select(LiveInteraction)
-        .where(LiveInteraction.session_id == sess_uuid)
-        .order_by(LiveInteraction.created_at.asc())
+        select(LiveInteractionRun)
+        .where(LiveInteractionRun.session_id == sess_uuid)
+        .order_by(LiveInteractionRun.started_at.asc())
     )).scalars().all()
     if li_rows:
-        parts.append(f"\nInterazioni live ({len(li_rows)}):")
+        parts.append(f"\nInterazioni live ({len(li_rows)} sessioni):")
         for li in li_rows:
             slides = li.slides_json or []
-            parts.append(f"\n### Attività live: '{li.title}' | stato: {li.status} | slide: {len(slides)}")
+            parts.append(f"\n### Attività live: '{li.title}' | {li.started_at:%d/%m/%Y %H:%M} | stato: {li.status} | slide: {len(slides)}")
             li_responses = (await db.execute(
                 select(LiveInteractionResponse, SessionStudent.nickname)
                 .join(SessionStudent, LiveInteractionResponse.student_id == SessionStudent.id)
-                .where(LiveInteractionResponse.live_interaction_id == li.id)
+                .where(LiveInteractionResponse.run_id == li.id)
                 .order_by(LiveInteractionResponse.slide_index, LiveInteractionResponse.created_at)
             )).all()
             # Group by slide
@@ -4782,7 +4785,11 @@ async def _teacher_persona(db: AsyncSession, teacher: User, teacherbot_id, query
         found = await teacherbot_persona_prompt(db, teacher, UUID(str(teacherbot_id)), query)
     except (ValueError, TypeError):
         return None
-    return found[1] if found else None
+    if not found:
+        return None
+    bot, prompt = found
+    style = BotAvatarStyle.model_validate(bot.avatar_style) if bot.avatar_style else None
+    return "\n\n".join(filter(None, (prompt, avatar_instructions(style))))
 
 
 @router.post("/teacher/chat-stream")
@@ -4820,6 +4827,14 @@ async def teacher_chat_stream(
     # Resolved here, not inside the stream: the request's DB session is being closed while the stream starts.
     teacherbot_id = request.get("teacherbot_id")
     persona = await _teacher_persona(db, teacher, teacherbot_id, content)
+    if not teacherbot_id and request.get("conversation_id") and agent_mode == "default":
+        avatar_context = support_avatar_instructions(SupportChatSettings.model_validate(teacher.support_chat_settings or {}))
+        if avatar_context:
+            prompt = teacher.support_chat_system_prompt or get_profile("teacher_support")["system_prompt"]
+            persona = f"{prompt}\n\n{avatar_context}"
+    # Opened from a report/observation view: what is on screen (access-checked) and the session it belongs to.
+    from app.services import support_report_context
+    view_block, view_session_id = await support_report_context.build(db, teacher, request.get("report_context"))
 
     async def generate_stream():
         """Generator for SSE events"""
@@ -4929,7 +4944,7 @@ async def teacher_chat_stream(
                 from app.services.teacher_agent import generate_with_analytics_stream
                 from app.models.calendar import SessionCalendarEvent as _CalEvent
 
-                session_id_str = request.get("session_id")
+                session_id_str = view_session_id or request.get("session_id")
 
                 # Yield status immediately so NGINX/client know the connection is alive
                 if _needs_web_search(llm_messages):
@@ -4947,6 +4962,8 @@ async def teacher_chat_stream(
                     session_ctx = await load_session_context(db, session_id_str, teacher)
                     if session_ctx:
                         context = session_ctx + "\n\n---\n\n" + context
+                if view_block:
+                    context = view_block + "\n\n---\n\n" + context
 
                 # Long-term memory: what the assistant already knows about this teacher and what they are doing
                 memory_block = await teacher_memory.render_memory_block(db, teacher)
@@ -5069,7 +5086,7 @@ async def teacher_chat_stream(
                 full_ctx, structured_context = await load_teacher_context(db, teacher)
                 report_context = full_ctx
                 session_uuid_match = _re.search(r"\(([0-9a-f]{8}-[0-9a-f-]{27})\)", content, _re.IGNORECASE)
-                report_session = session_uuid_match.group(1) if session_uuid_match else request.get("session_id")
+                report_session = session_uuid_match.group(1) if session_uuid_match else (view_session_id or request.get("session_id"))
                 if report_session:
                     # A report is a request: annotate how students use the AI tools now (never automatically).
                     async for frame in annotate_for_request(db, teacher, report_session, "report " + content):
@@ -5077,6 +5094,8 @@ async def teacher_chat_stream(
                     selected_session_ctx = await load_session_context(db, report_session, teacher)
                     if selected_session_ctx:
                         report_context = selected_session_ctx
+                if view_block:
+                    report_context = view_block + "\n\n---\n\n" + report_context
                 result = await generate_report_widgets(
                     content, structured_context,
                     full_context=report_context, messages=llm_messages,
@@ -5096,6 +5115,8 @@ async def teacher_chat_stream(
                 yield f"data: {json.dumps({'type': 'status', 'message': '⏳ Elaborazione risposta...'})}\n\n"
 
                 context, _ = await load_teacher_context(db, teacher)
+                if view_block:
+                    context = view_block + "\n\n---\n\n" + context
                 result = await generate_with_analytics(llm_messages, context, provider, model, ui_language=ui_language)
                 yield f"data: {await build_done_event(result, 'teacher_chat_stream_analytics')}\n\n"
 
@@ -5298,6 +5319,10 @@ async def teacher_chat_with_files(
         from app.services.teacher_agent import SUPPORT_ARTIFACT_SPEC, QUIZ_FORMAT_SPEC
         support_instructions = "\n\n" + SUPPORT_ARTIFACT_SPEC + "\n\n" + QUIZ_FORMAT_SPEC
     persona = await _teacher_persona(db, teacher, teacherbot_id, content)
+    if not teacherbot_id and profile_key == "teacher_support":
+        avatar_context = support_avatar_instructions(SupportChatSettings.model_validate(teacher.support_chat_settings or {}))
+        prompt = teacher.support_chat_system_prompt or profile["system_prompt"]
+        persona = "\n\n".join(filter(None, (prompt, avatar_context)))
     base_system_prompt = apply_output_language_instruction(
         (persona or profile["system_prompt"]) + support_instructions,
         get_ui_language(http_request),

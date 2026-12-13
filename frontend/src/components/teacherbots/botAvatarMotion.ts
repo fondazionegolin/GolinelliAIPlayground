@@ -2,7 +2,7 @@ export type AvatarPose = 'idle' | 'listening' | 'thinking' | 'speaking'
 
 export const AVATAR_ACTIVITIES = ['coffee', 'notes', 'blackboard', 'chemistry', 'art', 'sing', 'reading', 'wave', 'computer', 'phone', 'music'] as const
 /** Idle scenes cycle through AVATAR_ACTIVITIES; `quiz` and `paint` are only played on cue (quiz host card, painting). */
-export type AvatarActivity = typeof AVATAR_ACTIVITIES[number] | 'quiz' | 'paint' | 'dance'
+export type AvatarActivity = typeof AVATAR_ACTIVITIES[number] | 'quiz' | 'paint' | 'dance' | 'juggle'
 
 const ease = (value: number) => {
   const progress = Math.max(0, Math.min(1, value))
@@ -82,6 +82,10 @@ export function avatarMotion(mode: AvatarPose, activity: AvatarActivity | null, 
         const scratch = activeHand ? listening.scratch : 0
         const folded = listening.folded
         return { upperX: -.08 - 1.3 * scratch - .85 * folded, upperZ: side * .17 + (.8 + .1 * Math.sin(phase * 5)) * scratch - side * .32 * folded, elbowX: -.23 - 1.7 * scratch - 1.35 * folded, elbowZ: -side * .25 * folded }
+      }
+      if (activity === 'juggle') {
+        const toss = Math.sin(phase * 2.4 + (activeHand ? 0 : Math.PI))
+        return { upperX: -.75 + .14 * toss, upperZ: side * (.25 + .08 * toss), elbowX: -1.05 - .22 * toss, elbowZ: -side * .1 }
       }
       if (pouring && activeHand) return { upperX: -.61 - pour * .25, upperZ: .20 - pour * .30, elbowX: -1.10 - pour * .26, elbowZ: -.17 * pour }
       if (dancing) return { upperX: -.27 - side * beat * .54, upperZ: side * (.75 + side * beat * .52), elbowX: -.96 + .46 * side * beat, elbowZ: side * .17 }

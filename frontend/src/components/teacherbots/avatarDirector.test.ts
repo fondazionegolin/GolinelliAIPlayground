@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { cueForReply, cueForUser, sceneFor } from './avatarDirector'
+import { cueForReply, cueForUser, cueForWork, sceneFor } from './avatarDirector'
 
 describe('spoken reply expressions', () => {
   it('reflects each sentence and returns to neutral', () => {
@@ -22,6 +22,10 @@ describe('learning scenes', () => {
       expect(selected?.act).toBe(scene)
       expect(sceneFor(selected!.act, false)).toBe(scene)
     }
+    expect(cueForUser('Aiutami con una presentazione')?.act).toBe('blackboard')
+    expect(cueForWork('presentation').act).toBe('blackboard')
+    expect(cueForWork('image').act).toBe('paint')
+    expect(cueForUser('Prendiamo un caffè')?.act).toBe('coffee')
     expect(cueForUser('balliamo')).toBeNull()
   })
 })
