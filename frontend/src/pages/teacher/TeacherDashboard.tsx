@@ -7,6 +7,8 @@ import { FloatingWindow } from '@/components/FloatingWindow'
 import { SessionStudentsPanel } from '@/components/teacher/SessionStudentsPanel'
 import { MobileSessionsSheet } from '@/components/teacher/MobileSessionsSheet'
 import { endSession } from '@/lib/session'
+import { teacherNotificationTarget } from '@/lib/chatNotificationTarget'
+import type { ChatMessage } from '@/components/ChatSidebar'
 import { useState, useEffect, useCallback, useRef, lazy, Suspense, type ComponentType, type CSSProperties } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Routes, Route, Navigate, useLocation, Link, useNavigate } from 'react-router-dom'
@@ -55,6 +57,10 @@ import TeacherSupportChat from './TeacherSupportChat'
 const CHAT_SIDEBAR_GUTTER = 28
 // Collapsed dock: 36px bar + the same 1rem gutter used around the page frame.
 const CHAT_DOCK_WIDTH = 52
+// Support column docked beside the page: same card, gutter and resize grip as the class chat.
+const SUPPORT_MIN_WIDTH = 340
+const SUPPORT_MAX_WIDTH = 760
+const SUPPORT_WIDTH_KEY = 'teacher-support-column-width'
 import { TeacherNavbar } from '@/components/TeacherNavbar'
 import ChatSidebar from '@/components/ChatSidebar'
 import { PageFrame } from '@/components/ui/PageFrame'
@@ -76,6 +82,7 @@ import { useAuthStore } from '@/stores/auth'
 import { useUiThemeScope } from '@/stores/uiTheme'
 import { ThemeToggleMenuItem } from '@/components/ThemeToggleMenuItem'
 import { tl } from '@/i18n/tl'
+import { useSupportContext } from '@/lib/supportContext'
 import { useToast } from '@/components/ui/use-toast'
 
 type SessionStudentSummary = { id: string; nickname: string; is_frozen: boolean }
@@ -99,6 +106,56 @@ export default function TeacherDashboard() {
   }, [])
   const [showSidebar, setShowSidebar] = useClassChatSidebar('teacher', authStore.user?.id)
   const [teacherChatSidebarOpen, setTeacherChatSidebarOpen] = useState(false)
+  const [supportWidth, setSupportWidth] = useState(() => {
+    const stored = Number(typeof window !== 'undefined' ? window.localStorage.getItem(SUPPORT_WIDTH_KEY) : NaN)
+    return Number.isFinite(stored) && stored >= SUPPORT_MIN_WIDTH ? Math.min(SUPPORT_MAX_WIDTH, stored) : 420
+  })
+  const [isResizingSupport, setIsResizingSupport] = useState(false)
+  const supportColumnRef = useRef<HTMLDivElement>(null)
+  const supportCardRef = useRef<HTMLDivElement>(null)
+  const startSupportResize = useCallback((event: React.MouseEvent) => {
+    event.preventDefault()
+    const card = supportCardRef.current
+    const column = supportColumnRef.current
+    if (!card || !column) return
+    const gutter = column.getBoundingClientRect().width - card.getBoundingClientRect().width
+    const right = card.getBoundingClientRect().right
+    let width = card.getBoundingClientRect().width
+    let frame: number | null = null
+    setIsResizingSupport(true)
+    const move = (e: MouseEvent) => {
+      width = Math.min(SUPPORT_MAX_WIDTH, Math.max(SUPPORT_MIN_WIDTH, right - e.clientX))
+      if (frame === null) frame = requestAnimationFrame(() => { frame = null; column.style.width = `${width + gutter}px` })
+    }
+    const up = () => {
+      if (frame !== null) cancelAnimationFrame(frame)
+      document.removeEventListener('mousemove', move)
+      document.removeEventListener('mouseup', up)
+      document.body.style.userSelect = ''
+      document.body.style.cursor = ''
+      setSupportWidth(Math.round(width))
+      try { window.localStorage.setItem(SUPPORT_WIDTH_KEY, String(Math.round(width))) } catch { /* storage unavailable */ }
+      setIsResizingSupport(false)
+    }
+    document.addEventListener('mousemove', move)
+    document.addEventListener('mouseup', up)
+    document.body.style.userSelect = 'none'
+    document.body.style.cursor = 'ew-resize'
+  }, [])
+  // «Chiedi al supporto» in report views opens the support column; closing the column detaches the view context.
+  const supportColumnRequested = useSupportContext(state => state.open)
+  const setSupportColumnOpen = useSupportContext(state => state.setOpen)
+  const supportColumnWasOpen = useRef(false)
+  useEffect(() => {
+    if (supportColumnRequested) setTeacherChatSidebarOpen(true)
+    else if (supportColumnWasOpen.current) setTeacherChatSidebarOpen(false)
+  }, [supportColumnRequested])
+  useEffect(() => {
+    const wasOpen = supportColumnWasOpen.current
+    supportColumnWasOpen.current = teacherChatSidebarOpen
+    if (wasOpen && !teacherChatSidebarOpen) setSupportColumnOpen(false)
+    if (!wasOpen && teacherChatSidebarOpen) setSupportColumnOpen(true)
+  }, [teacherChatSidebarOpen, setSupportColumnOpen])
   const [sessionStudents, setSessionStudents] = useState<SessionStudentSummary[]>([])
   const [studentsWindowOpen, setStudentsWindowOpen] = useState(false)
   const [classChatOpen, setClassChatOpen] = useState(false)
@@ -117,6 +174,12 @@ export default function TeacherDashboard() {
 
   const [currentSession, setCurrentSession] = useState<{ id: string, name: string, className: string, joinCode?: string } | null>(getPersistedSession)
   const [activeSessionId, setActiveSessionId] = useState<string | null>(currentSession?.id || null)
+  // Class-chat notices (new lesson, task, document, assistant) open the section they announce.
+  const openChatNotification = useCallback((notification: ChatMessage) => {
+    if (!activeSessionId) return
+    const target = teacherNotificationTarget(notification, activeSessionId)
+    if (target) navigate(target)
+  }, [activeSessionId, navigate])
   const { onlineUsers } = useSocket(activeSessionId ?? undefined)
   const onlineStudents = onlineUsers.filter((user) => user.role !== 'teacher')
   const onlineStudentIds = new Set(onlineStudents.map(student => student.student_id))
@@ -428,27 +491,40 @@ export default function TeacherDashboard() {
         </main>
 
         <motion.div
-          layout={!isResizingChat}
+          ref={supportColumnRef}
+          layout={!isResizingChat && !isResizingSupport}
           transition={{ type: 'spring', stiffness: 420, damping: 38, mass: 0.9 }}
-          className={`h-full overflow-hidden ${
+          className={`h-full overflow-hidden box-border ${
             isTeacherAssistantRoute && !showMobileHome
-              ? 'relative flex-1 border-l-0 bg-transparent opacity-100'
+              ? 'relative flex-1 bg-transparent opacity-100'
               : teacherChatSidebarOpen
-                ? 'relative flex-shrink-0 border-l border-slate-200 bg-white opacity-100'
-                : 'pointer-events-none flex-shrink-0 border-l-0 bg-white opacity-0'
+                // Same card and gutter as the class chat column; keeps a gap from the collapsed class-chat dock too.
+                ? `relative flex-shrink-0 bg-transparent opacity-100 py-4 pl-3 ${!isMobile && showSidebar ? 'pr-0' : 'pr-3'}`
+                : 'pointer-events-none flex-shrink-0 bg-transparent opacity-0'
           }`}
           style={{
-            width: isTeacherAssistantRoute && !showMobileHome ? 'auto' : teacherChatSidebarOpen ? 480 : 0,
+            width: isTeacherAssistantRoute && !showMobileHome ? 'auto' : teacherChatSidebarOpen ? supportWidth + 12 + (!isMobile && showSidebar ? 0 : 12) : 0,
             transformOrigin: 'right bottom',
           }}
           aria-hidden={(!isTeacherAssistantRoute || showMobileHome) && !teacherChatSidebarOpen}
         >
-          <TeacherSupportChat
-            onMinimize={dockTeacherChat}
-            onClose={() => setTeacherChatSidebarOpen(false)}
-            sidebarMode={!isTeacherAssistantRoute && teacherChatSidebarOpen}
-            dockArmed={teacherChatSidebarOpen}
-          />
+          <div ref={supportCardRef} className="relative h-full w-full">
+            {!(isTeacherAssistantRoute && !showMobileHome) && teacherChatSidebarOpen && !isMobile && (
+              <div
+                className="group absolute left-0 top-1/2 z-20 flex h-20 w-4 -translate-y-1/2 cursor-ew-resize items-center justify-center"
+                onMouseDown={startSupportResize}
+                title={tl("Trascina per ridimensionare")}
+              >
+                <span className={`h-full rounded-full transition ${isResizingSupport ? 'w-1.5 bg-[#181b1e]' : 'w-1 bg-slate-300/80 group-hover:w-1.5 group-hover:bg-[#181b1e]'}`} />
+              </div>
+            )}
+            <TeacherSupportChat
+              onMinimize={dockTeacherChat}
+              onClose={() => setTeacherChatSidebarOpen(false)}
+              sidebarMode={!isTeacherAssistantRoute && teacherChatSidebarOpen}
+              dockArmed={teacherChatSidebarOpen}
+            />
+          </div>
         </motion.div>
         {/* Right chat column — ChatSidebar stays mounted so voice survives collapsing.
             Collapsed: a slim dock at the frame gutter's distance from the main frame. */}
@@ -489,6 +565,7 @@ export default function TeacherDashboard() {
                   initialWidth={sidebarWidth}
                   className="h-full w-full !bg-white !shadow-none"
                   studentAccent={teacherProfile.uiAccent as StudentAccentId}
+                  onNotificationClick={openChatNotification}
                 />
               ) : (
                 <div className="h-full flex flex-col items-center justify-center p-8 text-center">
@@ -512,6 +589,7 @@ export default function TeacherDashboard() {
           currentUserId={teacherProfile.id}
           currentUserName={teacherProfile.name}
           studentAccent={teacherProfile.uiAccent as StudentAccentId}
+          onNotificationClick={openChatNotification}
           hideTrigger
           open={classChatOpen}
           onOpenChange={setClassChatOpen}

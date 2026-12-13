@@ -140,7 +140,11 @@ export function FloatingClassChat({
               isMobileView
               onToggle={setOpen}
               className="h-[100dvh] min-h-0 w-full"
-              onNotificationClick={onNotificationClick}
+              onNotificationClick={(notification) => {
+                // The full-screen chat covers the page the notice opens: close it, or the link looks dead.
+                setOpen(false)
+                onNotificationClick?.(notification)
+              }}
             />
           </section>
         </div>

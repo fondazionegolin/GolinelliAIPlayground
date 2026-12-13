@@ -1,3 +1,4 @@
+import DOMPurify from 'dompurify'
 /** Markdown + image helpers for generated documents (dispense, interactive pages).
  *
  * Images live in `doc.images` and are referenced from content with a short id (`img:ID`), so the LLM
@@ -149,4 +150,10 @@ export function withMarkdownFixup(html: string): string {
   const injection = `<style>${DOC_MARKDOWN_CSS}</style><script>${MARKDOWN_FIXUP_SCRIPT}</script>`
   if (/<\/body>/i.test(html)) return html.replace(/<\/body>/i, `${injection}</body>`)
   return html + injection
+}
+
+/** Lesson markdown (chat «Lezione») → sanitized rich text for the Documents viewer; headings keep their level. */
+export function lessonMarkdownToHtml(markdown: string): string {
+  const html = mdBlock(markdown).replace(/<(\/?)h([3-6])>/g, (_m, slash, level) => `<${slash}h${Number(level) - 2}>`)
+  return DOMPurify.sanitize(html)
 }

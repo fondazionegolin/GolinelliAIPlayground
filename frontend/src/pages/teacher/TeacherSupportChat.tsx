@@ -1,5 +1,6 @@
+import { PublishSessionPicker, defaultPublishSessionId } from '@/components/teacher/PublishSessionPicker'
 import { SectionHeading, SectionIllustration } from '@/design/primitives/SectionHeading'
-import { Card, FrameFullscreenToggle, IconButton } from '@/design'
+import { badgeVariants, Card, FrameFullscreenToggle, IconButton } from '@/design'
 import { SearchableSelect } from '@/components/ui/searchable-select'
 import TeacherbotLibraryDialog, { type TeacherbotChoice } from '@/components/teacher/TeacherbotLibraryDialog'
 import { TeacherbotGlyph, teacherbotHue } from '@/lib/teacherbotIcons'
@@ -7,7 +8,7 @@ import { BotCompanion } from '@/components/teacherbots/BotCompanion'
 import { cue, cueForReply, cueForUser, cueForWork, type AvatarCue } from '@/components/teacherbots/avatarDirector'
 import { SupportAssistantSettingsDialog, type SupportAssistantTab } from '@/components/teacher/SupportAssistantSettingsDialog'
 import type { InlineVoiceState, VoiceSessionSource } from '@/components/student/RealtimeInterrogationPanel'
-import type { BotAvatarStyle } from '@/lib/botAvatar'
+import { avatarName, MARINO_ID, type BotAvatarStyle } from '@/lib/botAvatar'
 import { clipboardFiles } from '@/lib/clipboardFiles'
 import { normalizeMathMarkdown } from '@/lib/mathMarkdown'
 import { PodcastPanel } from '@/components/chat/PodcastPanel'
@@ -18,13 +19,15 @@ import { CalendarAgentCard } from '@/components/calendar/CalendarAgentCard'
 import { PlatformHandoffCard } from '@/components/chat/PlatformHandoffCard'
 import { HANDOFF_TARGETS, TEACHER_ONLY_TARGETS, isHandoffTarget, stashHandoff, type PlatformHandoff } from '@/lib/platformHandoff'
 import { useNavigate } from 'react-router-dom'
-import { calendarApi, type CalendarAgentState } from '@/lib/api'
+import { calendarApi, companionScenesApi, jobsApi, type CalendarAgentState, type CompanionScene } from '@/lib/api'
 import { openCalendarAt } from '@/components/calendar/calendarUtils'
 import { publishRealtimeEvent } from '@/lib/realtimeEvents'
 import { isPodcastRequest, podcastApi, type PodcastState, type PodcastMessage } from '@/lib/podcasts'
 import { isDeepResearchRequest } from '@/lib/research'
 import { extractHtmlPage, requestsCodeOnly } from '@/lib/supportChatArtifacts'
 import { consumeSupportChatStream as consumeSseStream } from '@/lib/supportChatStream'
+import { supportContextPayload, useSupportContext } from '@/lib/supportContext'
+import { SupportViewStrip } from '@/components/teacher/SupportViewStrip'
 import { mediaKind } from '@/lib/media'
 import { attachmentsFromContentJson } from '@/lib/chatAttachments'
 import { MessageAttachments } from '@/components/chat/MessageAttachments'
@@ -48,7 +51,7 @@ import {
   Video, ScanText, Youtube, PanelRightClose, Square, History, Brain, Globe, Bot, Phone
 } from '@/components/icons'
 import TeacherMemoryModal from '@/components/teacher/TeacherMemoryModal'
-import DocumentCanvas, { type GeneratedDoc } from '@/components/teacher/DocumentCanvas'
+import DocumentCanvas, { type ConvertedDoc, type GeneratedDoc } from '@/components/teacher/DocumentCanvas'
 import api, { llmApi, teacherApi } from '@/lib/api'
 import { confirmAttachments } from '@/components/privacy/AttachmentPrivacyGuard'
 import { notifyJobsChanged, cancelJob } from '@/lib/backgroundJobs'
@@ -91,7 +94,7 @@ import { tl } from '@/i18n/tl'
 import { WritingTaskChatCard, type WritingTaskDraft } from '@/components/tasks/WritingTaskChatCard'
 import { authenticatedWritingApi } from '@/lib/authenticatedWriting'
 import { parseWordLimit } from '@/lib/writingTask'
-import { imagesPromptHint } from '@/lib/docMarkdown'
+import { imagesPromptHint, lessonMarkdownToHtml } from '@/lib/docMarkdown'
 
 // Constants
 
@@ -159,6 +162,8 @@ interface PresentationDocumentData {
   draft_id: string
   title: string
   slide_count: number
+  /** Editable copy saved in Documenti: a slide deck (default) or a text document converted from a page. */
+  kind?: 'presentation' | 'document'
 }
 
 interface ExerciseData {
@@ -195,6 +200,13 @@ interface ChatSubmission {
   committed: boolean
   restoreDraft: () => void
 }
+
+type CompanionSceneKind = CompanionScene['kind']
+type SceneJob = { id: string; kind: CompanionSceneKind; turn?: { conversationId: string; userMessageId: string } }
+type CompanionReply = { content: string; gesture: AvatarCue; job?: SceneJob }
+
+const sceneName = (kind: CompanionSceneKind) => kind === 'paint' ? tl('Marino pittore') : tl('Marino giocoliere')
+const sceneCue = (scene: CompanionScene): AvatarCue => ({ ...cue(scene.kind, 'happy'), scene })
 
 const RealtimeInterrogationPanel = lazy(() => import('@/components/student/RealtimeInterrogationPanel'))
 
@@ -639,6 +651,56 @@ function TeacherSupportChatBase({ onMinimize, onClose, sidebarMode = false, dock
   const [isLoading, setIsLoading] = useState(false)
   // Avatar gestures: a reaction to the request, what it «does» while a tool works, a reaction to the finished answer.
   const [avatarCue, setAvatarCue] = useState<AvatarCue | null>(null)
+  const [sceneJobs, setSceneJobs] = useState<SceneJob[]>([])
+  const latestCompanionTurn = useRef<string | null>(null)
+  useEffect(() => {
+    let mounted = true
+    void jobsApi.list({ kind: 'companion_scene', active: true }).then(({ data }) => {
+      if (!mounted) return
+      const tracked = data.flatMap((job): SceneJob[] => {
+        if (job.resource_id === 'painting') return [{ id: job.id, kind: 'paint' }]
+        if (job.resource_id === 'juggling') return [{ id: job.id, kind: 'juggle' }]
+        return []
+      })
+      setSceneJobs(current => [...current, ...tracked.filter(job => !current.some(other => other.id === job.id))])
+    }).catch(() => {})
+    return () => { mounted = false }
+  }, [])
+  useEffect(() => {
+    if (!sceneJobs.length) return
+    let cancelled = false
+    let checking = false
+    const check = async () => {
+      if (checking) return
+      checking = true
+      try {
+        const results = await Promise.allSettled(sceneJobs.map(job => jobsApi.get(job.id)))
+        if (cancelled) return
+        const finished = new Set<string>()
+        results.forEach((result, index) => {
+          if (result.status !== 'fulfilled' || result.value.data.status === 'running') return
+          const { data } = result.value
+          const job = sceneJobs[index]
+          finished.add(job.id)
+          const scene = data.result?.scene as CompanionScene | undefined
+          if (data.status === 'succeeded' && scene?.kind === job.kind) {
+            toast({ title: tl('Hai aggiunto un nuovo status per Marino'), description: sceneName(job.kind) })
+            if (job.turn && job.turn.userMessageId === latestCompanionTurn.current
+              && job.turn.conversationId === currentConversationId_ref.current) setAvatarCue(sceneCue(scene))
+          } else {
+            toast({ title: tl('Scena non disponibile'), description: sceneName(job.kind), variant: 'destructive' })
+          }
+        })
+        if (finished.size) {
+          setSceneJobs(current => current.filter(job => !finished.has(job.id)))
+          notifyJobsChanged()
+        }
+      } finally { checking = false }
+    }
+    void check()
+    const timer = window.setInterval(() => void check(), 2500)
+    return () => { cancelled = true; window.clearInterval(timer) }
+  }, [sceneJobs, toast])
   const avatarWorkRef = useRef(false)
   const avatarLoadingRef = useRef(false)
   useEffect(() => {
@@ -699,6 +761,11 @@ function TeacherSupportChatBase({ onMinimize, onClose, sidebarMode = false, dock
   const [ocrOverlays, setOcrOverlays] = useState<Record<string, OcrOverlayData>>({})
   const [agentMode, setAgentMode] = useState<AgentMode>('default')
   const composerRef = useRef<HTMLTextAreaElement>(null)
+  // Opened from a report/observation view: the chat reads that view (sent as report_context with every request).
+  const supportView = useSupportContext(state => state.active)
+  const detachSupportView = useSupportContext(state => state.detach)
+  const supportViewRef = useRef(supportView)
+  supportViewRef.current = supportView
   useAutoGrow(composerRef, inputText)
   const { remember: rememberPrompt, onHistoryKey } = usePromptHistory('teacher_chat_prompt_history', inputText, setInputText)
   const [attachedNotebooks, setAttachedNotebooks] = useState<AttachedNotebook[]>(() => loadAttachedNotebooks())
@@ -1575,6 +1642,7 @@ function TeacherSupportChatBase({ onMinimize, onClose, sidebarMode = false, dock
           user_message: opts?.userMessage,
           kb_project_ids: attachedNotebooks.map((n) => n.id),
           teacherbot_id: activeBotRef.current?.id ?? null,
+          report_context: supportContextPayload(supportViewRef.current),
         })
       })
       notifyJobsChanged()
@@ -2271,6 +2339,23 @@ function TeacherSupportChatBase({ onMinimize, onClose, sidebarMode = false, dock
     }, 700)
   }
 
+  /** A page converted from the canvas into Documenti gets its card in the chat, so the copy can be reopened later. */
+  const handleCanvasConverted = (result: ConvertedDoc) => {
+    const reference: PresentationDocumentData = { draft_id: result.draftId, title: result.title, slide_count: result.slideCount || 0, kind: result.kind }
+    const content = [
+      result.kind === 'document' ? tl("Ho salvato una copia modificabile nei Documenti.") : tl("Ho creato la presentazione dai contenuti: è nei Documenti."),
+      '',
+      '```presentation_document',
+      JSON.stringify(reference),
+      '```',
+    ].join('\n')
+    const message: Message = { id: `converted-${result.draftId}`, role: 'assistant', content, timestamp: new Date() }
+    setMessages(prev => [...prev, message])
+    if (currentConversationId) {
+      teacherApi.addMessage(currentConversationId, { role: 'assistant', content }).catch((e) => console.warn('Failed to save conversion message:', e))
+    }
+  }
+
   const openResponseArtifact = (content: string, convId: string, request: string): boolean => {
     if (requestsCodeOnly(request)) return false
     const html = extractHtmlPage(content)
@@ -2539,6 +2624,7 @@ function TeacherSupportChatBase({ onMinimize, onClose, sidebarMode = false, dock
     }
     // Acquire synchronously: React state alone cannot guard two submissions in one render.
     submissionRef.current = request
+    latestCompanionTurn.current = request.message.id
     activeGenerationAbortRef.current = request.controller
     stickToBottomRef.current = true
     setIsSubmitting(true)
@@ -2554,6 +2640,10 @@ function TeacherSupportChatBase({ onMinimize, onClose, sidebarMode = false, dock
     const send = (mode: AgentMode, presentation = false, routing?: ToolRouting, intent?: 'create' | 'edit' | 'ask_about', artifact?: string) =>
       runSend(overrideInput, mode, presentation, routing, intent, artifact, request)
     try {
+      if (agentMode === 'default' && text && !attachedFiles.length && !attachedYoutube) {
+        const reply = await resolveCompanionTurn(text, request.controller.signal)
+        if (reply) return await runSend(overrideInput, 'default', false, undefined, undefined, undefined, request, reply)
+      }
       if ((text || attachedFiles.length > 0) && (agentMode === 'protocol' || agentMode === 'default' && isProtocolRequest(text, attachedFiles.length > 0))) {
         return await startProtocol(text || tl('Analizza il protocollo allegato e prepara tutti i materiali necessari.'), request)
       }
@@ -2591,6 +2681,10 @@ function TeacherSupportChatBase({ onMinimize, onClose, sidebarMode = false, dock
             alternatives: data.alternatives, actionAlternatives: data.action_alternatives, routed: data.routed,
           }
           setStreamingStatus(tl('Preparo la risposta…'))
+          // Reuse the Decisions result for the companion, including requests handed to another section.
+          if (data.routed && ['presentation', 'image', 'quiz', 'brochure', 'html_page', 'dispensa', 'dataset', 'deep_research', 'podcast', 'calendar', 'writing_task'].includes(data.tool)) {
+            setAvatarCue(cueForWork(data.tool))
+          }
           if (data.tool === 'calendar') return await startCalendarAgent(text, request)
           if (data.tool === 'writing_task' && data.action !== 'ask_about') return await startWritingTask(text, request)
           // New deck/document/lab project -> the section that does it. A deck built from attached files stays in the chat.
@@ -2625,7 +2719,7 @@ function TeacherSupportChatBase({ onMinimize, onClose, sidebarMode = false, dock
     }
   }
 
-  const runSend = async (overrideInput: string | undefined, routedMode: AgentMode, routedPresentation: boolean, routing: ToolRouting | undefined, intent: 'create' | 'edit' | 'ask_about' | undefined, artifact: string | undefined, request: ChatSubmission) => {
+  const runSend = async (overrideInput: string | undefined, routedMode: AgentMode, routedPresentation: boolean, routing: ToolRouting | undefined, intent: 'create' | 'edit' | 'ask_about' | undefined, artifact: string | undefined, request: ChatSubmission, companionReply?: CompanionReply) => {
     const abortController = request.controller
     const { signal } = abortController
     signal.throwIfAborted()
@@ -2664,7 +2758,7 @@ function TeacherSupportChatBase({ onMinimize, onClose, sidebarMode = false, dock
     }
 
     // When the Decisions router ran, its verdict replaces the keyword heuristics ("crea ... slide").
-    const presentationRequested = routing?.routed ? routedPresentation : (routedPresentation || isPresentationCreationRequest(messageContent))
+    const presentationRequested = !companionReply && (routing?.routed ? routedPresentation : (routedPresentation || isPresentationCreationRequest(messageContent)))
     const targetsPreviousImage = !!routing?.routed && artifact === 'image' && (intent === 'edit' || intent === 'ask_about')
 
     const convId = await ensureConversation(messageContent, signal)
@@ -2695,6 +2789,24 @@ function TeacherSupportChatBase({ onMinimize, onClose, sidebarMode = false, dock
     conversationCacheRef.current = nextConversationCache
     localStorage.setItem('teacher_support_messages_cache', JSON.stringify(nextConversationCache))
     setConversationCache(nextConversationCache)
+
+    if (companionReply) {
+      const assistantMessage: Message = {
+        id: `resp-${crypto.randomUUID()}`,
+        role: 'assistant',
+        content: companionReply.content,
+        timestamp: new Date(),
+      }
+      setMessages(previous => [...previous, assistantMessage])
+      setAvatarCue(companionReply.gesture)
+      if (companionReply.job) {
+        const job = { ...companionReply.job, turn: { conversationId: convId, userMessageId: userMessage.id } }
+        setSceneJobs(current => [...current.filter(other => other.id !== job.id), job])
+        notifyJobsChanged()
+      }
+      await saveMessageToServer(convId, userMessage, assistantMessage)
+      return
+    }
 
     const currentMedia = attachedFiles.filter(f => mediaKind(f.file.name, f.file.type))
     const currentFiles = attachedFiles.filter(f => !mediaKind(f.file.name, f.file.type))
@@ -3404,6 +3516,77 @@ REGOLE IMPORTANTI:
   const activeBotRef = useRef<ConversationBot | null>(null)
   activeBotRef.current = activeBot
   const supportName = tl('Supporto Docente AI')
+  const visibleAvatar = activeBot?.available !== false && activeBot
+    ? activeBot.avatar_style ?? null
+    : !activeBot && supportSettings?.avatar_enabled ? supportSettings.avatar_style : null
+  const companionName = visibleAvatar ? avatarName(visibleAvatar) ?? activeBot?.name : undefined
+
+  async function resolveCompanionTurn(text: string, signal: AbortSignal): Promise<CompanionReply | undefined> {
+    const addressesMarino = /^(?:(?:ciao|salve|ehi|buongiorno|buonasera|hey|hello|hi)[,\s]+)?marino\b/i.test(text)
+    const mentionsScene = /\b(?:giocol\w*|goliere|juggli\w*|juggler|juggle)\b/i.test(text)
+      || (addressesMarino && /\bpalline\b/i.test(text))
+      || /\b(?:diping\w*|dipint\w*|paint\w*)\b/i.test(text)
+    let style = visibleAvatar
+    // The composer is usable before the settings request completes. Resolve the saved selection
+    // for a possible scene rather than letting that first turn fall through to generic chat.
+    if (!activeBot && !supportSettings && (addressesMarino || mentionsScene)) {
+      const { data } = await supportSettingsQuery.refetch()
+      signal.throwIfAborted()
+      if (!data) {
+        return { content: tl('Non riesco a leggere le impostazioni dell’avatar. Riprova tra poco.'), gesture: cue(null) }
+      }
+      if (data.avatar_enabled) style = data.avatar_style
+    }
+
+    const name = style ? avatarName(style) ?? activeBot?.name : undefined
+    const greeting = text.toLocaleLowerCase().replace(/[,!.?]+/g, ' ').trim().split(/\s+/)
+    if (
+      style &&
+      /^(ciao|salve|buongiorno|buonasera|hey|hello|hi)$/.test(greeting[0]) &&
+      (!greeting[1] || greeting.slice(1).join(' ') === name?.toLocaleLowerCase())
+    ) {
+      return {
+        content: name ? tl('Ciao! Sono {0}. Come va?', name) : tl('Ciao! Come va?'),
+        gesture: cue('hello', 'happy'),
+      }
+    }
+    if (!mentionsScene) return
+
+    try {
+      const { data } = await companionScenesApi.resolve(text, style?.model_id === MARINO_ID, signal)
+      signal.throwIfAborted()
+      if (data.status === 'inactive') {
+        return {
+          content: tl('Per vedere questa scena, seleziona Marino e attiva l’avatar nelle impostazioni del Supporto.'),
+          gesture: cue(null),
+        }
+      }
+      if (data.status === 'ready') {
+        return {
+          content: data.scene.kind === 'paint'
+            ? tl('Prendo il pennello. Guarda come si riempie la tela.')
+            : tl('Sì, guarda! Lancio tre palline e le riprendo una dopo l’altra.'),
+          gesture: sceneCue(data.scene),
+        }
+      }
+      if (data.status === 'working') {
+        const action = data.kind === 'paint' ? tl('dipingere') : tl('fare il giocoliere')
+        return {
+          content: data.started
+            ? tl('Mi metto a imparare a {0}. Appena sono pronto, te lo mostro.', action)
+            : tl('Sto ancora imparando a {0}. Ti mostro la scena appena è pronta.', action),
+          gesture: cue('think', 'curious'),
+          job: { id: data.job_id, kind: data.kind },
+        }
+      }
+    } catch (error) {
+      if (signal.aborted) throw error
+      return {
+        content: tl('Non sono riuscito a preparare la scena. Puoi chiedermelo di nuovo.'),
+        gesture: cue(null, 'neutral'),
+      }
+    }
+  }
   const voiceBusy = openingVoice || isLoading || loadingMessages
   async function openAssistantVoice() {
     if (voiceBusy || (activeBot && (activeBot.available === false || !activeBot.enable_live_voice))) return
@@ -3436,11 +3619,11 @@ REGOLE IMPORTANTI:
   const botCompanion = activeBot && activeBot.available !== false ? (
     <BotCompanion key={activeBot.id} name={activeBot.name} appearance={activeBot.avatar_style}
       working={isLoading && !avatarSpeaking} speaking={avatarSpeaking} cue={avatarCue} onVoice={activeBot.enable_live_voice ? () => void openAssistantVoice() : undefined}
-      voiceDisabled={voiceBusy} inquiry={activeBot.enable_inquiry} compact={isMobile} voiceActive={inlineCall} voice={inlineVoice} />
+      voiceDisabled={voiceBusy} inquiry={activeBot.enable_inquiry} compact={isMobile || sidebarMode} voiceActive={inlineCall} voice={inlineVoice} />
   ) : !activeBot && supportSettings?.avatar_enabled ? (
-    <BotCompanion key="private-support" name={supportName} appearance={supportSettings.avatar_style}
+    <BotCompanion key="private-support" name={companionName ?? supportName} appearance={supportSettings.avatar_style}
       working={isLoading && !avatarSpeaking} speaking={avatarSpeaking} cue={avatarCue} onVoice={() => void openAssistantVoice()} voiceDisabled={voiceBusy}
-      onConfigure={() => setSupportSettingsTab('avatar')} compact={isMobile} voiceActive={inlineCall} voice={inlineVoice} />
+      onConfigure={() => setSupportSettingsTab('avatar')} compact={isMobile || sidebarMode} voiceActive={inlineCall} voice={inlineVoice} />
   ) : !activeBot ? (
     <div className="relative shrink-0 pr-2">
       <Button type="button" density="icon" tone="neutral" surface="ghost" className="!h-auto !w-auto !p-0"
@@ -3610,6 +3793,10 @@ REGOLE IMPORTANTI:
     }
   }
 
+  const [publishSessionId, setPublishSessionId] = useState(defaultPublishSessionId)
+  // Every publish starts from the current session; the teacher changes it only when needed.
+  useEffect(() => { if (publishModal.isOpen) setPublishSessionId(defaultPublishSessionId()) }, [publishModal.isOpen])
+
   const handlePublish = async (sessionId: string) => {
     if (!publishModal.data) return
 
@@ -3646,9 +3833,12 @@ REGOLE IMPORTANTI:
         title = publishModal.data?.title || tl("Tema")
         description = ''
       } else if (publishModal.type === 'lesson') {
+        // Students read lessons in the Documents viewer: store formatted text, the markdown stays as the source.
+        const markdown = String(publishModal.data?.content || '')
         contentJson = JSON.stringify({
-          type: 'lesson',
-          content: publishModal.data?.content || ''
+          type: 'document_v1',
+          htmlContent: lessonMarkdownToHtml(markdown),
+          content: markdown,
         })
         taskType = 'lesson'
         title = publishModal.data?.title || tl("Nuova Lezione")
@@ -3666,7 +3856,9 @@ REGOLE IMPORTANTI:
         title,
         description,
         task_type: taskType,
-        content_json: contentJson
+        content_json: contentJson,
+        // Lessons are published on creation unless the teacher chose to keep them as a draft.
+        ...(publishMode === 'draft' ? { status: 'draft' as const } : {}),
       })
       const createdTaskId = taskRes?.data?.id as string | undefined
 
@@ -3799,7 +3991,7 @@ REGOLE IMPORTANTI:
         <div className={`flex-1 overflow-hidden ${sidebarMode ? 'p-0' : isMobile ? 'px-0 pb-0' : 'ds-page-frame-gutter'}`}>
               <div className={`flex h-full ${sidebarMode ? 'w-full' : isMobile ? '' : 'ds-page-frame-cap max-w-[1800px] mx-auto w-full'}`}>
                 {/* Unified card: sidebar + chat together */}
-                <div className={`teacher-support-frame flex-1 flex h-full overflow-hidden ${sidebarMode ? '' : isMobile ? '' : 'ds-page-frame'}`}>
+                <div className={`teacher-support-frame flex-1 flex h-full overflow-hidden ${sidebarMode ? 'ds-page-frame' : isMobile ? '' : 'ds-page-frame'}`}>
                  {/* Sidebar — desktop only */}
                  <aside className={`teacher-support-history relative ${isMobile || sidebarMode ? 'hidden' : ''} ${isSidebarCollapsed ? 'w-16' : ''} flex shrink-0 flex-col overflow-hidden ${historyColumn.resizing ? '' : 'transition-[width] duration-300'}`}
                    style={isSidebarCollapsed ? undefined : { width: historyColumn.width }}>
@@ -3884,7 +4076,7 @@ REGOLE IMPORTANTI:
                  {/* Chat Main + Canvas split */}
                  <div className="flex-1 flex overflow-hidden min-w-0">
                  <main
-                   className="teacher-support-main relative flex min-w-0 flex-1 flex-col overflow-hidden"
+                   className={`teacher-support-main relative flex min-w-0 flex-1 flex-col overflow-hidden ${sidebarMode ? '!bg-none !bg-transparent' : ''}`}
                    style={chatBg && !sidebarMode
                      ? { backgroundColor: chatSurface, backgroundImage: uiDark ? undefined : 'linear-gradient(145deg, rgba(255,255,255,0.30), transparent 52%, rgba(164,196,235,0.06))' }
                      : isMobile && !uiDark
@@ -3900,7 +4092,10 @@ REGOLE IMPORTANTI:
                     </div>
                   )}
 
-                  <header className="teacher-support-header px-3 py-2 backdrop-blur-sm sticky top-0 z-10 flex items-center justify-between shrink-0">
+                  <header className={`teacher-support-header sticky top-0 z-10 flex shrink-0 items-center justify-between ${sidebarMode
+                    // Docked beside a page: the class chat's header (surface band, small shadow, no blur).
+                    ? 'gap-2 !bg-none !bg-[var(--ds-surface)] px-4 py-3 !shadow-[var(--ds-shadow-1)]'
+                    : 'px-3 py-2 backdrop-blur-sm'}`}>
                     {isMobile ? (
                       /* Mobile header — essential only */
                       <>
@@ -3919,6 +4114,7 @@ REGOLE IMPORTANTI:
                               {activeBot?.name ?? tl("Assistente")}
                             </span>
                             {botUnavailableMessage && <span className="block text-xs text-[var(--text-secondary)]">{botUnavailableMessage}</span>}
+                            {sceneJobs.map(job => <span key={job.id} role="status" className={badgeVariants({ density: 'compact' })}>{tl('{0} · In lavorazione', sceneName(job.kind))}</span>)}
                           </div>
                         </div>
 
@@ -3957,6 +4153,7 @@ REGOLE IMPORTANTI:
                     <div className="flex min-w-0 items-center gap-3">
                       <div className="min-w-0">
                         <SectionHeading section="/teacher" compact illustration={botCompanion} title={activeBot?.name} className="truncate text-sm font-semibold text-slate-800" subtitle={botUnavailableMessage ?? <>
+                          {sceneJobs.map(job => <span key={job.id} role="status" className={badgeVariants({ density: 'compact' })}>{tl('{0} · In lavorazione', sceneName(job.kind))}</span>)}
                           {(agentMode === 'brochure' || agentMode === 'dispensa' || agentMode === 'html_page')
                             ? 'Claude Sonnet 4.6'
                             : agentMode === 'ocr'
@@ -4393,6 +4590,16 @@ REGOLE IMPORTANTI:
 
                   <div className={`teacher-support-composer ${isMobile ? 'p-2' : 'p-4'}`} style={isMobile ? { paddingBottom: 'calc(0.5rem + env(safe-area-inset-bottom))' } : undefined}>
                     <div className={`mx-auto ${activeBot ? 'max-w-5xl' : 'max-w-3xl'}`}>
+
+                      {supportView && (
+                        <SupportViewStrip
+                          view={supportView}
+                          showSuggestions={messages.length < 2}
+                          disabled={isLoading}
+                          onAsk={(prompt) => void handleSend(prompt)}
+                          onDetach={detachSupportView}
+                        />
+                      )}
 
                       {agentMode === 'deep_research' && pendingResearch && pendingResearch.convId === currentConversationId && (
                         <ResearchPlanCard
@@ -4955,6 +5162,7 @@ REGOLE IMPORTANTI:
                       onClose={() => setShowCanvas(false)}
                       authorName={teacherDisplayName}
                       onDocChange={handleCanvasDocChange}
+                      onConverted={handleCanvasConverted}
                       sessions={(classesData || []).map((s: any) => ({ id: s.id, title: s.title, class_name: s.class_name }))}
                     />
                   </div>
@@ -5001,32 +5209,15 @@ REGOLE IMPORTANTI:
                 </div>
               </div>
 
-              <div className="space-y-3 mb-6 max-h-60 overflow-y-auto">
-                {classesData?.map((session: any) => (
-                  <button
-                    key={session.id}
-                    onClick={() => handlePublish(session.id)}
-                    className="w-full text-left p-3 rounded-lg border border-slate-200 hover:border-red-400 hover:bg-red-50 transition flex items-center justify-between group"
-                  >
-                    <div>
-                      <div className="font-semibold text-sm group-hover:text-red-700">{session.title}</div>
-                      <div className="text-xs text-slate-500">
-                        {session.class_name}
-                        {session.class_join_code && (
-                          <span className="ml-2 font-mono font-semibold text-slate-400">#{session.class_join_code}</span>
-                        )}
-                      </div>
-                    </div>
-                    <ChevronRight className="h-4 w-4 text-slate-300 group-hover:text-red-500" />
-                  </button>
-                ))}
-                {(!classesData || classesData.length === 0) && (
-                  <p className="text-center text-xs text-slate-400 py-4">{tl("Nessuna sessione attiva trovata.")}</p>
-                )}
+              <div className="mb-6">
+                <PublishSessionPicker value={publishSessionId} onChange={setPublishSessionId} />
               </div>
 
               <div className="flex justify-end gap-2">
                 <Button variant="ghost" onClick={() => setPublishModal({ ...publishModal, isOpen: false })}>{tl("Annulla")}</Button>
+                <Button disabled={!publishSessionId} onClick={() => void handlePublish(publishSessionId)}>
+                  {publishMode === 'published' ? tl("Pubblica ora") : tl("Salva in bozza")}
+                </Button>
               </div>
             </div>
           </div>
@@ -5312,6 +5503,7 @@ function parseContentBlocks(content: string): {
           draft_id: String(parsed.draft_id),
           title: String(parsed.title),
           slide_count: Number(parsed.slide_count || 0),
+          kind: parsed.kind === 'document' ? 'document' : 'presentation',
         }
         textContent = textContent.replace(/```presentation_document[\s\S]*?```/, '').trim()
       }
@@ -5737,11 +5929,11 @@ function MessageContent({ content, onPublish, onEdit, onInput, toast, darkMode =
         >
           <div className="flex items-center gap-3 bg-indigo-50 px-3 py-3">
             <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-indigo-200 bg-white text-indigo-700">
-              <Layout className="h-4 w-4" />
+              {presentationDocument.kind === 'document' ? <FileText className="h-4 w-4" /> : <Layout className="h-4 w-4" />}
             </span>
             <div className="min-w-0 flex-1">
               <p className="m-0 truncate text-sm font-semibold text-indigo-950">{presentationDocument.title}</p>
-              <p className="m-0 text-xs text-indigo-600">{tl("Presentazione editabile ·")} {presentationDocument.slide_count} slide</p>
+              <p className="m-0 text-xs text-indigo-600">{presentationDocument.kind === 'document' ? tl("Documento modificabile nei Documenti") : <>{tl("Presentazione editabile ·")} {presentationDocument.slide_count} slide</>}</p>
             </div>
           </div>
           <div className="flex justify-end gap-2 border-t border-indigo-100 px-3 py-2.5">

@@ -463,20 +463,29 @@
     transition: background-color 160ms ease, color 160ms ease;
   }
 
-  @keyframes class-chat-nudge-bounce {
-    0% { transform: translate(110%, -50%); }
-    16% { transform: translate(-12px, -50%); }
-    25% { transform: translate(4px, -50%); }
-    32%, 78% { transform: translate(0, -50%); }
-    100% { transform: translate(110%, -50%); }
+  /* Collapsed class chat: a new message opens the dock preview (same expansion as hover) with a small jump.
+     Two identical animations so a second message restarts it. */
+  @keyframes class-chat-dock-jump {
+    0% { translate: 0 0; }
+    25% { translate: -12px 0; }
+    45% { translate: 4px 0; }
+    62% { translate: -2px 0; }
+    80%, 100% { translate: 0 0; }
   }
 
-  .class-chat-nudge {
-    animation: class-chat-nudge-bounce 4s ease-in-out both;
+  @keyframes class-chat-dock-jump-again {
+    0% { translate: 0 0; }
+    25% { translate: -12px 0; }
+    45% { translate: 4px 0; }
+    62% { translate: -2px 0; }
+    80%, 100% { translate: 0 0; }
   }
+
+  .class-chat-dock-peek { animation: class-chat-dock-jump 0.7s ease-out 0.12s both; }
+  .class-chat-dock-peek-again { animation: class-chat-dock-jump-again 0.7s ease-out 0.12s both; }
 
   @media (prefers-reduced-motion: reduce) {
-    .class-chat-nudge { animation: none; }
+    .class-chat-dock-peek, .class-chat-dock-peek-again { animation: none; }
   }
 
   .navbar-widget-control,

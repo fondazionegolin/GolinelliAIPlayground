@@ -4,6 +4,8 @@ import { rememberSlide, recalledSlideIndex } from '@/lib/slideNavigation'
 import { useAuthStore } from '@/stores/auth'
 import DuplicateDocumentButton from '@/components/documents/DuplicateDocumentButton'
 import { InteractiveHtmlFrame } from '@/components/documents/InteractiveHtmlFrame'
+import { OfflineCopyBar, type OfflineCopies } from '@/components/documents/OfflineCopyBar'
+import { lessonMarkdownToHtml } from '@/lib/docMarkdown'
 import { SearchPill } from '@/design/primitives/SearchPill'
 import { NewBadge } from '@/design/primitives/Badge'
 import { Calendar } from '@/components/icons'
@@ -96,6 +98,8 @@ interface Document {
   canvasContent?: string
   webUrl?: string
   source?: { filename?: string; extension?: string; mimeType?: string; fileId?: string; url?: string; preservedOriginal?: boolean }
+  /** Published interactive pages: printable PDF and offline copy. */
+  offline?: OfflineCopies
 }
 
 interface DraftDocument {
@@ -997,7 +1001,11 @@ export default function StudentDocumentsModule({ sessionId, openLessonTaskId, re
             }
           })
 
-        setLessonDocuments([...sharedSessionDocs, ...lessons].sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()))
+        // Files attached to a published lesson (its PDF) are reached through the lesson, not listed twice.
+        const lessonFileUrls = new Set(lessons.flatMap((lesson) => {
+          try { const parsed = JSON.parse(lesson.contentJson); return [parsed?.pdfUrl, parsed?.url].filter(Boolean) as string[] } catch { return [] }
+        }))
+        setLessonDocuments([...sharedSessionDocs.filter((doc) => !doc.fileUrl || !lessonFileUrls.has(doc.fileUrl)), ...lessons].sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()))
         setLessonsLoaded(true)
       } catch (e) {
         console.error('Failed to load document sidebar data', e)
@@ -1068,6 +1076,7 @@ export default function StudentDocumentsModule({ sessionId, openLessonTaskId, re
           canvasContent: DEFAULT_CANVAS_CONTENT,
           webUrl: content.url || '',
           source: content.source,
+          offline: { pdfUrl: content.pdfUrl, pdfFilename: content.pdfFilename, htmlFilename: content.filename },
         })
       } else if (doc.type === 'presentation' || content.type === 'presentation_v2' || content.slides) {
         setMode('slides')
@@ -1136,7 +1145,8 @@ export default function StudentDocumentsModule({ sessionId, openLessonTaskId, re
           title: doc.title,
           format: 'a4',
           slides: [],
-          textContent: content.htmlContent || content.content || EMPTY_DOC_HTML,
+          // Lessons published from the chat before 2026-12 kept raw markdown in `content`.
+          textContent: content.htmlContent || (content.type === 'lesson' && content.content ? lessonMarkdownToHtml(content.content) : content.content) || EMPTY_DOC_HTML,
           header: content.header || { title: '', subtitle: '', logoUrl: '' },
           headerFooter: readHeaderFooter(content.headerFooter),
           sheetData: DEFAULT_SHEET_DATA,
@@ -1260,12 +1270,18 @@ export default function StudentDocumentsModule({ sessionId, openLessonTaskId, re
     }
   }
 
+  // A link from the class chat may point to a lesson published after this list was loaded: reload once before giving up.
+  const deepLinkRefreshRef = useRef<string | null>(null)
   useEffect(() => {
     if (!openLessonTaskId) return
     const target = lessonDocuments.find((doc) => doc.taskId === openLessonTaskId)
     if (target) {
       setShowSidebar(true)
       loadLesson(target)
+    } else if (lessonsLoaded && deepLinkRefreshRef.current !== openLessonTaskId) {
+      deepLinkRefreshRef.current = openLessonTaskId
+      setLessonsLoaded(false)
+      setCatalogRefreshKey((value) => value + 1)
     } else if (lessonsLoaded) {
       void openWritingTask(openLessonTaskId).then((opened) => {
         if (opened) return
@@ -1983,9 +1999,13 @@ export default function StudentDocumentsModule({ sessionId, openLessonTaskId, re
             <iframe src={document.textContent || ''} className="h-full min-h-[70dvh] w-full rounded-2xl border-0 bg-white shadow-sm" title={document.title} />
           )}
           {mode === 'web' && (
-            document.webUrl
-              ? <iframe src={document.webUrl} className="h-full min-h-[70dvh] w-full rounded-2xl border-0 bg-white shadow-sm" title={document.title} />
-              : <InteractiveHtmlFrame srcDoc={document.textContent || ''} className="h-full min-h-[70dvh] w-full rounded-2xl border-0 bg-white shadow-sm" title={document.title} />
+            <>
+              <OfflineCopyBar title={document.title} html={document.webUrl ? undefined : document.textContent} copies={document.offline} />
+              {/* Uploaded pages are untrusted: always sandboxed, never same-origin with the app. */}
+              {document.webUrl
+                ? <InteractiveHtmlFrame src={document.webUrl} className="h-full min-h-[70dvh] w-full rounded-2xl border-0 bg-white shadow-sm" title={document.title} />
+                : <InteractiveHtmlFrame srcDoc={document.textContent || ''} className="h-full min-h-[70dvh] w-full rounded-2xl border-0 bg-white shadow-sm" title={document.title} />}
+            </>
           )}
           {mode === 'document' && (
             <article className="mx-auto min-h-full w-full max-w-3xl rounded-2xl bg-white px-5 py-7 text-[16px] leading-7 text-slate-800 shadow-sm [&_h1]:mb-5 [&_h1]:text-3xl [&_h1]:font-semibold [&_h2]:mb-4 [&_h2]:text-2xl [&_h2]:font-semibold [&_h3]:mb-3 [&_h3]:text-xl [&_h3]:font-semibold [&_img]:h-auto [&_img]:max-w-full [&_li]:my-1 [&_ol]:my-4 [&_ol]:pl-6 [&_p]:mb-4 [&_table]:w-full [&_table]:overflow-x-auto [&_ul]:my-4 [&_ul]:pl-6" dangerouslySetInnerHTML={{ __html: document.textContent || '' }} />
@@ -2326,27 +2346,27 @@ export default function StudentDocumentsModule({ sessionId, openLessonTaskId, re
         <div className="flex-1 flex overflow-hidden">
 
           {/* LEFT SIDEBAR: Documents & Slides */}
-          <div className={`${mode === 'slides' && !isEditorReadOnly ? 'w-64' : 'w-0'} flex shrink-0 flex-col overflow-hidden border-r border-slate-200 bg-white transition duration-200`}>
+          <div className={`${mode === 'slides' ? 'w-64' : 'w-0'} flex shrink-0 flex-col overflow-hidden border-r border-slate-200 bg-white transition duration-200`}>
 
-            {/* Slide Navigation (Only in Slide Mode) */}
-            {mode === 'slides' && !isEditorReadOnly && (
+            {/* Slide Navigation (Only in Slide Mode). Read-only lessons keep it to move between slides. */}
+            {mode === 'slides' && (
               <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
                  <div className="p-3 border-b flex justify-between items-center bg-white">
                    <div>
                      <span className="font-semibold text-[10px] text-slate-600">{isEnglishUi ? 'Pages / Slides' : 'Pagine / Slide'}</span>
-                     {selectedSlideIds.length > 1 && <span className="ml-2 rounded-full bg-indigo-100 px-2 py-0.5 text-[10px] font-semibold text-indigo-700">{selectedSlideIds.length}</span>}
-                     <p className="mt-1 text-[9px] font-medium text-slate-400">{isEnglishUi ? 'Ctrl/⌘ or Shift to select multiple' : 'Ctrl/⌘ o Shift per selezionare più slide'}</p>
+                     {!isEditorReadOnly && selectedSlideIds.length > 1 && <span className="ml-2 rounded-full bg-indigo-100 px-2 py-0.5 text-[10px] font-semibold text-indigo-700">{selectedSlideIds.length}</span>}
+                     {!isEditorReadOnly && <p className="mt-1 text-[9px] font-medium text-slate-400">{isEnglishUi ? 'Ctrl/⌘ or Shift to select multiple' : 'Ctrl/⌘ o Shift per selezionare più slide'}</p>}
                    </div>
-                   <Button size="icon" variant="ghost" className="h-7 w-7 rounded-lg bg-slate-900 text-white hover:bg-slate-800" onClick={addSlide}>
+                   {!isEditorReadOnly && <Button size="icon" variant="ghost" className="h-7 w-7 rounded-lg bg-slate-900 text-white hover:bg-slate-800" onClick={addSlide}>
                      <Plus className="h-4 w-4" />
-                   </Button>
+                   </Button>}
                  </div>
                  <div
                    className="relative flex-1 overflow-y-auto p-2 space-y-2 scrollbar-hide outline-none"
                    tabIndex={0}
                    role="listbox"
                    ref={slideListRef}
-                   {...slideDrag.listProps}
+                   {...(isEditorReadOnly ? {} : slideDrag.listProps)}
                    aria-label={isEnglishUi ? 'Slides (use Up/Down arrows to change slide)' : 'Slide (usa le frecce Su/Giù per cambiare slide)'}
                    onKeyDown={handleSlideListKeyDown}
                  >
@@ -2358,12 +2378,12 @@ export default function StudentDocumentsModule({ sessionId, openLessonTaskId, re
                        data-slide-index={idx}
                        role="option"
                        aria-selected={idx === currentSlideIndex}
-                       draggable
-                       onDragStartCapture={event => slideDrag.start(event, selectedSlideIds.includes(slide.id) ? selectedSlideIds : [slide.id])}
+                       draggable={!isEditorReadOnly}
+                       onDragStartCapture={event => { if (!isEditorReadOnly) slideDrag.start(event, selectedSlideIds.includes(slide.id) ? selectedSlideIds : [slide.id]) }}
                        onDragEndCapture={slideDrag.stop}
                        style={{ opacity: slideDrag.draggedIds.includes(slide.id) ? 0.35 : 1 }}
                        onMouseDown={(event) => { if (event.shiftKey) event.preventDefault() }}
-                       onClick={(event) => selectSlide(idx, event)}
+                       onClick={(event) => (isEditorReadOnly ? setCurrentSlideIndex(idx) : selectSlide(idx, event))}
                        className={`p-3 rounded-lg border transition-colors group relative ${idx === currentSlideIndex
                          ? 'bg-indigo-100 text-indigo-950 border-indigo-500 shadow-md ring-2 ring-indigo-400'
                          : selectedSlideIds.includes(slide.id)
@@ -2372,6 +2392,7 @@ export default function StudentDocumentsModule({ sessionId, openLessonTaskId, re
                      >
                        <div className="text-[10px] font-semibold text-slate-400 mb-1">Slide {idx + 1}</div>
                        <div className="pr-12 text-sm truncate font-semibold text-slate-800">{slide.title}</div>
+                       {!isEditorReadOnly && <>
                        <button
                          onClick={(e) => { e.stopPropagation(); deleteSlide(idx); }}
                          className="absolute top-2 right-2 opacity-0 group-hover:opacity-100 text-slate-400 hover:text-red-500 transition-opacity"
@@ -2386,6 +2407,7 @@ export default function StudentDocumentsModule({ sessionId, openLessonTaskId, re
                        >
                          <Copy className="h-3.5 w-3.5" />
                        </button>
+                       </>}
                      </motion.div>
                    ))}
                    {slideDrag.markerTop !== null && (
@@ -2652,9 +2674,12 @@ export default function StudentDocumentsModule({ sessionId, openLessonTaskId, re
              )}
 
              {mode === 'web' && (
+               <OfflineCopyBar title={document.title} html={document.webUrl ? undefined : document.textContent} copies={document.offline} />
+             )}
+             {mode === 'web' && (
                <div className="h-[calc(100vh-10rem)] w-full bg-white rounded-2xl shadow-[0_10px_30px_rgba(23,23,23,0.12)] overflow-hidden">
                  {document.webUrl ? (
-                   <iframe
+                   <InteractiveHtmlFrame
                      src={document.webUrl}
                      className="w-full h-full border-0"
                      title={document.title}

@@ -1,3 +1,4 @@
+import { PublishSessionPicker, defaultPublishSessionId } from '@/components/teacher/PublishSessionPicker'
 import { motion, useReducedMotion } from 'framer-motion'
 import { useSlideRailDrag } from '@/hooks/useSlideRailDrag'
 import { rememberSlide, recalledSlideIndex } from '@/lib/slideNavigation'
@@ -333,7 +334,7 @@ export default function TeacherDocumentsPage() {
   
   // UI State
   const [showPublishModal, setShowPublishModal] = useState(false)
-  const [selectedSessionId, setSelectedSessionId] = useState('')
+  const [selectedSessionId, setSelectedSessionId] = useState(defaultPublishSessionId)
   const [publishMode, setPublishMode] = useState<'published' | 'draft'>('published')
   const [showNewModal, setShowNewModal] = useState(false)
   const [showPresentationStudio, setShowPresentationStudio] = useState(false)
@@ -2977,22 +2978,7 @@ export default function TeacherDocumentsPage() {
               {isEnglish ? 'Save this content as an assignment or material for a class.' : 'Salva questo contenuto come compito/materiale per una classe.'}
             </p>
             <div className="mb-4">
-              <label className="block text-sm font-medium mb-2">{isEnglish ? 'Select Session:' : 'Seleziona Sessione:'}</label>
-              <select
-                value={selectedSessionId}
-                onChange={(e) => setSelectedSessionId(e.target.value)}
-                className="w-full p-2 border rounded-md text-sm"
-              >
-                <option value="">{isEnglish ? '-- Select --' : '-- Seleziona --'}</option>
-                {classesData?.map((session: any) => (
-                  <option key={session.id} value={session.id}>
-                    {session.name} - {session.class_name}
-                  </option>
-                ))}
-              </select>
-              {classesData && classesData.length === 0 && (
-                <p className="mt-2 text-xs text-amber-700">{isEnglish ? 'No sessions yet: create a class session first.' : 'Nessuna sessione: crea prima una sessione in una classe.'}</p>
-              )}
+              <PublishSessionPicker value={selectedSessionId} onChange={setSelectedSessionId} />
             </div>
             <div className="mb-4">
               <label className="block text-sm font-medium mb-2">{isEnglish ? 'Mode:' : 'Modalità:'}</label>

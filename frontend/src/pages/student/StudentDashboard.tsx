@@ -42,7 +42,6 @@ import { StudentNavbar } from '@/components/StudentNavbar'
 import LiveInteractionStudentOverlay from '@/components/LiveInteractionStudentOverlay'
 import { FloatingHelper } from '@/components/FloatingHelper'
 import { FloatingClassChat } from '@/components/FloatingClassChat'
-import { ClassChatNudge } from '@/components/ClassChatNudge'
 import { useClassChatSidebar } from '@/hooks/useClassChatSidebar'
 import TuringTestPanel from '@/components/TuringTestPanel'
 import { useIsIOS, useMobile } from '@/hooks/useMobile'
@@ -294,7 +293,6 @@ export default function StudentDashboard() {
   const [selectedTeacherbotId, setSelectedTeacherbotId] = useState<string | null>(null)
   const [oggiImparoLesson, setOggiImparoLesson] = useState<string | null>(null)
   const [showSidebar, setShowSidebar] = useClassChatSidebar('student', studentSession?.student_id)
-  const [chatNudge, setChatNudge] = useState(0)
   const [studentAccent, setStudentAccent] = useState<StudentAccentId>(loadStudentAccent())
   const [sharedCodingProject, setSharedCodingProject] = useState<{ projectId: string; nonce: number } | null>(null)
   const [studentChatSidebarOpen, setStudentChatSidebarOpen] = useState(false)
@@ -551,7 +549,7 @@ export default function StudentDashboard() {
     const listeners: Array<[string, (...args: any[]) => void]> = []
     const on = (event: string, handler: (...args: any[]) => void) => {
       listeners.push([event, handler])
-      on(event, handler)
+      socket.on(event, handler)
     }
     studentRealtimeSocketRef.current = socket
     setStudentRealtimeSocket(socket)
@@ -778,7 +776,6 @@ export default function StudentDashboard() {
           joinCode={sessionInfo.session.join_code}
           chatSidebarOpen={showSidebar}
           onToggleChatSidebar={() => setShowSidebar(v => !v)}
-          onIncomingClassChat={() => setChatNudge((value) => value + 1)}
           accent={studentAccent}
           onAccentChange={setStudentAccent}
           enabledModules={enabledModules}
@@ -935,9 +932,6 @@ export default function StudentDashboard() {
         ) : null}
       </div>
       <FloatingHelper module={activeModule} />
-      {!showSidebar && chatNudge > 0 && (
-        <ClassChatNudge key={chatNudge} onOpen={() => { setShowSidebar(true); setChatNudge(0) }} onDone={() => setChatNudge(0)} />
-      )}
       {sessionInfo && (
         <LiveInteractionStudentOverlay sessionId={sessionInfo.session.id} />
       )}
