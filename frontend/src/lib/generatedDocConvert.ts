@@ -1,4 +1,6 @@
 import DOMPurify from 'dompurify'
+import { markdownInlineToDocumentHtml, markdownToDocumentHtml, sanitizeRichDocumentHtml, type CalloutKind } from '@/lib/richDocument'
+import type { DispensaPayload } from '@/components/teacher/reportTemplates'
 
 /**
  * Conversions of a chat-generated page (dispensa, brochure, interactive page) into the other
@@ -95,4 +97,44 @@ export function generatedDocAgentSource(html: string, maxChars = 15000): string 
     .replace(/\s{2,}/g, ' ')
   const room = Math.max(2000, maxChars - outline.length)
   return `${outline}\n\nSORGENTE DELLA PAGINA (i contenuti sono anche nei dati JavaScript: estraili tutti):\n${source.slice(0, room)}`.slice(0, maxChars)
+}
+
+const BLOCK_LABELS: Record<string, string> = {
+  definition: 'Definizione', theorem: 'Principio', example: 'Esempio', warning: 'Attenzione', note: 'Approfondimento',
+}
+// Dispensa boxes become the editor's coloured boxes (same meaning, same colour family as the canvas).
+const BLOCK_CALLOUT: Record<string, CalloutKind> = {
+  definition: 'definition', theorem: 'definition', example: 'example', warning: 'warning', note: 'info',
+}
+
+/** A generated study handout (dispensa) as rich text for the Documents editor: sections, boxes, formulas, code, exercises. */
+export function dispensaPayloadToDocumentHtml(payload: DispensaPayload): string {
+  // Markdown headings inside fields sit below the section titles (h2): keep them at h3/h4.
+  const block = (text?: string) => markdownToDocumentHtml(text || '').replace(/<(\/?)h([1-4])>/g, (_m, slash, level) => `<${slash}h${Math.min(Number(level) + 2, 4)}>`)
+  const inline = (text?: string) => markdownInlineToDocumentHtml(text || '')
+  const callout = (kind: CalloutKind, title: string, body: string) => `<div data-callout="${kind}"><p><strong>${title}</strong></p>${body || '<p></p>'}</div>`
+  const parts: string[] = [`<h1>${inline(payload.title)}</h1>`]
+  if (payload.subtitle && payload.subtitle !== payload.title) parts.push(`<p><em>${inline(payload.subtitle)}</em></p>`)
+  if (payload.abstract) parts.push(callout('info', 'In sintesi', block(payload.abstract)))
+  if (payload.objectives?.length) parts.push('<h3>Obiettivi</h3>', `<ol>${payload.objectives.map(item => `<li><p>${inline(item)}</p></li>`).join('')}</ol>`)
+  payload.sections.forEach((section, index) => {
+    parts.push(`<h2>${index + 1}. ${inline(section.title)}</h2>`, block(section.intro))
+    for (const item of section.blocks || []) {
+      parts.push(callout(BLOCK_CALLOUT[item.kind] || 'info', `${BLOCK_LABELS[item.kind] || 'Nota'}: ${inline(item.title)}`, block(item.content)))
+    }
+    if (section.table?.columns?.length) {
+      parts.push(`<table><thead><tr>${section.table.columns.map(col => `<th><p>${inline(col)}</p></th>`).join('')}</tr></thead><tbody>${section.table.rows.map(row => `<tr>${row.map(cell => `<td><p>${inline(cell)}</p></td>`).join('')}</tr>`).join('')}</tbody></table>`)
+    }
+    if (section.bulletPoints?.length) parts.push(`<ul>${section.bulletPoints.map(item => `<li><p>${inline(item)}</p></li>`).join('')}</ul>`)
+    if (section.summaryPoints?.length) parts.push(callout('tip', 'Punti chiave', `<ul>${section.summaryPoints.map(item => `<li><p>${inline(item)}</p></li>`).join('')}</ul>`))
+  })
+  if (payload.exercises?.length) {
+    parts.push('<h2>Esercizi e domande di verifica</h2>')
+    payload.exercises.forEach((exercise, index) => {
+      parts.push(callout('exercise', `${index + 1}. ${inline(exercise.title)}`, block(exercise.prompt)))
+      if (exercise.solution) parts.push(callout('example', 'Soluzione', block(exercise.solution)))
+    })
+  }
+  if (payload.references?.length) parts.push('<h2>Per approfondire</h2>', `<ul>${payload.references.map(item => `<li><p>${inline(item)}</p></li>`).join('')}</ul>`)
+  return sanitizeRichDocumentHtml(parts.join('\n'))
 }

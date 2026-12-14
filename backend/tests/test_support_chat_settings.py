@@ -46,16 +46,19 @@ async def test_support_settings_preserve_legacy_prompt_and_saved_avatar_when_hid
 
 
 @pytest.mark.asyncio
-async def test_support_live_voice_uses_private_settings_without_a_teacherbot(monkeypatch):
+@pytest.mark.parametrize("automatic_turns", [False, True])
+async def test_support_live_voice_uses_private_settings_without_a_teacherbot(monkeypatch, automatic_turns):
     teacher = SimpleNamespace(
         id=uuid4(), support_chat_system_prompt="Rispondi in italiano.",
-        support_chat_settings={"avatar_enabled": False, "live_voice_settings": {"voice": "cedar", "pace": "slow"}},
+        support_chat_settings={"avatar_enabled": False, "voice_engine": "elevenlabs", "live_voice_settings": {"voice": "cedar", "pace": "slow"}},
     )
     monkeypatch.setattr(llm.settings, "OPENAI_API_KEY", "fixture")
+    monkeypatch.setattr(llm.settings, "ELEVENLABS_API_KEY", "fixture")
     mint = AsyncMock(return_value={"value": "fixture"})
     monkeypatch.setattr(llm, "_mint_realtime_voice_secret", mint)
-    await llm.create_realtime_support_chat_session(llm.RealtimeSupportChatSessionRequest(
+    result = await llm.create_realtime_support_chat_session(llm.RealtimeSupportChatSessionRequest(
         language="en", history=[{"role": "user", "content": "Mi aiuti a scrivere una lezione?"}],
+        automatic_turns=automatic_turns,
     ), teacher)
     instructions, voice, actor = mint.await_args.args
     assert instructions.startswith(teacher.support_chat_system_prompt)
@@ -63,3 +66,5 @@ async def test_support_live_voice_uses_private_settings_without_a_teacherbot(mon
     assert "well-articulated" in instructions
     assert voice == "cedar"
     assert actor == str(teacher.id)
+    assert mint.await_args.kwargs == {"text_only": True, "automatic_turns": automatic_turns}
+    assert result["voice_engine"] == "elevenlabs"

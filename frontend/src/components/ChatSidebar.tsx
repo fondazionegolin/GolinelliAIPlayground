@@ -27,6 +27,7 @@ import { SessionFilesExplorer } from '@/components/SessionFilesExplorer'
 import { SessionStudentsPanel } from '@/components/teacher/SessionStudentsPanel'
 import { DRIVE_ITEM_MIME, filesFromUniversalDrag, setFileDrag } from '@/lib/dragFiles'
 import { tl } from '@/i18n/tl'
+import { contentKindOf, kindInk, kindSoft } from '@/design'
 
 export type { ChatMessage }
 
@@ -788,16 +789,30 @@ export default function ChatSidebar({
         )
       }
 
+      // Older notices store the kind on the notice; newer task notices may carry it in data.
+      let notificationData: Record<string, unknown> = {}
+      try {
+        notificationData = (typeof msg.notification_data === 'string'
+          ? JSON.parse(msg.notification_data)
+          : msg.notification_data) || {}
+      } catch { /* Leave unrecognised notices neutral. */ }
+      const noticeType = typeof notificationData.task_type === 'string'
+        ? notificationData.task_type
+        : msg.notification_type
+      const kind = contentKindOf(noticeType)
+      const materialKind = kind !== 'other' ? kind : null
+
       // Default notification rendering
       return (
         <div
           key={msg.id}
           onClick={() => onNotificationClick?.(msg)}
-          className="ds-semantic-surface mx-2 cursor-pointer rounded-xl bg-[rgba(123,105,201,0.055)] p-3 transition-colors hover:bg-[rgba(123,105,201,0.09)] group"
+          className="ds-semantic-surface mx-2 cursor-pointer rounded-xl bg-[rgba(123,105,201,0.055)] p-3 transition-[filter] hover:brightness-95 group"
+          style={materialKind ? { backgroundColor: kindSoft(materialKind), backgroundImage: 'none' } : undefined}
         >
           <div className="flex items-center gap-2 mb-1">
-            <Bell className="h-3 w-3 text-neutral-900" />
-            <span className="text-[10px] font-semibold text-neutral-900">{t('chat_sidebar.notification')}</span>
+            <Bell className="h-3 w-3" style={materialKind ? { color: kindInk(materialKind) } : undefined} />
+            <span className="text-[10px] font-semibold" style={materialKind ? { color: kindInk(materialKind) } : undefined}>{t('chat_sidebar.notification')}</span>
           </div>
           <p className="text-xs font-semibold text-slate-800 group-hover:text-neutral-900">{content}</p>
         </div>
@@ -947,21 +962,22 @@ export default function ChatSidebar({
                         },
                       }))
                     }}
-                    className="w-full rounded-xl border border-sky-200 bg-sky-50 px-3 py-2 text-left shadow-sm transition-colors hover:border-sky-300 hover:bg-sky-100"
+                    className="w-full rounded-xl px-3 py-2 text-left shadow-sm transition-[filter] hover:brightness-95"
+                    style={{ backgroundColor: kindSoft('vibe') }}
                   >
                     <div className="flex items-center gap-2">
-                      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-sky-600 text-white">
+                      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg" style={{ backgroundColor: kindSoft('vibe'), color: kindInk('vibe') }}>
                         <File className="h-4.5 w-4.5" style={{ width: 18, height: 18 }} />
                       </span>
                       <div className="min-w-0 flex-1">
-                        <p className="truncate text-[10px] font-semibold text-sky-700">{tl("Progetto Vibe Lab")}</p>
+                        <p className="truncate text-[10px] font-semibold" style={{ color: kindInk('vibe') }}>{tl("Progetto Vibe Lab")}</p>
                         <p className="truncate text-xs font-semibold text-slate-800">{att.title || tl("Mini app condivisa")}</p>
                         <p className="mt-0.5 truncate text-[10px] text-slate-500">
                           {att.file_count ?? 0} {tl("file ·")} {att.total_lines ?? 0} righe
                         </p>
                       </div>
                     </div>
-                    <span className="mt-2 inline-flex w-full items-center justify-center rounded-lg bg-sky-600 px-2 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-sky-700">
+                    <span className="mt-2 inline-flex w-full items-center justify-center rounded-lg px-2 py-1.5 text-xs font-semibold" style={{ backgroundColor: kindSoft('vibe'), color: kindInk('vibe') }}>
                       {tl("Apri nel Vibe Lab")}
                     </span>
                   </button>

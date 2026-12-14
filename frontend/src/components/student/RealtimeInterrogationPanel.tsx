@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Loader2, Mic, Square, X, GraduationCap, Volume2, Search, KeyRound, Send } from '@/components/icons'
+import { Loader2, Mic, MicOff, Square, X, GraduationCap, Volume2, Search, KeyRound, Send } from '@/components/icons'
+import { IconButton } from '@/design'
 import { llmApi, type InquiryState } from '@/lib/api'
 import { BotAvatar } from '@/components/teacherbots/BotAvatar'
 import { cueForReply, cueForUser, type AvatarCue } from '@/components/teacherbots/avatarDirector'
@@ -29,6 +30,8 @@ export interface InlineVoiceState {
   status: string
   error: string | null
   audioBlocked: boolean
+  /** null for calls where the mic button starts and sends a manual turn. */
+  micMuted: boolean | null
   analyser: AnalyserNode | null
   cue: AvatarCue | null
   lipSync: () => import('@/lib/lipSync').MouthShape | null
@@ -59,7 +62,6 @@ interface RealtimeInterrogationPanelProps {
 }
 
 type Phase = 'setup' | 'connecting' | 'live' | 'error'
-/** idle = student's turn to talk · recording = holding mic · responding = professor speaking */
 type TurnState = 'idle' | 'recording' | 'responding'
 
 interface TranscriptTurn {
@@ -263,6 +265,7 @@ export default function RealtimeInterrogationPanel({
   const isInquiry = sessionSource.kind === 'inquiry'
   const isBotChat = sessionSource.kind !== 'interrogation'
   const usesChatVoice = !!answerVoiceTurn
+  const automaticTurns = sessionSource.kind === 'support' && usesChatVoice
   const seededHistory = (isInquiry ? [] : conversationHistory)
     .filter(turn => turn.content?.trim())
     .slice(-24)
@@ -288,6 +291,7 @@ export default function RealtimeInterrogationPanel({
   }, [])
   const [turns, setTurns] = useState<TranscriptTurn[]>([])
   const [audioBlocked, setAudioBlocked] = useState(false)
+  const [micMuted, setMicMuted] = useState(false)
 
   // ── Inquiry (investigative NPC) state ──
   const [inquiry, setInquiry] = useState<InquiryState | null>(null)
@@ -313,7 +317,7 @@ export default function RealtimeInterrogationPanel({
   const micStreamRef = useRef<MediaStream | null>(null)
   const audioElRef = useRef<HTMLAudioElement | null>(null)
   const audioCtxRef = useRef<AudioContext | null>(null)
-  // ElevenLabs voice (support chat): Realtime answers in text, each sentence is spoken by the queue and drives the avatar's lips.
+  // The speech queue reads the chat's streamed reply and drives the avatar's lips.
   const speechRef = useRef<SpeechQueue | null>(null)
   // Gesture of the avatar: reacts to what the user just said, then to the tone of the spoken answer.
   const [avatarCue, setAvatarCue] = useState<AvatarCue | null>(null)
@@ -343,6 +347,8 @@ export default function RealtimeInterrogationPanel({
   // Accumulators for streaming transcript deltas, keyed by item/response id.
   const aiBufferRef = useRef<Record<string, string>>({})
   const userBufferRef = useRef<Record<string, string>>({})
+  // Realtime can finish transcribing consecutive utterances out of order.
+  const automaticTranscriptsRef = useRef(new Map<string, string | null>())
 
   const cleanup = useCallback(() => {
     if (partialVoiceTurnRef.current) progressCallbackRef.current?.(partialVoiceTurnRef.current, '')
@@ -378,6 +384,8 @@ export default function RealtimeInterrogationPanel({
     awaitingTurnRef.current = false
     pendingDirectiveRef.current = null
     recordingRef.current = false
+    automaticTranscriptsRef.current.clear()
+    setMicMuted(false)
     responseIdRef.current = null
     playingResponseRef.current = null
     interruptedResponses.current.clear()
@@ -500,7 +508,12 @@ export default function RealtimeInterrogationPanel({
   }, [language, flushInquiryReply])
 
   const runChatVoiceTurn = useCallback(async (text: string, opening = false) => {
-    if (!answerVoiceTurn || !text.trim()) { setTurnState('idle'); return }
+    if (!answerVoiceTurn || !text.trim()) { setTurnState('idle'); setVoiceProgress(null); return }
+    const history = voiceHistoryRef.current
+    // Keep what the user said in context even if they interrupt the reply.
+    if (!opening) {
+      voiceHistoryRef.current = [...history, { role: 'user' as const, content: text }].slice(-24)
+    }
     const controller = new AbortController()
     voiceAbortRef.current = controller
     setTurnState('responding')
@@ -513,7 +526,7 @@ export default function RealtimeInterrogationPanel({
     let speechPrefix = ''
     let speechBlocked = false
     try {
-      const answer = await answerVoiceTurnRef.current!(text, voiceHistoryRef.current, controller.signal, {
+      const answer = await answerVoiceTurnRef.current!(text, history, controller.signal, {
         opening,
         onStatus: status => { if (!controller.signal.aborted) setVoiceStatus(status) },
         onChunk: chunk => {
@@ -536,7 +549,7 @@ export default function RealtimeInterrogationPanel({
         },
       })
       if (controller.signal.aborted || voiceAbortRef.current !== controller) return
-      voiceHistoryRef.current = [...voiceHistoryRef.current, ...(opening ? [] : [{ role: 'user' as const, content: text }]), { role: 'assistant' as const, content: answer }].slice(-24)
+      voiceHistoryRef.current = [...voiceHistoryRef.current, { role: 'assistant' as const, content: answer }].slice(-24)
       partialVoiceTurnRef.current = null
       upsertTurn(turnId, 'assistant', answer, true)
       const reaction = cueForReply(answer, false)
@@ -561,10 +574,56 @@ export default function RealtimeInterrogationPanel({
     }
   }, [answerVoiceTurn, isEnglish, upsertTurn])
 
+  const finishAutomaticTranscript = useCallback((id: string, transcript: string) => {
+    const transcripts = automaticTranscriptsRef.current
+    if (!transcripts.has(id)) return
+    transcripts.set(id, transcript)
+    const ready = [...transcripts.entries()]
+    if (recordingRef.current || ready.some(([, text]) => text === null)) return
+
+    transcripts.clear()
+    const userText = ready.flatMap(([itemId, text]) => {
+      if (!text) return []
+      upsertTurn(`user-${itemId}`, 'user', text, true)
+      return [text]
+    }).join('\n')
+    const reaction = cueForUser(userText)
+    if (reaction) setAvatarCue({ ...reaction, loop: false })
+    void runChatVoiceTurn(userText)
+  }, [runChatVoiceTurn, upsertTurn])
+
   const handleServerEvent = useCallback((evt: any) => {
     const type: string = evt?.type || ''
     const responseId: string | undefined = evt.response_id ?? evt.response?.id
     const interrupted = responseId && interruptedResponses.current.has(responseId)
+
+    if (automaticTurns) {
+      if (type === 'input_audio_buffer.speech_started') {
+        recordingRef.current = true
+        interruptReply(false)
+        setError(null)
+        setTurnState('recording')
+        return
+      }
+      if (type === 'input_audio_buffer.speech_stopped') {
+        recordingRef.current = false
+        automaticTranscriptsRef.current.set(evt.item_id, null)
+        setTurnState('responding')
+        setVoiceProgress('thinking')
+        setVoiceStatus(isEnglish ? 'Transcribing…' : 'Trascrizione in corso…')
+        return
+      }
+      if (type.endsWith('input_audio_transcription.delta')) return
+      if (type.endsWith('input_audio_transcription.completed')) {
+        finishAutomaticTranscript(evt.item_id, (evt.transcript ?? '').trim())
+        return
+      }
+      if (type.endsWith('input_audio_transcription.failed')) {
+        finishAutomaticTranscript(evt.item_id, '')
+        setError(isEnglish ? 'Could not transcribe the audio. Please try again.' : 'Trascrizione audio non riuscita. Riprova.')
+        return
+      }
+    }
 
     const respMeta = evt?.response?.metadata
     if (type === 'response.created') {
@@ -688,7 +747,7 @@ export default function RealtimeInterrogationPanel({
       const message = evt?.error?.message
       if (message) setError(message)
     }
-  }, [upsertTurn, flushInquiryReply, runInquiryTurn, runChatVoiceTurn, answerVoiceTurn, sendEvent, isEnglish])
+  }, [automaticTurns, finishAutomaticTranscript, interruptReply, upsertTurn, flushInquiryReply, runInquiryTurn, runChatVoiceTurn, answerVoiceTurn, sendEvent, isEnglish])
 
   const start = useCallback(async (suspectId?: string) => {
     setError(null)
@@ -722,7 +781,7 @@ export default function RealtimeInterrogationPanel({
         setAnswerResult(null)
         setDebugInfo(null)
       } else if (sessionSource.kind === 'support') {
-        data = (await llmApi.createRealtimeSupportChatSession(language, seededHistory)).data
+        data = (await llmApi.createRealtimeSupportChatSession(language, seededHistory, automaticTurns)).data
       } else {
         data = (sessionSource.kind === 'teacherbot'
           ? await llmApi.createRealtimeTeacherbotSession(sessionSource.teacherbotId, language, { history: seededHistory })
@@ -741,8 +800,8 @@ export default function RealtimeInterrogationPanel({
         return
       }
       micStreamRef.current = micStream
-      // Push-to-talk: mic stays silent between turns until the student holds the button.
-      micStream.getAudioTracks().forEach((t) => { t.enabled = false })
+      const micTrack = micStream.getAudioTracks()[0]
+      micTrack.enabled = false
 
       const pc = new RTCPeerConnection()
       pcRef.current = pc
@@ -796,15 +855,17 @@ export default function RealtimeInterrogationPanel({
         setAiAnalyser(aiAn)
       }
 
-      pc.addTrack(micStream.getAudioTracks()[0], micStream)
+      pc.addTrack(micTrack, micStream)
 
       const dc = pc.createDataChannel('oai-events')
       dcRef.current = dc
       dc.onmessage = (e) => {
+        if (dcRef.current !== dc) return
         try { handleServerEvent(JSON.parse(e.data)) } catch { /* ignore non-JSON */ }
       }
       dc.onopen = () => {
         if (dcRef.current !== dc) return
+        if (automaticTurns) micTrack.enabled = true
         setPhase('live')
         if (autoStart && answerVoiceTurn) {
           const opening = isEnglish
@@ -818,6 +879,18 @@ export default function RealtimeInterrogationPanel({
         } else {
           setTurnState('responding')
           try { dc.send(JSON.stringify({ type: 'response.create' })) } catch { /* noop */ }
+        }
+      }
+      if (automaticTurns) {
+        const handleDisconnect = () => {
+          if (dcRef.current !== dc) return
+          cleanup()
+          setPhase('error')
+          setError(isEnglish ? 'The voice connection was lost.' : 'La connessione vocale si è interrotta.')
+        }
+        dc.onclose = handleDisconnect
+        pc.onconnectionstatechange = () => {
+          if (pc.connectionState === 'failed') handleDisconnect()
         }
       }
 
@@ -846,7 +919,7 @@ export default function RealtimeInterrogationPanel({
       cleanup()
       setPhase('error')
     }
-  }, [topic, language, prefs, isEnglish, handleServerEvent, cleanup, sessionSource, hasPreviousContext, seededHistory, restartNext, answerVoiceTurn, studentSpeech, autoStart, runChatVoiceTurn])
+  }, [topic, language, prefs, isEnglish, handleServerEvent, cleanup, sessionSource, hasPreviousContext, seededHistory, restartNext, answerVoiceTurn, studentSpeech, autoStart, automaticTurns, runChatVoiceTurn])
 
   const autoStarted = useRef(false)
   useEffect(() => {
@@ -934,14 +1007,27 @@ export default function RealtimeInterrogationPanel({
     void runInquiryTurn(text)
   }, [textDraft, phase, turnState, interruptReply, sendEvent, upsertTurn, sendFiller, runInquiryTurn])
 
+  const unlockAudio = useCallback(() => {
+    void audioCtxRef.current?.resume().then(() => setAudioBlocked(false)).catch(() => setAudioBlocked(true))
+    if (audioElRef.current?.srcObject) audioElRef.current.play().then(() => setAudioBlocked(false)).catch(() => setAudioBlocked(true))
+  }, [])
+
   const toggleTalk = useCallback(() => {
+    if (automaticTurns) {
+      const track = micStreamRef.current?.getAudioTracks()[0]
+      if (phase !== 'live' || !track) return
+      track.enabled = !track.enabled
+      setMicMuted(!track.enabled)
+      if (track.enabled) unlockAudio()
+      return
+    }
     if (recordingRef.current) stopTalking()
     else startTalking()
-  }, [startTalking, stopTalking])
+  }, [automaticTurns, phase, startTalking, stopTalking, unlockAudio])
 
   // Spacebar toggles recording too.
   useEffect(() => {
-    if (phase !== 'live') return
+    if (phase !== 'live' || automaticTurns) return
     const down = (e: KeyboardEvent) => {
       if (e.code === 'Space' && !e.repeat && !(e.target instanceof HTMLElement && e.target.closest('input, textarea, button, [contenteditable="true"]'))) {
         e.preventDefault()
@@ -950,7 +1036,7 @@ export default function RealtimeInterrogationPanel({
     }
     window.addEventListener('keydown', down)
     return () => window.removeEventListener('keydown', down)
-  }, [phase, toggleTalk])
+  }, [phase, automaticTurns, toggleTalk])
 
   const stop = useCallback(() => {
     cleanup()
@@ -960,11 +1046,6 @@ export default function RealtimeInterrogationPanel({
     setRestartNext(false)
     turnsCacheRef.current = {}
   }, [cleanup, autoStart, onClose])
-
-  const unlockAudio = useCallback(() => {
-    void audioCtxRef.current?.resume().then(() => setAudioBlocked(false)).catch(() => setAudioBlocked(true))
-    if (audioElRef.current?.srcObject) audioElRef.current.play().then(() => setAudioBlocked(false)).catch(() => setAudioBlocked(true))
-  }, [])
 
   const cardStyle = {
     backgroundColor: 'rgb(var(--c-white) / 0.82)',
@@ -992,19 +1073,27 @@ export default function RealtimeInterrogationPanel({
           ? (isEnglish ? `${speakerName} is answering…` : `${speakerName} risponde…`)
           : (isEnglish ? 'Your turn — speak or type' : 'Tocca a te — parla o scrivi'))
     : turnState === 'recording'
-    ? (isEnglish ? 'Recording — tap to send' : 'Registrazione — tocca per inviare')
+    ? automaticTurns
+      ? (isEnglish ? 'Listening…' : 'Ascolto…')
+      : (isEnglish ? 'Recording — tap to send' : 'Registrazione — tocca per inviare')
     : turnState === 'responding'
       ? voiceProgress === 'thinking' ? (isEnglish ? `${speakerName} is thinking…` : `${speakerName} sta pensando…`)
         : voiceProgress === 'synthesizing' ? (isEnglish ? 'Preparing voice…' : 'Preparo la voce…')
         : (isEnglish ? `${speakerName} is speaking…` : `${speakerName} sta parlando…`)
-      : (isEnglish ? 'Your turn — tap to answer' : 'Tocca a te — tocca per rispondere')
+      : automaticTurns
+        ? (micMuted ? (isEnglish ? 'Microphone off' : 'Microfono disattivato') : (isEnglish ? 'You can speak' : 'Puoi parlare'))
+        : (isEnglish ? 'Your turn — tap to answer' : 'Tocca a te — tocca per rispondere')
+  const micLabel = micMuted
+    ? (isEnglish ? 'Enable microphone' : 'Attiva microfono')
+    : (isEnglish ? 'Mute microphone' : 'Silenzia microfono')
 
   useEffect(() => {
     if (!inline) return
     voiceStateCallbackRef.current?.({ phase, turn: turnState, progress: voiceProgress,
       status: error || (phase === 'connecting' ? (isEnglish ? 'Connecting…' : 'Connessione in corso…') : (voiceProgress === 'thinking' && voiceStatus) || statusLabel),
-      error, audioBlocked, analyser: aiAnalyser, cue: avatarCue, lipSync, toggleTalk, unlockAudio, end: endInlineCall })
-  }, [inline, phase, turnState, voiceProgress, voiceStatus, statusLabel, error, audioBlocked, aiAnalyser, avatarCue, lipSync, toggleTalk, unlockAudio, endInlineCall, isEnglish])
+      error, audioBlocked, micMuted: automaticTurns ? micMuted : null,
+      analyser: aiAnalyser, cue: avatarCue, lipSync, toggleTalk, unlockAudio, end: endInlineCall })
+  }, [inline, phase, turnState, voiceProgress, voiceStatus, statusLabel, error, audioBlocked, automaticTurns, micMuted, aiAnalyser, avatarCue, lipSync, toggleTalk, unlockAudio, endInlineCall, isEnglish])
 
   if (inline) return <audio ref={audioElRef} autoPlay className="hidden" />
 
@@ -1513,8 +1602,16 @@ export default function RealtimeInterrogationPanel({
               )}
             </div>
 
-            {/* Tap-to-talk controls */}
             <div className="flex flex-col items-center gap-3 border-t border-[color:var(--border-subtle)] px-6 py-5">
+              {automaticTurns ? <>
+                <IconButton type="button" size="lg" tone="neutral" surface="solid"
+                  aria-label={micLabel} title={micLabel} onClick={toggleTalk}>
+                  {micMuted ? <MicOff /> : <Mic />}
+                </IconButton>
+                {(voiceProgress === null || voiceProgress === 'speaking') && (
+                  <p className="text-xs font-medium text-[var(--text-secondary)]" role="status">{statusLabel}</p>
+                )}
+              </> : <>
               <button
                 type="button"
                 onClick={toggleTalk}
@@ -1542,6 +1639,7 @@ export default function RealtimeInterrogationPanel({
                     ? `${statusLabel} ${isEnglish ? 'Tap to reply.' : 'Tocca per rispondere.'}`
                     : (isEnglish ? 'Tap to answer' : 'Tocca per rispondere')}
               </p>
+              </>}
 
               <button
                 type="button"

@@ -1,9 +1,9 @@
 {
-  "generated_at": "2026-12-11T16:11:22.115623+00:00",
-  "version_label": "2026.12.11-74484735",
+  "generated_at": "2026-12-13T10:43:15.101370+00:00",
+  "version_label": "2026.12.13-2564095f",
   "title": "Aggiornamenti branch interactive-voice",
-  "summary": "Bozza generata automaticamente da 65 commit dall'ultima release pubblicata.",
-  "git_ref": "74484735073abb15cc9e1b63eff656dcd09ac2dd",
+  "summary": "Bozza generata automaticamente da 67 commit dall'ultima release pubblicata.",
+  "git_ref": "2564095fc1f112f823d4591e45ebee67b3f0f766",
   "items": [
     {
       "category": "new",
@@ -329,6 +329,16 @@
       "category": "new",
       "title": "Interactive voice mascots, lighter 3D avatars, leaner realtime traffic",
       "description": "Interactive voice mascots, lighter 3D avatars, leaner realtime traffic"
+    },
+    {
+      "category": "new",
+      "title": "Support column with view context, Live interaction runs, mascot scenes",
+      "description": "Support column with view context, Live interaction runs, mascot scenes"
+    },
+    {
+      "category": "new",
+      "title": "Publish handouts to the current session, printable/offline copies, live chat dock",
+      "description": "Publish handouts to the current session, printable/offline copies, live chat dock"
     }
   ]
 }

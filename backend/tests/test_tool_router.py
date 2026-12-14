@@ -153,3 +153,47 @@ async def test_decision_model_can_choose_research_and_respects_allowed_tools(mon
     _use(monkeypatch, _answers('chat', .99, 'none', .99))
     assert (await tool_router.decide_tool('Cos’è la deep research?'))['tool'] == 'chat'
     assert (await tool_router.decide_tool('voglio una deep research', allowed=['image']))['tool'] == 'chat'
+
+
+def _split(actions, artifacts):
+    """Decisions answer whose probability is spread over several values (the first is the model's choice)."""
+    def answer(name, probs):
+        best = max(probs, key=probs.get)
+        return {"type": "choice", "name": name, "choice": best, "confidence": probs[best],
+                "probabilities": [{"value": v, "probability": p} for v, p in probs.items()]}
+    return {"answers": [answer("action", actions), answer("artifact", artifacts)]}
+
+
+@pytest.mark.asyncio
+async def test_document_and_dispensa_are_judged_together(monkeypatch):
+    # Real split seen in the support chat: neither kind alone passed the threshold, the request fell to plain chat.
+    _use(monkeypatch, _split({"create": 0.96, "chat": 0.04}, {"document": 0.52, "dispensa": 0.22, "none": 0.26}))
+    d = await tool_router.decide_tool("Ora fammi un documento che sia un piccolo manuale di Python")
+    assert (d["tool"], d["action"], d["routed"]) == ("document", "create", True)
+
+
+@pytest.mark.asyncio
+async def test_the_noun_the_user_wrote_picks_the_written_kind(monkeypatch):
+    _use(monkeypatch, _split({"edit": 0.83, "create": 0.16, "chat": 0.01}, {"dispensa": 0.62, "document": 0.25, "none": 0.13}))
+    d = await tool_router.decide_tool("metti tutto in un documento", artifacts=[{"type": "image"}])
+    assert (d["tool"], d["action"]) == ("document", "create")
+
+
+@pytest.mark.asyncio
+async def test_edit_or_create_of_a_platform_section_is_one_intent(monkeypatch):
+    _use(monkeypatch, _split({"edit": 0.51, "create": 0.48, "chat": 0.01}, {"document": 0.76, "dispensa": 0.16, "none": 0.08}))
+    d = await tool_router.decide_tool("devi scrivermi un documento", artifacts=[{"type": "image"}])
+    assert (d["tool"], d["action"]) == ("document", "create")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text", ["Scrivimi un piccolo manuale Python", "metti tutto in un documento"])
+async def test_written_documents_survive_missing_routing_credentials(monkeypatch, text):
+    monkeypatch.setattr(tool_router.settings, "OPENAI_API_KEY", "")
+    d = await tool_router.decide_tool(text)
+    assert (d["tool"], d["action"]) == ("document", "create")
+
+
+def test_attached_documents_note_names_no_kind():
+    assert tool_router.named_written_kind("riassumi\nDocumenti allegati: a.pdf", ["document", "dispensa"]) is None
+    assert tool_router.named_written_kind("trasforma la dispensa in un documento", ["document", "dispensa"]) == "document"

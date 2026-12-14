@@ -2,6 +2,7 @@ import type { Editor } from '@tiptap/core'
 import type { Node as PMNode } from '@tiptap/pm/model'
 import { describeDocumentForAgent, type FormatRange } from '@/lib/documentFormatOps'
 import { tl } from '@/i18n/tl'
+import { normalizeRichDocumentHtml } from '@/lib/richDocument'
 
 /** Where a piece of generated text goes (decided by the Document Builder planner). */
 export type WritePlacement = 'replace_selection' | 'after_selection' | 'at_cursor' | 'end_of_document'
@@ -143,7 +144,8 @@ export function applyWriteProposal(editor: Editor, proposal: WriteProposal): boo
   const recorded = proposal.client_context?.range
   const from = Math.max(0, Math.min(size, recorded?.from ?? editor.state.selection.from))
   const to = Math.max(from, Math.min(size, recorded?.to ?? editor.state.selection.to))
-  const blocks = normalizeBlocks(proposal.html)
+  // Formulas or code the model left in Markdown habits become editor nodes (math, highlighted code).
+  const blocks = normalizeBlocks(normalizeRichDocumentHtml(proposal.html))
   if (blocks.length === 0) return false
   proposal = { ...proposal, html: blocks.map((block) => block.outerHTML).join('') }
   const singleParagraph = blocks.length === 1 && blocks[0].tagName === 'P'

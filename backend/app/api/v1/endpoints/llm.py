@@ -684,7 +684,8 @@ async def create_realtime_interrogation_session(
 
 
 async def _mint_realtime_voice_secret(
-    instructions: str, voice_pref: Optional[str], actor_id: str, model: Optional[str] = None, *, text_only: bool = False
+    instructions: str, voice_pref: Optional[str], actor_id: str, model: Optional[str] = None,
+    *, text_only: bool = False, automatic_turns: bool = False,
 ) -> dict:
     """POST to OpenAI for a short-lived realtime client secret. Shared by all voice sessions."""
     voice = voice_pref if voice_pref in REALTIME_VOICES else settings.OPENAI_REALTIME_VOICE
@@ -699,9 +700,15 @@ async def _mint_realtime_voice_secret(
             "audio": {
                 "input": {
                     "transcription": {"model": settings.OPENAI_REALTIME_TRANSCRIBE_MODEL},
-                    # Push-to-talk: the client controls turns explicitly (commit on
-                    # mic release), so automatic server-side VAD is disabled.
-                    "turn_detection": None,
+                    # In Supporto Docente, end the audio turn after a pause.
+                    # The support chat, not Realtime, produces the reply.
+                    "turn_detection": {
+                        "type": "server_vad",
+                        "prefix_padding_ms": 300,
+                        "silence_duration_ms": 650,
+                        "create_response": False,
+                        "interrupt_response": False,
+                    } if automatic_turns else None,
                 },
                 "output": {"voice": voice},
             },
@@ -855,6 +862,7 @@ async def create_realtime_teacherbot_session(
 class RealtimeSupportChatSessionRequest(BaseModel):
     language: str = "it"
     history: list[RealtimeHistoryMessage] = Field(default_factory=list, max_length=24)
+    automatic_turns: bool = False
 
 
 @router.post("/realtime/support-chat-session")
@@ -884,7 +892,10 @@ async def create_realtime_support_chat_session(
         "proactive": "Coinvolgi attivamente il docente con domande pertinenti e proposte concrete, senza interromperlo.",
     }
     instructions += "\n\n" + interaction[settings_.interaction]
-    secret = await _mint_realtime_voice_secret(instructions, preferences.voice, str(teacher.id), text_only=text_only)
+    secret = await _mint_realtime_voice_secret(
+        instructions, preferences.voice, str(teacher.id),
+        text_only=text_only, automatic_turns=request.automatic_turns,
+    )
     return {**secret, "voice_engine": "elevenlabs" if text_only else "openai"}
 
 
@@ -3014,6 +3025,58 @@ def _merge_deck_patch(original: list[dict], patch: dict, width: int, height: int
         result.extend(new_after.get(slide_id, []))
     check_and_fix_slides(result, width, height, theme)
     return result
+
+
+@router.post("/documents/generate-stream")
+async def generate_document_stream(
+    request: dict,
+    http_request: Request,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    teacher: Annotated[User, Depends(get_current_teacher)],
+):
+    """Write a whole new document from a brief (chat hand-off) and stream its sections, in order, as NDJSON.
+
+    Events: status · outline {title, subtitle, sections} · section {index, html} · done · error.
+    Text written earlier in the chat arrives as ``material``: reference for the writers, never pasted as is.
+    """
+    brief = str(request.get("brief") or "").strip()
+    if not brief:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Brief required")
+    if not await credit_service.check_availability(db, teacher.tenant_id, 0.02, teacher.id, None, None, None):
+        raise HTTPException(status_code=402, detail="Credit limit exceeded")
+    language = get_ui_language(http_request)
+    material = str(request.get("material") or "")[:60000]
+    title_hint = str(request.get("title") or "")[:160]
+
+    async def stream():
+        usage = document_assist.WriteResult(html="", words=0)
+        try:
+            async for event in document_assist.generate_document_stream(
+                generate=llm_service.generate, brief=brief, title_hint=title_hint, material=material, language=language,
+                outline_provider=model_roles.provider_for("chat.fast"), outline_model=model_roles.model_for("chat.fast"),
+                provider=model_roles.provider_for("chat.default"), model=model_roles.model_for("chat.default"), usage=usage,
+            ):
+                yield json.dumps(event, ensure_ascii=False) + "\n"
+        except Exception as exc:  # the client keeps what already arrived
+            logger.exception("Document generation stream failed")
+            yield json.dumps({"type": "error", "detail": str(exc)[:300]}, ensure_ascii=False) + "\n"
+        finally:
+            if usage.responses:
+                last = usage.responses[-1]
+                real_provider = last.provider or settings.DEFAULT_LLM_PROVIDER
+                real_model = last.model or settings.DEFAULT_LLM_MODEL
+                cost = credit_service.calculate_cost_for_model(real_provider, real_model, usage.prompt_tokens, usage.completion_tokens)
+                await safe_track_usage(
+                    db, teacher.tenant_id, real_provider, real_model, cost,
+                    enrich_usage_with_environmental_impact({
+                        "type": "document_generate", "calls": len(usage.responses), "words": usage.words,
+                        "prompt_tokens": usage.prompt_tokens, "completion_tokens": usage.completion_tokens,
+                        "total_tokens": usage.prompt_tokens + usage.completion_tokens,
+                    }, provider=real_provider, model=real_model),
+                    teacher.id, None, None, None, context="document_generate",
+                )
+
+    return StreamingResponse(stream(), media_type="application/x-ndjson", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
 @router.post("/documents/assist")

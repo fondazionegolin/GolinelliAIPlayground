@@ -8,7 +8,7 @@ import { useState, useRef, useEffect, useCallback } from 'react'
 import { Button } from '@/components/ui/button'
 import {
   Plus, Trash2, Upload, Monitor, FileText, FileSpreadsheet, PenTool, User, MonitorPlay, Search, X,
-  History, ArrowUp, ArrowDown, GripVertical, CheckSquare, Save, FileUp, PanelTop, ChevronDown, Clock } from '@/components/icons'
+  History, ArrowUp, ArrowDown, GripVertical, CheckSquare, Save, FileUp, PanelTop, ChevronDown, Clock, Loader2 } from '@/components/icons'
 import { filesApi, teacherApi } from '@/lib/api'
 import { DOCUMENT_IMPORT_ACCEPT, downloadExportedDocument, isSupportedDocumentFile } from '@/lib/documentFiles'
 import { printSlidesAsPdf } from '@/lib/slidesPdf'
@@ -23,6 +23,8 @@ import { UnifiedToolbar } from '@/components/UnifiedToolbar'
 import { DocumentEditorHeader, HeaderExportMenu, HeaderAssistantButton, HeaderIconButton, HeaderPageSetupMenu, HeaderToolDivider } from '@/components/documents/DocumentEditorHeader'
 import { DEFAULT_DOCUMENT_MARGINS, DEFAULT_PAGE_SETUP, documentRow, documentRulingBackground, documentUsableHeight, pageDimensions, readDocumentAgentPreference, readDocumentMargins, readPageSetup, saveDocumentAgentPreference, withPageBreaks, type PageSetup } from '@/lib/documentPage'
 import { DOCUMENT_TARGETS, takeHandoff } from '@/lib/platformHandoff'
+import { normalizeRichDocumentHtml } from '@/lib/richDocument'
+import { streamDocumentGeneration } from '@/lib/documentGeneration'
 import DocumentAgentChat, { type DocumentAssistContext } from '@/components/documents/DocumentAgentChat'
 import DocumentPageWidget from '@/components/documents/DocumentPageWidget'
 import DocumentOutline from '@/components/documents/DocumentOutline'
@@ -263,6 +265,8 @@ export default function TeacherDocumentsPage() {
     canvasContent: DEFAULT_CANVAS_CONTENT,
     webUrl: '',
   })
+  const currentDocumentIdRef = useRef(document.id)
+  currentDocumentIdRef.current = document.id
   
   // Sidebar State
   const [storedDocuments, setStoredDocuments] = useState<StoredDocument[]>([])
@@ -279,6 +283,13 @@ export default function TeacherDocumentsPage() {
 
   // Editor State
   const [editor, setEditor] = useState<Editor | null>(null)
+  const editorRef = useRef<Editor | null>(null)
+  editorRef.current = editor
+  // Whole-document generation from a chat hand-off: sections are piped into the editor as they arrive.
+  const [docGeneration, setDocGeneration] = useState<{ status: string; written: number; total: number } | null>(null)
+  const docGenerationAbortRef = useRef<AbortController | null>(null)
+  const generationDocIdRef = useRef<string | null>(null)
+  const pendingGeneratedRef = useRef<{ replace?: string; append: string[] }>({ append: [] })
   
   // Slide Editor State
   const [currentSlideIndex, setCurrentSlideIndex] = useState(0)
@@ -537,7 +548,7 @@ export default function TeacherDocumentsPage() {
       const sentHtml = typeof clientContext.html === 'string' ? clientContext.html : null
       if (sentHtml !== null && sentHtml !== editor.getHTML()
         && !window.confirm(isEnglish ? 'The document changed after the request. Replace it anyway?' : 'Il documento è cambiato dopo la richiesta. Sostituirlo comunque?')) return
-      editor.chain().focus().setContent(proposal.replacement_html, { emitUpdate: true }).run()
+      editor.chain().focus().setContent(normalizeRichDocumentHtml(proposal.replacement_html), { emitUpdate: true }).run()
       setDocumentSelection(null)
       return
     }
@@ -631,16 +642,17 @@ export default function TeacherDocumentsPage() {
       minute: '2-digit',
     })
 
-  const createNewDocument = () => {
+  /** ``initial``: a document that starts with content (text handed over from the chat) is saved right away. */
+  const createNewDocument = (initial?: { title?: string; html?: string }): string => {
     flushPendingSave()
     editorGenerationRef.current += 1
     const newDocId = crypto.randomUUID()
     setDocument({
       id: newDocId,
-      title: uniqueDocumentTitle(defaultDocumentTitle),
+      title: uniqueDocumentTitle(initial?.title?.trim() || defaultDocumentTitle),
       format: 'a4',
       slides: [],
-      textContent: EMPTY_DOC_HTML,
+      textContent: initial?.html || EMPTY_DOC_HTML,
       header: { title: '', subtitle: '', logoUrl: '' },
       sheetData: DEFAULT_SHEET_DATA,
       sheetChart: DEFAULT_SHEET_CHART,
@@ -657,9 +669,10 @@ export default function TeacherDocumentsPage() {
     activePublishedTaskIdRef.current = null
     setActivePublishedTaskId(null)
     setActiveStudentSubmissionId(null)
-    suppressNextDraftSaveRef.current = true
+    suppressNextDraftSaveRef.current = !initial?.html
     setDraftSaveState('idle')
     setViewMode('editor')
+    return newDocId
   }
 
   const createNewPresentation = () => {
@@ -1280,6 +1293,56 @@ export default function TeacherDocumentsPage() {
 
   useEffect(() => { if (!showPresentationStudio) setStudioTopic(undefined) }, [showPresentationStudio])
 
+  /** Put what the generator produced into the editor of the document being generated (queued until it exists). */
+  const flushGeneratedContent = useCallback(() => {
+    const target = editorRef.current
+    const pending = pendingGeneratedRef.current
+    if (!target || target.isDestroyed || (!pending.replace && !pending.append.length)) return
+    if (generationDocIdRef.current !== currentDocumentIdRef.current) return
+    if (pending.replace !== undefined) target.commands.setContent(normalizeRichDocumentHtml(pending.replace), { emitUpdate: true })
+    const html = pending.append.splice(0).join('')
+    if (html) target.chain().insertContentAt(target.state.doc.content.size, normalizeRichDocumentHtml(html)).run()
+    pendingGeneratedRef.current = { append: [] }
+  }, [])
+  useEffect(() => { flushGeneratedContent() }, [editor, document.id, flushGeneratedContent])
+
+  const generateHandoffDocument = async (brief: string, title?: string, material?: string) => {
+    docGenerationAbortRef.current?.abort()
+    const controller = new AbortController()
+    docGenerationAbortRef.current = controller
+    const docId = createNewDocument({ title })
+    generationDocIdRef.current = docId
+    pendingGeneratedRef.current = { append: [] }
+    setDocGeneration({ status: tl("Preparo il documento…"), written: 0, total: 0 })
+    try {
+      await streamDocumentGeneration({ brief, title, material }, (event) => {
+        if (generationDocIdRef.current !== docId) return
+        if (event.type === 'status') setDocGeneration(current => current && { ...current, status: event.text })
+        else if (event.type === 'outline') {
+          setDocument(current => current.id === docId ? { ...current, title: event.title || current.title } : current)
+          const subtitle = event.subtitle ? `<p><em>${event.subtitle.replace(/</g, '&lt;')}</em></p>` : ''
+          pendingGeneratedRef.current.replace = `<h1>${(event.title || '').replace(/</g, '&lt;')}</h1>${subtitle}`
+          setDocGeneration(current => current && { ...current, total: event.sections.length })
+        } else if (event.type === 'section') {
+          pendingGeneratedRef.current.append.push(event.html)
+          setDocGeneration(current => current && { ...current, written: event.index })
+        }
+        flushGeneratedContent()
+      }, controller.signal)
+      toast({ title: tl("Documento pronto"), description: tl("Puoi rivederlo e rifinirlo con l'Assistente.") })
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        toast({ title: tl("Scrittura del documento interrotta"), description: error instanceof Error ? error.message : tl("Riprova."), variant: 'destructive' })
+      }
+    } finally {
+      if (docGenerationAbortRef.current === controller) {
+        docGenerationAbortRef.current = null
+        setDocGeneration(null)
+      }
+    }
+  }
+  useEffect(() => () => docGenerationAbortRef.current?.abort(), [])
+
   // Agentic hand-off from the chat: open the right editor with the first brief already in.
   useEffect(() => {
     const handoff = takeHandoff([...DOCUMENT_TARGETS])
@@ -1288,9 +1351,9 @@ export default function TeacherDocumentsPage() {
       setStudioTopic(handoff.brief)
       setShowPresentationStudio(true)
     } else if (handoff.target === 'document') {
-      createNewDocument()
-      setAgentInitialPrompt(handoff.brief)
-      setDocumentAgentOpen(true)
+      // The document is WRITTEN here from the brief: planned, then piped section by section into the editor.
+      // Text the chat already wrote travels as reference material, reworked by the writers, never pasted.
+      void generateHandoffDocument(handoff.brief, handoff.title, handoff.source)
     } else {
       createNewSheet()
       toast({ title: handoff.title || tl("Nuova tabella"), description: handoff.brief })
@@ -2000,7 +2063,7 @@ export default function TeacherDocumentsPage() {
   }
 
   const newDocumentOptions = [
-    { key: 'document', icon: FileText, tone: 'bg-emerald-50 text-emerald-700', label: isEnglish ? 'Document' : 'Documento', hint: isEnglish ? 'Write and format.' : 'Scrivi e impagina.', create: createNewDocument },
+    { key: 'document', icon: FileText, tone: 'bg-emerald-50 text-emerald-700', label: isEnglish ? 'Document' : 'Documento', hint: isEnglish ? 'Write and format.' : 'Scrivi e impagina.', create: () => createNewDocument() },
     { key: 'presentation', icon: MonitorPlay, tone: 'bg-indigo-50 text-indigo-700', label: isEnglish ? 'Presentation' : 'Presentazione', hint: isEnglish ? 'Outline, style, slides.' : 'Scaletta, stile, slide.', create: () => setShowPresentationStudio(true) },
     { key: 'sheet', icon: FileSpreadsheet, tone: 'bg-sky-50 text-sky-700', label: isEnglish ? 'Table' : 'Tabella', hint: isEnglish ? 'Data and formulas.' : 'Dati e formule.', create: createNewSheet },
     { key: 'canvas', icon: PenTool, tone: 'bg-amber-50 text-amber-700', label: isEnglish ? 'Board' : 'Lavagna', hint: isEnglish ? 'Draw and collaborate.' : 'Disegna e collabora.', create: createNewCanvas },
@@ -2083,7 +2146,7 @@ export default function TeacherDocumentsPage() {
                 isEnglish={isEnglish}
                 importing={documentImporting}
                 dragActive={documentDragActive}
-                onNewDocument={createNewDocument}
+                onNewDocument={() => createNewDocument()}
                 onNewPresentation={() => setShowPresentationStudio(true)}
                 onNewSheet={createNewSheet}
                 onBrowseFiles={() => documentFileInputRef.current?.click()}
@@ -2099,7 +2162,7 @@ export default function TeacherDocumentsPage() {
               )}
 
               {draftDocuments.length === 0 && storedDocuments.length === 0 && (
-                <LibraryEmpty icon={<FileText />} title={isEnglish ? 'Create your first document' : 'Crea il tuo primo documento'} onClick={createNewDocument}>
+                <LibraryEmpty icon={<FileText />} title={isEnglish ? 'Create your first document' : 'Crea il tuo primo documento'} onClick={() => createNewDocument()}>
                   {isEnglish ? 'Or pick a presentation, a table or a board above, or drop a file here.' : 'Oppure scegli sopra una presentazione, una tabella o una lavagna, o trascina qui un file.'}
                 </LibraryEmpty>
               )}
@@ -2612,6 +2675,20 @@ export default function TeacherDocumentsPage() {
               disabled={Boolean(activeStudentSubmissionId)}
               isEnglish={isEnglish}
             />
+          )}
+          {mode === 'document' && docGeneration && (
+            <div className="pointer-events-none absolute inset-x-0 top-10 z-30 flex justify-center px-4">
+              <div role="status" aria-live="polite" className="ds-well-tile pointer-events-auto flex max-w-xl items-center gap-3 rounded-2xl px-3 py-2 shadow-[0_10px_30px_rgba(23,23,23,0.16)]">
+                <Loader2 className="h-4 w-4 shrink-0 animate-spin text-[var(--text-secondary)]" />
+                <span className="min-w-0 flex-1 truncate text-sm text-[var(--text-primary)]">{docGeneration.status}</span>
+                {docGeneration.total > 0 && (
+                  <span className="shrink-0 text-xs tabular-nums text-[var(--text-secondary)]">{docGeneration.written}/{docGeneration.total}</span>
+                )}
+                <Button type="button" tone="neutral" surface="ghost" density="compact" onClick={() => docGenerationAbortRef.current?.abort()}>
+                  {tl("Interrompi")}
+                </Button>
+              </div>
+            </div>
           )}
           <div ref={docScrollRef} className={`flex-1 min-h-0 flex items-start justify-center p-2 md:p-3 relative overflow-auto ${activeStudentSubmissionId ? 'bg-amber-50/70' : 'bg-slate-100'}`}
                style={mode === 'slides' ? { justifyContent: 'safe center' } : undefined}

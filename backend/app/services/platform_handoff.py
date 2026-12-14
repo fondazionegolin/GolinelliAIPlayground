@@ -54,7 +54,7 @@ DESTINATIONS: dict[str, Destination] = {d.id: d for d in [
     Destination("presentation", "Presentation Studio", "A slide deck / PowerPoint-style presentation.",
                 "/teacher/documents", "documents", variant="presentation",
                 hints='"topic": argomento e taglio della presentazione in una frase, con pubblico e durata se indicati.'),
-    Destination("document", "Editor documenti", "A text document to write (relazione, lettera, verbale, scheda, programma, appunti) to open in the document editor, not a one-off chat answer.",
+    Destination("document", "Editor documenti", "A text document written in the document editor (Documenti): relazione, lettera, verbale, scheda, programma, appunti, manuale, guida, tutorial, regolamento. Any request that explicitly says 'documento' ('fammi/scrivimi un documento', 'metti tutto in un documento', 'salvalo come documento') concerns this artifact, also when the content was just written in the chat. Never a one-off chat answer.",
                 "/teacher/documents", "documents", variant="document",
                 hints='"topic": che documento scrivere, per chi e con quali sezioni.'),
     Destination("spreadsheet", "Editor tabelle", "A spreadsheet / Excel table / foglio di calcolo (registro, tabella voti, budget, calcoli).",

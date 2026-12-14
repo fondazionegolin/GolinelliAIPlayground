@@ -34,6 +34,7 @@ interface Props {
 }
 
 const ONE_SHOT_MS = 10000
+const IDLE_FRAME_MS = 32
 const MOTION_SPEED = .65
 const isClipAct = (act: AvatarAct | null) => !!act && (CLIP_ACTS as readonly string[]).includes(act)
 /** Avatars whose face detection was already attempted in this page (one try each). */
@@ -75,7 +76,8 @@ export default function BotAvatarCanvas({ appearance, pose, activity, analyser, 
       return
     }
 
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75))
+    // A small companion does not need retina-dense pixels: half the fill cost, no visible difference at its size.
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, compact ? 1.25 : 1.75))
     renderer.toneMapping = THREE.ACESFilmicToneMapping
     renderer.toneMappingExposure = 1.15
     const scene = new THREE.Scene()
@@ -178,6 +180,12 @@ export default function BotAvatarCanvas({ appearance, pose, activity, analyser, 
       frame = 0
       if (!visible || contextLost || document.hidden) return
       const current = input.current
+      // Idle motion (breathing, activities) looks the same at ~30 fps and halves the main-thread and GPU load;
+      // speech and live voice keep every frame so the mouth stays in sync.
+      if (!current.analyser && !current.lipSync && lastFrame && now - lastFrame < IDLE_FRAME_MS) {
+        frame = requestAnimationFrame(draw)
+        return
+      }
       if (current.appearance !== lastStyle) {
         rig.applyStyle(current.appearance)
         lastStyle = current.appearance

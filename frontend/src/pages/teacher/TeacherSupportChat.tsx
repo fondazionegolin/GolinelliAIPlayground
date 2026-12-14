@@ -1,3 +1,4 @@
+import { dispensaPayloadToDocumentHtml, generatedDocAgentSource } from '@/lib/generatedDocConvert'
 import { PublishSessionPicker, defaultPublishSessionId } from '@/components/teacher/PublishSessionPicker'
 import { SectionHeading, SectionIllustration } from '@/design/primitives/SectionHeading'
 import { badgeVariants, Card, FrameFullscreenToggle, IconButton } from '@/design'
@@ -37,7 +38,7 @@ import { useFileDropHighlight } from '@/hooks/useFileDropHighlight'
 import { DropOverlay } from '@/components/ui/DropOverlay'
 import { getResponseLength, setResponseLength, type ResponseLength } from '@/lib/responseLength'
 import { DRIVE_ITEM_MIME, filesFromUniversalDrag } from '@/lib/dragFiles'
-import { lazy, Suspense, useState, useRef, useEffect, useMemo, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react'
+import { lazy, memo, Suspense, useState, useRef, useEffect, useMemo, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import { usePromptHistory } from '@/hooks/usePromptHistory'
 import { useAutoGrow } from '@/hooks/useAutoGrow'
 import { ToolRoutingChip, type ToolRouting } from '@/components/chat/ToolRoutingChip'
@@ -501,6 +502,18 @@ const REPORT_TYPE_OPTIONS = [
 
 
 /** Explicit calendar wording: skips the router so the calendar agent answers immediately. */
+/**
+ * A short reply that approves the plan on screen («va bene», «ok, procedi», «sì generala», «Approva piano dispensa»).
+ * A reply that also asks for changes («sì ma aggiungi…», «ok, togli la sezione 3») is a change to the plan, not approval.
+ */
+function isPlanApproval(text: string): boolean {
+  const value = text.trim().toLocaleLowerCase('it').replace(/[!.…]+$/g, '')
+  if (!value || value.length > 60) return false
+  if (/(?:^|[^\p{L}])(?:ma|però|pero|invece|aggiung\p{L}*|togli\p{L}*|rimuov\p{L}*|cambi\p{L}*|modific\p{L}*|sostitu\p{L}*|sposta\p{L}*|meno|più|piu|senza|anche)(?=$|[^\p{L}])/u.test(value)) return false
+  // «genera …» alone is not approval: «genera una dispensa sul sole» is a new request.
+  return /^(?:s[iì]|ok(?:ay|ei)?|va\s+(?:bene|benissimo)|vai|procedi|prosegui|perfetto|ottimo|benissimo|bene|esatto|certo|d['’]accordo|approv\w*|conferm\w*|generala|scrivila|fallo|falla|yes|go)(?=$|[\s,;:])/.test(value)
+}
+
 function isCalendarRequest(text: string) {
   return /\b(?:in|nel|sul|al|dal|dentro il)\s+(?:mio\s+)?(?:calendario|agenda)\b/i.test(text)
     || /\b(?:calendarizza\w*|ripianifica\w*)\b/i.test(text)
@@ -633,6 +646,17 @@ function TeacherSupportChatBase({ onMinimize, onClose, sidebarMode = false, dock
   const historyLocale = i18n.resolvedLanguage || i18n.language || 'it'
   const queryClient = useQueryClient()
   const { toast } = useToast()
+  // Stable handlers for the (memoised) message list and avatar: typing in the composer re-renders this
+  // component on every key, and the messages (Markdown, KaTeX, whole HTML pages) must not be parsed again each time.
+  const latestRef = useRef<{ send: (text: string) => void; openVoice: () => void; configureAvatar: () => void }>({ send: () => {}, openVoice: () => {}, configureAvatar: () => {} })
+  const messageHandlers = useMemo(() => ({
+    onPublish: (type: PublishContentType, data: any) => { setPublishMode('published'); setPublishModal({ isOpen: true, type, data }) },
+    onEdit: (type: EditableContentType, data: any) => setEditorModal({ isOpen: true, type, data }),
+    onInput: (text: string) => latestRef.current.send(text),
+    openVoice: () => latestRef.current.openVoice(),
+    configureAvatar: () => latestRef.current.configureAvatar(),
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- setters are stable, the rest goes through latestRef
+  }), [])
   const navigate = useNavigate()
   const { isMobile } = useMobile()
   // True once "Apri in sidebar" has been clicked but the panel is still full-page (route hasn't
@@ -791,6 +815,9 @@ function TeacherSupportChatBase({ onMinimize, onClose, sidebarMode = false, dock
   const docCacheRef = useRef<Record<string, GeneratedDoc>>({})
   const [pendingDispensaPlan, setPendingDispensaPlan] = useState<DispensaPlan | null>(null)
   const [pendingDispensaRequest, setPendingDispensaRequest] = useState<string | null>(null)
+  // The plan belongs to the chat it was proposed in: another conversation must not approve it.
+  const [pendingDispensaConvId, setPendingDispensaConvId] = useState<string | null>(null)
+  const dispensaPlanActive = !!pendingDispensaPlan && pendingDispensaConvId === currentConversationId
   const [pendingDispensaFilesContext, setPendingDispensaFilesContext] = useState<string>('')
   // Deep research: plan awaiting the teacher's approval, and the live trace of the running sub-agents.
   const [pendingResearch, setPendingResearch] = useState<{ convId: string; request: string; plan: ResearchPlan } | null>(null)
@@ -2339,11 +2366,38 @@ function TeacherSupportChatBase({ onMinimize, onClose, sidebarMode = false, dock
     }, 700)
   }
 
+  /**
+   * «Converti → Dispensa di studio»: the page's content is the outline of a new handout written to study the topic
+   * (planned, then section by section), saved as an editable document in Documenti.
+   */
+  const buildStudyDocument = async (source: { title: string; html: string }): Promise<ConvertedDoc> => {
+    const material = generatedDocAgentSource(source.html, 8000)
+    const request = [
+      tl("Scrivi una dispensa di studio completa sul tema della lezione «{0}», per studenti che devono studiarlo o recuperarlo.", source.title),
+      tl("Il materiale allegato è una pagina interattiva o una brochure usata in classe: NON descrivere la pagina, i pulsanti, le slide o le attività. Usa i suoi contenuti come traccia e AMPLIALI."),
+      tl("Includi: contesto e premesse, spiegazioni distese, cause e conseguenze, persone, date e concetti chiave, esempi e documenti o fonti utili, collegamenti tra i fatti, punti chiave per sezione, esercizi e domande di verifica con soluzioni."),
+      tl("Resta fedele ai fatti: quello che aggiungi deve essere corretto e verificabile."),
+    ].join('\n')
+    const plan = await generateDispensaPlan(request, [], material)
+    if (!plan) throw new Error(tl("Non sono riuscito a progettare la dispensa: riprova."))
+    const raw = await generateDocument('dispensa', request, [], material, false, null, plan)
+    const payload = parseDispensaPayload(raw)
+    if (!payload) throw new Error(tl("La dispensa generata non è valida: riprova."))
+    const response = await teacherApi.createDocumentDraft({
+      title: payload.title,
+      doc_type: 'document',
+      content_json: JSON.stringify({ type: 'document_v1', htmlContent: dispensaPayloadToDocumentHtml(payload) }),
+    })
+    const draftId = String(response.data?.id || '')
+    if (!draftId) throw new Error(tl("Salvataggio nei Documenti non riuscito."))
+    return { kind: 'document', draftId, title: payload.title }
+  }
+
   /** A page converted from the canvas into Documenti gets its card in the chat, so the copy can be reopened later. */
   const handleCanvasConverted = (result: ConvertedDoc) => {
     const reference: PresentationDocumentData = { draft_id: result.draftId, title: result.title, slide_count: result.slideCount || 0, kind: result.kind }
     const content = [
-      result.kind === 'document' ? tl("Ho salvato una copia modificabile nei Documenti.") : tl("Ho creato la presentazione dai contenuti: è nei Documenti."),
+      result.kind === 'document' ? tl("Il documento è pronto nei Documenti: puoi rivederlo, impaginarlo e pubblicarlo.") : tl("La presentazione di ripasso è pronta nei Documenti."),
       '',
       '```presentation_document',
       JSON.stringify(reference),
@@ -2640,6 +2694,11 @@ function TeacherSupportChatBase({ onMinimize, onClose, sidebarMode = false, dock
     const send = (mode: AgentMode, presentation = false, routing?: ToolRouting, intent?: 'create' | 'edit' | 'ask_about', artifact?: string) =>
       runSend(overrideInput, mode, presentation, routing, intent, artifact, request)
     try {
+      // «va bene», «ok procedi», the banner's «Approva»: the handout plan shown in this chat is approved, so the
+      // dispensa is written now. Without this the reply went to the router and the chat wrote the text in the page.
+      if (dispensaPlanActive && text && isPlanApproval(text)) {
+        return await send('dispensa', false, { tool: 'dispensa', action: 'create', top: 'dispensa', confidence: 1, alternatives: [], routed: true }, 'create', 'dispensa')
+      }
       if (agentMode === 'default' && text && !attachedFiles.length && !attachedYoutube) {
         const reply = await resolveCompanionTurn(text, request.controller.signal)
         if (reply) return await runSend(overrideInput, 'default', false, undefined, undefined, undefined, request, reply)
@@ -3210,18 +3269,22 @@ REGOLE IMPORTANTI:
         const isEdit = intent === 'edit' ? !!baseDoc : intent === 'create' ? false : (showCanvas && activeDoc?.type === agentMode)
         const docLabel = agentMode === 'brochure' ? 'Brochure' : tl("Dispensa")
 
-        const shouldPlanDispensa = agentMode === 'dispensa'
-          && !isEdit
-          && (!pendingDispensaPlan || !/^approva/i.test(userInput))
+        const planApproved = dispensaPlanActive && isPlanApproval(userInput)
+        const shouldPlanDispensa = agentMode === 'dispensa' && !isEdit && !planApproved
 
         if (shouldPlanDispensa) {
-          const plan = await generateDispensaPlan(llmContent, messages, filesContext, signal)
+          // A reply to a plan still on screen changes that plan: keep the original request and add the changes.
+          const planRequest = dispensaPlanActive && pendingDispensaRequest
+            ? `${pendingDispensaRequest}\n\n${tl("Modifiche richieste al piano:")} ${llmContent}`
+            : llmContent
+          const plan = await generateDispensaPlan(planRequest, messages, filesContext, signal)
           setIsGeneratingDoc(false)
           if (!plan) {
             throw new Error(tl("Planning dispensa non valido."))
           }
           setPendingDispensaPlan(plan)
-          setPendingDispensaRequest(llmContent)
+          setPendingDispensaRequest(planRequest)
+          setPendingDispensaConvId(convId)
           setPendingDispensaFilesContext(filesContext)
           const planSummary = [
             tl("## Piano dispensa"),
@@ -3235,7 +3298,7 @@ REGOLE IMPORTANTI:
           const assistantMessage: Message = {
             id: `plan-${Date.now()}`,
             role: 'assistant',
-            content: `${planSummary}\n\nApprova il piano per generare la dispensa PDF oppure modifica la richiesta per rigenerarlo.`,
+            content: `${planSummary}\n\n${tl("Rispondi «va bene» (o premi «Approva e genera») per scrivere la dispensa, oppure dimmi cosa cambiare nel piano.")}`,
             timestamp: new Date(),
             provider: availableModels.find(item => item.id === selectedModel)?.provider,
             model: selectedModel,
@@ -3264,14 +3327,14 @@ REGOLE IMPORTANTI:
         try {
           const docContent = await generateDocument(
             agentMode,
-            pendingDispensaPlan && agentMode === 'dispensa' && !isEdit
+            planApproved && agentMode === 'dispensa' && !isEdit
               ? (pendingDispensaRequest || llmContent)
               : llmContent,
             messages,
-            pendingDispensaPlan && agentMode === 'dispensa' && !isEdit ? pendingDispensaFilesContext : filesContext,
+            planApproved && agentMode === 'dispensa' && !isEdit ? pendingDispensaFilesContext : filesContext,
             isEdit,
             baseDoc,
-            pendingDispensaPlan && agentMode === 'dispensa' && !isEdit ? pendingDispensaPlan : null,
+            planApproved && agentMode === 'dispensa' && !isEdit ? pendingDispensaPlan : null,
             signal
           )
 
@@ -3285,13 +3348,14 @@ REGOLE IMPORTANTI:
             type: agentMode,
             content: parsedDocPayload ? JSON.stringify(parsedDocPayload, null, 2) : docContent,
             version: isEdit ? (baseDoc?.version ?? 0) + 1 : 1,
-            title: parsedDocPayload?.title || (isEdit && baseDoc ? baseDoc.title : agentMode === 'dispensa' && pendingDispensaPlan ? pendingDispensaPlan.title : messageContent.substring(0, 60)),
+            title: parsedDocPayload?.title || (isEdit && baseDoc ? baseDoc.title : agentMode === 'dispensa' && planApproved && pendingDispensaPlan ? pendingDispensaPlan.title : messageContent.substring(0, 60)),
             images: isEdit ? baseDoc?.images : undefined,
           }
           setActiveDoc(newDoc)
           setShowCanvas(true)
           if (agentMode === 'dispensa') {
             setPendingDispensaPlan(null)
+            setPendingDispensaConvId(null)
             setPendingDispensaRequest(null)
             setPendingDispensaFilesContext('')
           }
@@ -3616,14 +3680,19 @@ REGOLE IMPORTANTI:
 
   const lastMessage = messages[messages.length - 1]
   const avatarSpeaking = isLoading && lastMessage?.role === 'assistant' && !!lastMessage.content
+  latestRef.current = {
+    send: (text) => { void handleSend(text) },
+    openVoice: () => { void openAssistantVoice() },
+    configureAvatar: () => setSupportSettingsTab('avatar'),
+  }
   const botCompanion = activeBot && activeBot.available !== false ? (
     <BotCompanion key={activeBot.id} name={activeBot.name} appearance={activeBot.avatar_style}
-      working={isLoading && !avatarSpeaking} speaking={avatarSpeaking} cue={avatarCue} onVoice={activeBot.enable_live_voice ? () => void openAssistantVoice() : undefined}
+      working={isLoading && !avatarSpeaking} speaking={avatarSpeaking} cue={avatarCue} onVoice={activeBot.enable_live_voice ? messageHandlers.openVoice : undefined}
       voiceDisabled={voiceBusy} inquiry={activeBot.enable_inquiry} compact={isMobile || sidebarMode} voiceActive={inlineCall} voice={inlineVoice} />
   ) : !activeBot && supportSettings?.avatar_enabled ? (
     <BotCompanion key="private-support" name={companionName ?? supportName} appearance={supportSettings.avatar_style}
-      working={isLoading && !avatarSpeaking} speaking={avatarSpeaking} cue={avatarCue} onVoice={() => void openAssistantVoice()} voiceDisabled={voiceBusy}
-      onConfigure={() => setSupportSettingsTab('avatar')} compact={isMobile || sidebarMode} voiceActive={inlineCall} voice={inlineVoice} />
+      working={isLoading && !avatarSpeaking} speaking={avatarSpeaking} cue={avatarCue} onVoice={messageHandlers.openVoice} voiceDisabled={voiceBusy}
+      onConfigure={messageHandlers.configureAvatar} compact={isMobile || sidebarMode} voiceActive={inlineCall} voice={inlineVoice} />
   ) : !activeBot ? (
     <div className="relative shrink-0 pr-2">
       <Button type="button" density="icon" tone="neutral" surface="ghost" className="!h-auto !w-auto !p-0"
@@ -4398,29 +4467,17 @@ REGOLE IMPORTANTI:
                               style={msg.role === 'user' && !chatBgIsDark ? userBubbleStyle : undefined}
                             >
                               {msg.role === 'assistant' ? (
-                                <MessageContent
-                                  content={normalizeMathMarkdown(msg.content)}
-                                  onPublish={(type, data) => {
-                                    setPublishMode('published')
-                                    setPublishModal({ isOpen: true, type, data })
-                                  }}
-                                  onEdit={(type, data) => setEditorModal({ isOpen: true, type, data })}
-                                  onInput={(text) => {
-                                    void handleSend(text)
-                                  }}
+                                <MemoMessageContent
+                                  content={msg.content}
+                                  onPublish={messageHandlers.onPublish}
+                                  onEdit={messageHandlers.onEdit}
+                                  onInput={messageHandlers.onInput}
                                   toast={toast}
                                   darkMode={chatBgIsDark}
                                 />
                               ) : (
                                 <>
-                                  <MessageAttachments attachments={msg.attachments} className="mb-2" />
-                                  <MessageLinkPreviews content={msg.content} />
-                                  <ReactMarkdown
-                                    className="chat-markdown prose max-w-none prose-p:leading-relaxed prose-pre:bg-slate-800 prose-pre:text-slate-100 [&_strong]:font-semibold"
-                                    components={markdownCodeComponents()}
-                                  >
-                                    {convertEmoticons(messageTextWithoutPreviewLinks(msg.content))}
-                                  </ReactMarkdown>
+                                  <UserMessageBody content={msg.content} attachments={msg.attachments} />
                                 </>
                               )}
                               {msg.podcast && <PodcastPanel messageId={msg.id} state={msg.podcast} onUpdate={message => updatePodcastMessage(message)} />}
@@ -4612,7 +4669,7 @@ REGOLE IMPORTANTI:
                         />
                       )}
 
-                      {agentMode === 'dispensa' && pendingDispensaPlan && (
+                      {dispensaPlanActive && pendingDispensaPlan && (
                         <div className="mb-3 rounded-2xl border border-amber-200 bg-amber-50 px-3 py-3">
                           <div className="flex items-start justify-between gap-3">
                             <div>
@@ -4625,6 +4682,7 @@ REGOLE IMPORTANTI:
                               <button
                                 onClick={() => {
                                   setPendingDispensaPlan(null)
+                                  setPendingDispensaConvId(null)
                                   setPendingDispensaRequest(null)
                                   setPendingDispensaFilesContext('')
                                 }}
@@ -4637,7 +4695,7 @@ REGOLE IMPORTANTI:
                                 disabled={isLoading}
                                 className="px-2.5 py-1.5 rounded-lg bg-amber-600 text-white text-[11px] font-semibold hover:bg-amber-700 disabled:opacity-50"
                               >
-                                {tl("Approva e genera PDF")}
+                                {tl("Approva e genera")}
                               </button>
                             </div>
                           </div>
@@ -5163,6 +5221,7 @@ REGOLE IMPORTANTI:
                       authorName={teacherDisplayName}
                       onDocChange={handleCanvasDocChange}
                       onConverted={handleCanvasConverted}
+                      onBuildStudyDocument={buildStudyDocument}
                       sessions={(classesData || []).map((s: any) => ({ id: s.id, title: s.title, class_name: s.class_name }))}
                     />
                   </div>
@@ -5246,6 +5305,8 @@ REGOLE IMPORTANTI:
 
 
 // Helpers
+const MemoMessageContent = memo(MessageContent)
+
 function convertEmoticons(text: string): string {
   const emoticons: Record<string, string> = {
     ':)': '😊', ':-)': '😊', '(:': '😊',
@@ -5698,7 +5759,23 @@ function ReportConfigurator({
   )
 }
 
-function MessageContent({ content, onPublish, onEdit, onInput, toast, darkMode = false }: {
+/** User bubble body: memoised, so typing in the composer does not re-parse every message. */
+const UserMessageBody = memo(function UserMessageBody({ content, attachments }: { content: string; attachments?: Message['attachments'] }) {
+  return (
+    <>
+      <MessageAttachments attachments={attachments} className="mb-2" />
+      <MessageLinkPreviews content={content} />
+      <ReactMarkdown
+        className="chat-markdown prose max-w-none prose-p:leading-relaxed prose-pre:bg-slate-800 prose-pre:text-slate-100 [&_strong]:font-semibold"
+        components={markdownCodeComponents()}
+      >
+        {convertEmoticons(messageTextWithoutPreviewLinks(content))}
+      </ReactMarkdown>
+    </>
+  )
+})
+
+function MessageContent({ content: rawContent, onPublish, onEdit, onInput, toast, darkMode = false }: {
   content: string;
   onPublish: (type: PublishContentType, data: any) => void;
   onEdit: (type: EditableContentType, data: any) => void;
@@ -5706,7 +5783,8 @@ function MessageContent({ content, onPublish, onEdit, onInput, toast, darkMode =
   toast: any;
   darkMode?: boolean
 }) {
-  const { quiz, lessonData, presentationDocument, csv, textContent, isGenerating, generationType, sessionSelector, studentSelector, reportTypeSelector, actionMenu } = parseContentBlocks(content)
+  const content = useMemo(() => normalizeMathMarkdown(rawContent), [rawContent])
+  const { quiz, lessonData, presentationDocument, csv, textContent, isGenerating, generationType, sessionSelector, studentSelector, reportTypeSelector, actionMenu } = useMemo(() => parseContentBlocks(content), [content])
   const [fullLessonOpen, setFullLessonOpen] = useState(false)
   const { cleanContent, images } = extractBase64Images(textContent)
 

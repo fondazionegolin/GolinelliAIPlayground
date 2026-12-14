@@ -973,6 +973,77 @@ html:not(#x) :is(.ui-search, .ds-field):has(:is(input, textarea):focus-visible) 
   height: auto;
 }
 
+/* Rich document content (editor + read-only previews): code with syntax colours, formulas, coloured boxes.
+   The sheet is always paper-white, so these colours do not follow the UI theme. */
+:is(.ProseMirror, .rich-doc) code {
+  padding: 0.1em 0.35em;
+  border-radius: 0.3rem;
+  background: #f1f5f9;
+  color: #be185d;
+  font-size: 0.88em;
+}
+:is(.ProseMirror, .rich-doc) pre {
+  margin: 0.75rem 0;
+  padding: 0.85rem 1rem;
+  overflow-x: auto;
+  border: 1px solid #e2e8f0;
+  border-left: 4px solid #6366f1;
+  border-radius: 0.5rem;
+  background: #f8fafc;
+  color: #1e293b;
+  font-size: 0.85em;
+  line-height: 1.55;
+  white-space: pre;
+  tab-size: 4;
+}
+:is(.ProseMirror, .rich-doc) pre code {
+  padding: 0;
+  background: none;
+  color: inherit;
+  font-size: inherit;
+}
+:is(.ProseMirror, .rich-doc) pre :is(.hljs-keyword, .hljs-selector-tag, .hljs-built_in, .hljs-meta .hljs-keyword) { color: #7c3aed; }
+:is(.ProseMirror, .rich-doc) pre :is(.hljs-string, .hljs-regexp, .hljs-addition, .hljs-attribute .hljs-string) { color: #047857; }
+:is(.ProseMirror, .rich-doc) pre :is(.hljs-number, .hljs-literal, .hljs-symbol, .hljs-bullet) { color: #c2410c; }
+:is(.ProseMirror, .rich-doc) pre :is(.hljs-comment, .hljs-quote) { color: #64748b; font-style: italic; }
+:is(.ProseMirror, .rich-doc) pre :is(.hljs-title, .hljs-title.function_, .hljs-section) { color: #1d4ed8; }
+:is(.ProseMirror, .rich-doc) pre :is(.hljs-type, .hljs-title.class_, .hljs-class .hljs-title) { color: #b45309; }
+:is(.ProseMirror, .rich-doc) pre :is(.hljs-attr, .hljs-attribute, .hljs-variable, .hljs-template-variable, .hljs-property) { color: #0369a1; }
+:is(.ProseMirror, .rich-doc) pre :is(.hljs-params, .hljs-subst) { color: #334155; }
+:is(.ProseMirror, .rich-doc) pre :is(.hljs-tag, .hljs-name, .hljs-selector-id, .hljs-selector-class) { color: #be185d; }
+:is(.ProseMirror, .rich-doc) pre :is(.hljs-meta, .hljs-doctag) { color: #9333ea; }
+:is(.ProseMirror, .rich-doc) pre .hljs-deletion { color: #b91c1c; }
+
+:is(.ProseMirror, .rich-doc) [data-type="block-math"] {
+  margin: 0.75rem 0;
+  text-align: center;
+  overflow-x: auto;
+}
+:is(.ProseMirror, .rich-doc) blockquote {
+  margin: 0.75rem 0;
+  padding: 0.25rem 0 0.25rem 1rem;
+  border-left: 3px solid #cbd5e1;
+  color: #475569;
+}
+
+:is(.ProseMirror, .rich-doc) [data-callout] {
+  --callout-ink: #1d4ed8;
+  --callout-bg: #eff6ff;
+  margin: 0.85rem 0;
+  padding: 0.6rem 1rem;
+  border-left: 4px solid var(--callout-ink);
+  border-radius: 0.5rem;
+  background: var(--callout-bg);
+}
+:is(.ProseMirror, .rich-doc) [data-callout] > :first-child { margin-top: 0; }
+:is(.ProseMirror, .rich-doc) [data-callout] > :last-child { margin-bottom: 0; }
+:is(.ProseMirror, .rich-doc) [data-callout] > p:first-child > strong:first-child { color: var(--callout-ink); }
+:is(.ProseMirror, .rich-doc) [data-callout="tip"] { --callout-ink: #047857; --callout-bg: #ecfdf5; }
+:is(.ProseMirror, .rich-doc) [data-callout="warning"] { --callout-ink: #b45309; --callout-bg: #fffbeb; }
+:is(.ProseMirror, .rich-doc) [data-callout="definition"] { --callout-ink: #6d28d9; --callout-bg: #f5f3ff; }
+:is(.ProseMirror, .rich-doc) [data-callout="example"] { --callout-ink: #0f766e; --callout-bg: #f0fdfa; }
+:is(.ProseMirror, .rich-doc) [data-callout="exercise"] { --callout-ink: #be185d; --callout-bg: #fdf2f8; }
+
 /* ── Code / agent blocks: Hasklig with programming ligatures ─────────────── */
 @layer utilities {
   .font-code,

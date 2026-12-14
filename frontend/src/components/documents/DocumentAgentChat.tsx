@@ -9,6 +9,8 @@ import { useServerHealth } from '@/components/ServerHealthIndicator'
 import type { FormatOperation } from '@/lib/documentFormatOps'
 import { PLACEMENT_LABEL, type WritePlacement, type WriteSpec } from '@/lib/documentWriting'
 import { sanitizeDocumentHtml } from '@/lib/sanitizeDocumentHtml'
+import { normalizeRichDocumentHtml, renderRichDocumentPreview } from '@/lib/richDocument'
+import 'katex/dist/katex.min.css'
 import { SlideProposalPreview } from '@/components/documents/SlideProposalPreview'
 import { slideProposalPairs, type SlidePair } from '@/lib/slideProposalPreview'
 import { tl } from '@/i18n/tl'
@@ -665,8 +667,8 @@ export default function DocumentAgentChat({ context, selectionContext, presentat
                       <span className="shrink-0">{String(message.proposal.words)} parole</span>
                     </div>
                     <div
-                      className="max-h-72 overflow-y-auto px-3 py-2.5 text-[12px] leading-5 text-slate-800 [&_blockquote]:border-l-2 [&_blockquote]:pl-2 [&_h2]:mb-1 [&_h2]:mt-2 [&_h2]:text-[13px] [&_h2]:font-semibold [&_h3]:mb-1 [&_h3]:mt-2 [&_h3]:font-semibold [&_li]:ml-4 [&_ol]:list-decimal [&_p]:mb-2 [&_ul]:list-disc"
-                      dangerouslySetInnerHTML={{ __html: sanitizeDocumentHtml(String(message.proposal.html || '')) }}
+                      className="rich-doc max-h-72 overflow-y-auto px-3 py-2.5 text-[12px] leading-5 text-slate-800 [&_h2]:mb-1 [&_h2]:mt-2 [&_h2]:text-[13px] [&_h2]:font-semibold [&_h3]:mb-1 [&_h3]:mt-2 [&_h3]:font-semibold [&_li]:ml-4 [&_ol]:list-decimal [&_p]:mb-2 [&_ul]:list-disc"
+                      dangerouslySetInnerHTML={{ __html: renderRichDocumentPreview(sanitizeDocumentHtml(normalizeRichDocumentHtml(String(message.proposal.html || '')))) }}
                     />
                     {message.beforePreview && message.proposal.placement === 'replace_selection' && (
                       <details className="border-t border-slate-100 px-3 py-1.5 text-[11px] text-slate-500">

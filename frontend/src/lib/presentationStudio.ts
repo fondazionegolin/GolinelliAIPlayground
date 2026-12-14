@@ -256,7 +256,7 @@ export class OutlineStreamError extends Error {
   constructor(message: string, readonly status?: number) { super(message) }
 }
 
-const streamHeaders = (): Record<string, string> => {
+export const streamHeaders = (): Record<string, string> => {
   let bearer: Record<string, string> = {}
   try {
     const token = JSON.parse(localStorage.getItem('eduai-auth') || 'null')?.state?.accessToken

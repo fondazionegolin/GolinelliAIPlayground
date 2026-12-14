@@ -24,6 +24,11 @@
   border-radius: 50%;
   background: var(--ds-avatar-bubble);
   box-shadow: var(--ds-shadow-1);
+  transition: transform 200ms ease;
+}
+
+.bot-companion-attentive .bot-companion-bubble:not(.bot-companion-bubble-docked) {
+  transform: translateY(-50%) scale(1.08);
 }
 
 .bot-companion-trigger {
@@ -67,6 +72,10 @@
   top: auto;
   transform: none;
   flex: none;
+}
+
+.bot-companion-header-avatar.bot-companion-attentive .bot-companion-bubble:not(.bot-companion-bubble-docked) {
+  transform: scale(1.08);
 }
 
 .bot-companion-header-avatar .bot-companion-trigger:focus-visible {
@@ -158,6 +167,17 @@
   transform: translateX(-50%);
 }
 
+.bot-companion-hover-pill {
+  top: calc(50% + var(--bot-companion-offset) + var(--bot-companion-size) / 2 - 0.25rem);
+  bottom: auto;
+  visibility: hidden;
+  opacity: 0;
+  transition: opacity 150ms ease, visibility 150ms;
+}
+
+.bot-companion-header-avatar .bot-companion-hover-pill { top: calc(100% - 0.25rem); }
+.bot-companion-attentive .bot-companion-hover-pill { visibility: visible; opacity: 1; }
+
 .bot-companion-pill-actions {
   display: flex;
   gap: 0.25rem;
@@ -175,6 +195,8 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .bot-companion-bubble,
+  .bot-companion-hover-pill,
   .bot-companion-pill-actions {
     transition: none;
   }

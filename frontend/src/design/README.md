@@ -1,8 +1,12 @@
 # Design System
 
+Nella chat di classe, le notifiche dei materiali pubblicati e le card dei progetti Vibe Lab condivisi usano il colore tenue del rispettivo tipo di contenuto, anche nei temi chiaro e scuro. Le altre notifiche mantengono la superficie neutra (`ChatSidebar.tsx`, token `--ds-kind-*`).
+
 This folder is the single source of truth for product UI.
 
 ## Approved product styling
+
+La mascotte nella bolla reagisce al passaggio del puntatore o al focus ingrandendosi leggermente e assumendo la posa di ascolto quando è libera; sotto compare una pillola con il solo pulsante per avviare Voce live, se disponibile. La chiamata parte solo premendo il pulsante. Le preferenze di pausa e movimento ridotto restano valide. Il clic sulla mascotte mantiene la vista ingrandita e i suoi controlli. Implementazione: `components/teacherbots/BotCompanion.tsx` e `bot-companion.css`.
 
 The following choices were explicitly approved by the product owner. Preserve them for future UI work; change these shared tokens and components only when the owner requests a different style.
 

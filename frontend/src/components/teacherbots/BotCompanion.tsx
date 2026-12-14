@@ -1,8 +1,8 @@
-import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from 'react'
+import { memo, useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { motion } from 'framer-motion'
 import { IconButton } from '@/design'
-import { Mic, Pause, Phone, PhoneOff, Play, Square, X } from '@/components/icons'
+import { Mic, MicOff, Pause, Phone, PhoneOff, Play, Square, X } from '@/components/icons'
 import type { InlineVoiceState } from '@/components/student/RealtimeInterrogationPanel'
 import { tl } from '@/i18n/tl'
 import type { BotAvatarStyle } from '@/lib/botAvatar'
@@ -52,7 +52,8 @@ function keepOnPage(bounds: Bounds): Bounds {
   }
 }
 
-export function BotCompanion({ name, appearance, working, speaking = false, cue = null, onVoice, onConfigure, voiceDisabled, inquiry, compact = false, voiceActive = false, voice = null }: {
+/** Memoised: the chat around it re-renders on every key typed, the 3D companion only when its own props change. */
+export const BotCompanion = memo(function BotCompanion({ name, appearance, working, speaking = false, cue = null, onVoice, onConfigure, voiceDisabled, inquiry, compact = false, voiceActive = false, voice = null }: {
   name: string
   appearance?: BotAvatarStyle | null
   working: boolean
@@ -77,6 +78,7 @@ export function BotCompanion({ name, appearance, working, speaking = false, cue 
   const [dragging, setDragging] = useState(false)
   const [transitioning, setTransitioning] = useState(false)
   const [paused, setPaused] = useState(false)
+  const [attentive, setAttentive] = useState(false)
   const [reduced, setReduced] = useState(() => window.matchMedia('(prefers-reduced-motion: reduce)').matches)
   const [step, setStep] = useState(0)
   const [visible, setVisible] = useState(true)
@@ -123,11 +125,15 @@ export function BotCompanion({ name, appearance, working, speaking = false, cue 
     return () => window.removeEventListener('resize', onResize)
   }, [])
 
-  const activity = voiceActive || paused || reduced || speaking ? null : working ? 'computer' : AVATAR_ACTIVITIES[step]
+  const attentionPose = attentive && !floating && !voiceActive && !working && !speaking && !paused
+  const activity = voiceActive || paused || reduced || speaking || attentionPose ? null : working ? 'computer' : AVATAR_ACTIVITIES[step]
   const lipSync = voiceActive ? voice?.lipSync ?? null : speaking && !paused ? babble : null
-  const pose = voiceActive ? voice?.turn === 'recording' ? 'listening' : voice?.progress === 'speaking' ? 'speaking' : voice?.turn === 'responding' ? 'thinking' : 'idle' : speaking ? 'speaking' : working ? 'thinking' : 'idle'
+  const pose = voiceActive ? voice?.turn === 'recording' ? 'listening' : voice?.progress === 'speaking' ? 'speaking' : voice?.turn === 'responding' ? 'thinking' : 'idle' : speaking ? 'speaking' : working ? 'thinking' : attentionPose ? 'listening' : 'idle'
   const label = tl('Mascotte di {0}', name)
   const voiceLabel = tl(inquiry ? 'Avvia intervista vocale' : 'Avvia Voce live')
+  const micLabel = tl(voice?.micMuted != null
+    ? (voice.micMuted ? 'Attiva microfono' : 'Silenzia microfono')
+    : (voice?.turn === 'recording' ? 'Invia la registrazione' : voice?.turn === 'responding' ? 'Interrompi e parla' : 'Parla'))
   const status = tl(speaking ? 'Sta rispondendo' : working ? 'Prepara la risposta' : activity ? captions[activity] : 'Pronto a conversare')
   const isFloating = Boolean(floating && (visible || voiceActive))
 
@@ -181,12 +187,20 @@ export function BotCompanion({ name, appearance, working, speaking = false, cue 
     setDragging(false)
   }
 
-  return <div className={`bot-companion${compact ? ' bot-companion-compact' : ''}${onConfigure ? ' bot-companion-header-avatar' : ''}`}>
+  return <div className={`bot-companion${compact ? ' bot-companion-compact' : ''}${onConfigure ? ' bot-companion-header-avatar' : ''}${attentive && !isFloating ? ' bot-companion-attentive' : ''}`}
+    onPointerEnter={event => { if (event.pointerType !== 'touch') setAttentive(true) }}
+    onPointerLeave={() => setAttentive(false)}
+    onFocus={() => setAttentive(true)}
+    onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setAttentive(false) }}>
     <div ref={bubble} className={`bot-companion-bubble${isFloating ? ' bot-companion-bubble-docked' : ''}`}>
       <button ref={trigger} type="button" className="bot-companion-trigger" aria-label={onConfigure ? tl('Ingrandisci la mascotte') : label}
         title={tl('Ingrandisci la mascotte')} aria-expanded={isFloating} disabled={isFloating} onClick={expand} />
     </div>
-    {createPortal(<BotAvatar appearance={appearance} pose={pose} activity={activity} cue={voiceActive ? (voice?.turn === 'recording' ? null : voice?.cue) : cue} analyser={voiceActive ? voice?.analyser : null} lipSync={lipSync} autoFace paused={transitioning || (!voiceActive && paused)} compact className="bot-companion-floating-avatar h-full w-full" />, avatarHost)}
+    {!isFloating && onVoice && <div className="bot-companion-hover-pill bot-companion-pill ds-popover" role="toolbar" aria-label={tl('Controlli della mascotte')}>
+      <IconButton type="button" size="sm" tone="neutral" surface="solid" className="bot-voice-control bot-voice-mic-ready"
+        aria-label={voiceLabel} title={voiceLabel} disabled={voiceDisabled} tabIndex={attentive ? 0 : -1} onClick={onVoice}><Phone /></IconButton>
+    </div>}
+    {createPortal(<BotAvatar appearance={appearance} pose={pose} activity={activity} cue={voiceActive ? (voice?.turn === 'recording' ? null : voice?.cue) : attentionPose ? null : cue} analyser={voiceActive ? voice?.analyser : null} lipSync={lipSync} autoFace paused={transitioning || (!voiceActive && paused)} compact className="bot-companion-floating-avatar h-full w-full" />, avatarHost)}
     {floating && (visible || voiceActive) && createPortal(
       <motion.div
         className="bot-companion-floating"
@@ -241,9 +255,9 @@ export function BotCompanion({ name, appearance, working, speaking = false, cue 
                 <IconButton type="button" size="sm" tone="neutral" surface="solid"
                   className={`bot-voice-control bot-voice-mic ${voice?.turn === 'responding' && (voice.progress === 'speaking' || voice.progress === null) ? 'bot-voice-mic-speaking' : 'bot-voice-mic-ready'}`}
                   disabled={!voice || voice.phase !== 'live'}
-                  aria-label={tl(voice?.turn === 'recording' ? 'Invia la registrazione' : voice?.turn === 'responding' ? 'Interrompi e parla' : 'Parla')}
-                  title={tl(voice?.turn === 'recording' ? 'Invia la registrazione' : voice?.turn === 'responding' ? 'Interrompi e parla' : 'Parla')}
-                  onClick={() => voice?.toggleTalk()}>{voice?.turn === 'recording' ? <Square /> : <Mic />}</IconButton>
+                  aria-label={micLabel} title={micLabel} onClick={() => voice?.toggleTalk()}>
+                  {voice?.micMuted ? <MicOff /> : voice?.micMuted == null && voice?.turn === 'recording' ? <Square /> : <Mic />}
+                </IconButton>
                 {voice?.audioBlocked && <IconButton type="button" size="sm" tone="neutral" surface="ghost" aria-label={tl('Attiva audio')} title={tl('Attiva audio')} onClick={voice.unlockAudio}><Play /></IconButton>}
                 <IconButton type="button" size="sm" tone="neutral" surface="solid" className="bot-voice-control bot-voice-hangup" aria-label={tl('Termina chiamata')} title={tl('Termina chiamata')} onClick={() => voice?.end()}><PhoneOff /></IconButton>
               </> : <>
@@ -262,4 +276,4 @@ export function BotCompanion({ name, appearance, working, speaking = false, cue 
         </>}
       </motion.div>, bubble.current?.closest('[data-app-overlay-root]') ?? document.body)}
   </div>
-}
+})

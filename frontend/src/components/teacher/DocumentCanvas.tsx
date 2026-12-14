@@ -1,6 +1,6 @@
 import { buildBrochureHtml, buildBrochureHtmlFromPayload } from './brochureTemplate'
 import { useState, useCallback, useEffect, useMemo, useRef, type ReactNode } from 'react'
-import { X, Layout, FileText, GripVertical, Share2, Check, Download, Loader2, BarChart2, Maximize2, Minimize2, ImagePlus, Presentation, FileCode2, FileDown, FileEdit, Send, ChevronDown } from '@/components/icons'
+import { X, Layout, FileText, GripVertical, Share2, Check, Download, Loader2, BarChart2, Maximize2, Minimize2, Presentation, FileCode2, FileDown, FileEdit, Send, ChevronDown } from '@/components/icons'
 import { Button } from '@/components/ui/button'
 import { useToast } from '@/components/ui/use-toast'
 import { ToastAction } from '@/components/ui/toast'
@@ -9,10 +9,9 @@ import { InteractiveHtmlFrame } from '@/components/documents/InteractiveHtmlFram
 import { chatApi, filesApi, llmApi, teacherApi } from '@/lib/api'
 import { generatedDocAgentSource, generatedDocToDocumentHtml, printableHtml, safeFileName } from '@/lib/generatedDocConvert'
 import type { ResearchAgent, ResearchRound } from '@/components/teacher/ResearchPanel'
-import { buildReportHtml, parseBrochurePayload, parseDispensaPayload, parseReportPayload } from '@/components/teacher/reportTemplates'
+import { buildReportHtml, parseDispensaPayload } from '@/components/teacher/reportTemplates'
 import { tl } from '@/i18n/tl'
 import { DOC_MARKDOWN_CSS, mdBlock, mdInline, resolveDocImages, withMarkdownFixup, type DocImage } from '@/lib/docMarkdown'
-import DocImagePanel from '@/components/teacher/DocImagePanel'
 import SessionTargetDialog from '@/components/teacher/SessionTargetDialog'
 import { readTeacherCurrentSession } from '@/lib/teacherCurrentSession'
 
@@ -49,6 +48,8 @@ interface DocumentCanvasProps {
   onDocChange?: (doc: GeneratedDoc) => void
   /** A copy was saved in Documenti as an editable document or slide deck (the chat can show a card for it). */
   onConverted?: (result: ConvertedDoc) => void
+  /** Writes a study handout (dispensa) from the page's content and saves it in Documenti. */
+  onBuildStudyDocument?: (source: { title: string; html: string }) => Promise<ConvertedDoc>
 }
 
 export interface ConvertedDoc {
@@ -389,12 +390,11 @@ function extractSections(raw: string): string {
 
 // ─── Component ────────────────────────────────────────────────────────────────
 
-export default function DocumentCanvas({ doc, onClose, sessions = [], authorName, onDocChange, onConverted }: DocumentCanvasProps) {
+export default function DocumentCanvas({ doc, onClose, sessions = [], authorName, onConverted, onBuildStudyDocument }: DocumentCanvasProps) {
   const { toast } = useToast()
   const navigate = useNavigate()
   const rootRef = useRef<HTMLDivElement>(null)
   const [fullscreen, setFullscreen] = useState(false)
-  const [showImages, setShowImages] = useState(false)
 
   // Native Fullscreen API: keeps the iframe mounted (no reload of the interactive page) and ignores transformed ancestors.
   useEffect(() => {
@@ -412,7 +412,6 @@ export default function DocumentCanvas({ doc, onClose, sessions = [], authorName
   }, [toast])
   const previewRef = useRef<HTMLIFrameElement>(null)
   const [exportingPdf, setExportingPdf] = useState(false)
-  const [showSource, setShowSource] = useState(false)
   const [openMenu, setOpenMenu] = useState<MenuId>(null)
   const [converting, setConverting] = useState<ConvertedDoc['kind'] | null>(null)
   const toggleMenu = (menu: Exclude<MenuId, null>) => setOpenMenu(current => current === menu ? null : menu)
@@ -453,20 +452,6 @@ export default function DocumentCanvas({ doc, onClose, sessions = [], authorName
     const withMd = doc.type === 'html_page' || doc.type === 'dispensa' ? withMarkdownFixup(baseHtml) : baseHtml
     return resolveDocImages(withMd, doc.images)
   }, [baseHtml, doc.images, doc.type])
-
-  // Raw content for source view (sections only)
-  const sourceContent = useMemo(() => {
-    if (doc.type === 'report') {
-      const parsed = parseReportPayload(doc.content)
-      return parsed ? JSON.stringify(parsed, null, 2) : doc.content
-    }
-    if (doc.type === 'brochure') {
-      const parsed = parseBrochurePayload(doc.content)
-      return parsed ? JSON.stringify(parsed, null, 2) : extractSections(doc.content)
-    }
-    const parsed = parseDispensaPayload(doc.content)
-    return parsed ? JSON.stringify(parsed, null, 2) : extractSections(doc.content)
-  }, [doc])
 
   // Interactive pages are titled after the request that made them («genera una pagina…»): their own <title> reads better.
   const docTitle = useMemo(() => {
@@ -521,7 +506,10 @@ export default function DocumentCanvas({ doc, onClose, sessions = [], authorName
     const title = docTitle || docKindLabel
     try {
       let result: ConvertedDoc
-      if (kind === 'document') {
+      if (kind === 'document' && doc.type !== 'dispensa' && onBuildStudyDocument) {
+        // A page or brochure becomes a study handout written from its content, not a dump of its interface.
+        result = await onBuildStudyDocument({ title, html: renderedHtml })
+      } else if (kind === 'document') {
         const response = await teacherApi.createDocumentDraft({
           title, doc_type: 'document',
           content_json: JSON.stringify({ type: 'document_v1', htmlContent: generatedDocToDocumentHtml(renderedHtml, title) }),
@@ -531,9 +519,10 @@ export default function DocumentCanvas({ doc, onClose, sessions = [], authorName
         const material = generatedDocAgentSource(renderedHtml)
         const response = await llmApi.presentationAgent({
           prompt: [
-            tl("Trasforma questo materiale didattico in una presentazione completa per la classe, da proiettare e studiare."),
-            tl("Requisiti: 8-14 slide. Copertina con titolo e sottotitolo; slide «Di cosa parliamo» con gli obiettivi; una slide per ogni concetto o evento chiave con titolo informativo e 3-5 punti concreti (date, nomi, cause, conseguenze, esempi); una linea del tempo o uno schema se il tema ha una sequenza; una slide di sintesi con i punti chiave; una slide finale con 2-3 domande o un esercizio."),
-            tl("Usa solo i contenuti forniti, senza inventare fatti. Testi brevi ma completi: ogni slide deve stare in piedi da sola."),
+            tl("Crea una presentazione di RIPASSO della lezione: deve permettere a uno studente che l'ha persa, o che deve ripassarla, di ritrovare in poco tempo tutto quello che serve."),
+            tl("Il materiale qui sotto è una pagina interattiva o un documento: NON descrivere la pagina, i pulsanti, le attività o la sua struttura. Ricostruisci il contenuto della lezione e riorganizzalo per il ripasso."),
+            tl("Struttura (10-14 slide): copertina con titolo e sottotitolo; «In breve: cosa devi sapere» (3-5 punti); mappa della lezione; una slide per ogni tema o evento chiave con titolo informativo e 3-5 punti concreti (date, nomi, cause, conseguenze, esempi); linea del tempo o schema se il tema ha una sequenza; parole e concetti chiave con definizione breve; errori o confusioni da evitare; 3 domande di autoverifica e una slide con le risposte."),
+            tl("Usa solo i fatti presenti nel materiale, senza inventare. Testi brevi ma completi: ogni slide deve stare in piedi da sola, anche senza il docente."),
             '',
             tl("TITOLO: {0}", title),
             '',
@@ -663,38 +652,23 @@ export default function DocumentCanvas({ doc, onClose, sessions = [], authorName
                 v{doc.version}
               </span>
             </div>
-            <div className="text-[10px] text-slate-400">
+            <div className="text-[10px] text-slate-400 truncate">
               {isReport ? tl("Dashboard HTML interattiva") : (isDispensa ? tl("Dispensa HTML interattiva") : tl("Brochure HTML interattiva"))}
             </div>
           </div>
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
-          <button
-            onClick={() => setShowSource(v => !v)}
-            className={`${TOOLBAR_PILL} ${showSource ? TOOLBAR_PILL_ACTIVE : TOOLBAR_PILL_INACTIVE}`}
-          >
-            {showSource ? 'Anteprima' : tl("Sorgente")}
-          </button>
-
-          {onDocChange && (doc.type === 'html_page' || doc.type === 'dispensa') && (
-            <button
-              onClick={() => setShowImages(v => !v)}
-              className={`${TOOLBAR_PILL} ${showImages ? TOOLBAR_PILL_ACTIVE : TOOLBAR_PILL_INACTIVE}`}
-              aria-pressed={showImages}
-            >
-              <ImagePlus className="h-3.5 w-3.5" />{tl("Immagini")}{doc.images?.length ? ` · ${doc.images.length}` : ''}
-            </button>
-          )}
-
           <div className="relative" data-canvas-menu>
             <button
               onClick={() => toggleMenu('download')}
               disabled={exportingPdf}
               aria-expanded={openMenu === 'download'}
-              className={`${TOOLBAR_PILL} ${openMenu === 'download' ? TOOLBAR_PILL_ACTIVE : TOOLBAR_PILL_INACTIVE}`}
+              aria-label={tl("Scarica")}
+              title={tl("Scarica")}
+              className={`${TOOLBAR_PILL} ${openMenu === 'download' ? TOOLBAR_PILL_ACTIVE : TOOLBAR_PILL_INACTIVE} !px-2`}
             >
-              {exportingPdf ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}{tl("Scarica")}<ChevronDown className="h-3 w-3 opacity-60" />
+              {exportingPdf ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
             </button>
             {openMenu === 'download' && (
               <CanvasMenu>
@@ -713,13 +687,15 @@ export default function DocumentCanvas({ doc, onClose, sessions = [], authorName
                 className={`${TOOLBAR_PILL} ${openMenu === 'convert' ? TOOLBAR_PILL_ACTIVE : TOOLBAR_PILL_INACTIVE}`}
               >
                 {converting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <FileEdit className="h-3.5 w-3.5" />}
-                {converting === 'presentation' ? tl("Creo le slide…") : converting ? tl("Converto…") : tl("Converti")}
+                {converting === 'presentation' ? tl("Creo le slide…") : converting ? tl("Scrivo la dispensa…") : tl("Converti")}
                 {!converting && <ChevronDown className="h-3 w-3 opacity-60" />}
               </button>
               {openMenu === 'convert' && (
                 <CanvasMenu>
-                  <CanvasMenuItem icon={FileText} label={tl("Documento modificabile")} hint={tl("Copia di testo nei Documenti, da rivedere e impaginare")} onClick={() => void convert('document')} />
-                  <CanvasMenuItem icon={Presentation} label={tl("Presentazione")} hint={tl("Slide generate dai contenuti, modificabili in Presentazioni")} onClick={() => void convert('presentation')} />
+                  {doc.type === 'dispensa' || !onBuildStudyDocument
+                    ? <CanvasMenuItem icon={FileText} label={tl("Documento modificabile")} hint={tl("Copia di testo nei Documenti, da rivedere e impaginare")} onClick={() => void convert('document')} />
+                    : <CanvasMenuItem icon={FileText} label={tl("Dispensa di studio")} hint={tl("La lezione ampliata e scritta per studiare: spiegazioni, approfondimenti, esercizi. Modificabile nei Documenti")} onClick={() => void convert('document')} />}
+                  <CanvasMenuItem icon={Presentation} label={tl("Presentazione di ripasso")} hint={tl("Slide per ritrovare in fretta i punti chiave, anche per chi ha perso la lezione")} onClick={() => void convert('presentation')} />
                 </CanvasMenu>
               )}
             </div>
@@ -784,25 +760,13 @@ export default function DocumentCanvas({ doc, onClose, sessions = [], authorName
 
       {/* Content */}
       <div className="flex-1 overflow-auto">
-        {showSource ? (
-          <div className="h-full overflow-auto bg-[#1e1e2e] p-4">
-            <pre className="text-xs text-green-300 font-mono whitespace-pre-wrap leading-relaxed">
-              {sourceContent}
-            </pre>
-          </div>
-        ) : (
-          <InteractiveHtmlFrame
-            ref={previewRef}
-            srcDoc={renderedHtml}
-            className="w-full h-full border-0 bg-white"
-            title={isReport ? 'Report Preview' : (isDispensa ? tl("Dispensa HTML Preview") : 'Brochure HTML Preview')}
-          />
-        )}
+        <InteractiveHtmlFrame
+          ref={previewRef}
+          srcDoc={renderedHtml}
+          className="w-full h-full border-0 bg-white"
+          title={isReport ? 'Report Preview' : (isDispensa ? tl("Dispensa HTML Preview") : 'Brochure HTML Preview')}
+        />
       </div>
-
-      {showImages && onDocChange && (
-        <DocImagePanel doc={doc} onChange={onDocChange} onClose={() => setShowImages(false)} />
-      )}
 
       <div className="px-4 py-2 bg-white border-t border-slate-100 shrink-0">
         <p className="text-[10px] text-slate-400 text-center">

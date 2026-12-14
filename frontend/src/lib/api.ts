@@ -1320,10 +1320,10 @@ export const toyLmApi = {
 export const llmApi = {
   getProfiles: () => api.get('/llm/profiles'),
   getChatbotProfiles: () => api.get('/llm/chatbot-profiles'),
-  createRealtimeSupportChatSession: (language: string, history: Array<{ role: 'user' | 'assistant'; content: string }>) =>
+  createRealtimeSupportChatSession: (language: string, history: Array<{ role: 'user' | 'assistant'; content: string }>, automaticTurns: boolean) =>
     api.post<{ value: string; model: string; expires_at?: number | string | null; voice_engine?: 'openai' | 'elevenlabs' }>(
       '/llm/realtime/support-chat-session',
-      { language, history }
+      { language, history, automatic_turns: automaticTurns }
     ),
   synthesizeSupportSpeech: (text: string, language: string) =>
     api.post<{ audio: string; mime: string; visemes: Array<[number, number, string]> }>(

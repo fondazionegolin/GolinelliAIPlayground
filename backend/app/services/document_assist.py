@@ -32,7 +32,7 @@ _DOC_TAGS = {
     "table", "thead", "tbody", "tfoot", "tr", "th", "td", "colgroup", "col", "div",
 }
 _DOC_ATTRIBUTES = {
-    "*": {"style", "class", "data-type", "data-latex", "data-page-break"},
+    "*": {"style", "class", "data-type", "data-latex", "data-page-break", "data-callout"},
     "a": {"href", "title", "target"},
     "img": {"src", "alt", "title", "width", "height"},
     "td": {"colspan", "rowspan", "colwidth"},
@@ -186,7 +186,8 @@ async def edit_chunks(
     format_rule = (
         "Restituisci SOLO l'HTML del frammento (stessi tag e struttura, stili inline compresi, salvo ciò che "
         "l'istruzione chiede di cambiare). Conserva intatti attributi, tabelle, immagini (src con segnaposto "
-        "__IMG_n__), formule e link. Non aggiungere <html>/<body>, commenti o Markdown."
+        "__IMG_n__), formule (data-latex), blocchi di codice, box (data-callout) e link. Non aggiungere <html>/<body>, "
+        "commenti o Markdown. Se l'istruzione chiede formattazione nuova usa solo questo vocabolario:\n" + RICH_HTML_RULES
         if mode == "html"
         else "Restituisci SOLO il testo sostitutivo, senza virgolette, commenti o Markdown, mantenendo gli a capo."
     )
@@ -369,6 +370,28 @@ def sanitize_write_spec(raw: Any, *, has_selection: bool) -> dict:
 
 # --- Writing ("vibe writing") --------------------------------------------------------------------
 
+# The formatting the Documents editor renders natively. Every writer/editor prompt uses the same vocabulary, so what the
+# model produces becomes real code blocks, KaTeX formulas, coloured boxes and tables in the editor (not plain text).
+RICH_HTML_RULES = """Formattazione disponibile (HTML che l'editor rende nativamente: usala quando serve al contenuto, senza esagerare)
+- Struttura: <h2>/<h3>/<h4> (mai <h1>), <p>, <ul>/<ol>/<li> (anche annidati), <hr> tra parti nettamente diverse.
+- Enfasi: <strong>, <em>, <u>, <s>; colore del testo <span style="color:#1d4ed8">…</span> per termini chiave (pochi colori coerenti:
+  blu #1d4ed8, verde #047857, rosso #b91c1c, viola #6d28d9, arancio #c2410c); evidenziatore <mark style="background-color:#fef08a">…</mark>.
+- Codice: nel testo <code>nome</code>; blocchi <pre><code class="language-python">…</code></pre> (language-python, language-javascript,
+  language-html, language-css, language-java, language-c, language-cpp, language-sql, language-bash, language-json, …). Dentro il codice
+  escapa &lt; &gt; &amp;, mantieni a capo e rientri reali, niente tag di formattazione. Ogni esempio di programmazione va in un blocco di codice.
+- Formule (LaTeX, rese con KaTeX): nel testo <span data-type="inline-math" data-latex="x^2+1"></span>; formule in evidenza su una riga propria
+  <div data-type="block-math" data-latex="\\frac{-b\\pm\\sqrt{b^2-4ac}}{2a}"></div>. Mai $…$ o \\(…\\) nel testo: sempre questi elementi.
+  Nell'attributo data-latex scrivi LaTeX normale (un solo backslash per comando, es. \\frac, \\sqrt, \\alpha), usa &quot; per eventuali virgolette.
+- Box colorati: <div data-callout="KIND"><p><strong>Titolo</strong></p><p>…</p></div> con KIND tra info (nota, approfondimento),
+  tip (suggerimento, trucco), warning (attenzione, errore comune), definition (definizione, regola), example (esempio svolto),
+  exercise (esercizio; la soluzione dopo, in un box example o in un paragrafo «Soluzione»). Dentro un box: paragrafi, elenchi, codice, formule.
+- Tabelle: <table><thead><tr><th>…</th></tr></thead><tbody><tr><td>…</td></tr></tbody></table>; celle evidenziate con
+  <td style="background-color:#eff6ff">.
+- Citazioni testuali: <blockquote><p>…</p></blockquote>.
+Per documenti tecnici o didattici (programmazione, matematica, fisica, chimica) codice, formule, box ed esempi sono ATTESI: un manuale di
+programmazione senza blocchi di codice o una dispensa di matematica senza formule sono incompleti. In un testo didattico di più sezioni
+metti in box le definizioni, i suggerimenti, gli errori comuni e gli esercizi: rendono la pagina leggibile a colpo d'occhio."""
+
 WRITE_SYSTEM_PROMPT = """Sei Document Builder, co-autore di un editor di testi didattico. Scrivi testo PRONTO DA INSERIRE nel documento dell'utente.
 
 Regole di scrittura
@@ -376,8 +399,10 @@ Regole di scrittura
 - Collega il nuovo testo a quello che c'è prima e dopo: niente ripetizioni di ciò che è già scritto, niente ripartenze («In questo documento…») se non servono, transizioni naturali.
 - Sviluppa davvero: concetti, spiegazioni, esempi concreti, collegamenti, non frasi generiche. Rispetta la lunghezza obiettivo (±15%).
 - Non inventare dati precisi, date, statistiche, citazioni o fonti che non sono nel documento: se servono, resta generale o formula in modo prudente.
-- Output SOLO HTML pulito: <p>, <h2>/<h3> (mai <h1>; il livello sotto l'ultimo titolo che precede), <ul>/<ol>/<li>, <strong>, <em>, <u>, <blockquote>. Nessun Markdown, nessun blocco di codice, nessun commento o meta-testo («Ecco…»), nessun segnaposto.
-- Mantieni la struttura del documento: se il testo esistente è fatto di paragrafi, non introdurre elenchi puntati a caso; usa sottotitoli solo se il documento ne ha o se la parte è lunga."""
+- Output SOLO HTML (vedi sotto; titoli al livello sotto l'ultimo titolo che precede). Nessun Markdown (niente **, #, ``` o $), nessun commento o meta-testo («Ecco…»), nessun segnaposto, niente <html>/<body>/<style>/<script>.
+- Mantieni la struttura del documento: se il testo esistente è fatto di paragrafi, non introdurre elenchi puntati a caso; usa sottotitoli solo se il documento ne ha o se la parte è lunga.
+
+""" + RICH_HTML_RULES
 
 _OUTLINE_PROMPT = """Pianifica le sezioni di un testo da scrivere. Rispondi SOLO con JSON valido:
 {"sections":[{"heading":"titolo sezione","points":["punto chiave 1","punto chiave 2"],"subsections":["sottotitolo facoltativo"],"words":N}]}
@@ -474,7 +499,8 @@ async def write_text(
     )
 
     async def call(prompt: str, max_words: int, system: str = WRITE_SYSTEM_PROMPT, temperature: float = 0.6) -> str:
-        max_tokens = min(16000, int(max_words * 2.4) + 600)
+        # Rich markup (code, formulas, coloured spans, boxes) costs tokens that are not words.
+        max_tokens = min(16000, int(max_words * 3.2) + 800)
         response = await generate(
             messages=[{"role": "user", "content": prompt}],
             system_prompt=system,
@@ -623,3 +649,151 @@ def sanitize_analysis(raw: Any) -> dict:
         "suggestions": strings("suggestions", 4, 160),
         "operations": sanitize_operations(data.get("operations")),
     }
+
+
+# --- Whole-document generation (chat hand-off → Documenti) --------------------------------------
+# The chat hands a request over («scrivimi un documento: guida Python per principianti»): the document is
+# planned, then its sections are written in parallel and streamed IN ORDER into the editor as they are ready.
+# Text already written in the chat travels as reference material: it is rewritten into a real document,
+# never pasted verbatim.
+
+GENERATE_OUTLINE_PROMPT = """Sei Document Builder. Progetta un documento NUOVO da scrivere nell'editor di testi di una piattaforma didattica.
+Rispondi SOLO con JSON valido:
+{"title":"titolo del documento","subtitle":"sottotitolo breve o stringa vuota","audience":"destinatari e livello",
+ "total_words":N,"sections":[{"heading":"titolo sezione","points":["contenuto da trattare",...],"subsections":["sottotitolo facoltativo"],"words":N,
+ "elements":["code"|"formula"|"table"|"callout"|"exercise"|"example"]}]}
+Regole:
+- Rispetta argomento, destinatari, lunghezza e vincoli della richiesta. «piccolo/breve» ≈ 900-1500 parole; senza indicazioni 1800-2500;
+  «completo/approfondito» 3000-4500; N pagine ≈ 450 parole a pagina (massimo 7000).
+- Da 3 a 12 sezioni, una ogni 300-600 parole; nessuna sovrapposizione tra sezioni; la somma di "words" ≈ total_words.
+- Se c'è MATERIALE DI RIFERIMENTO (testo scritto prima in chat, documenti allegati), il documento deve coprirne tutti i contenuti
+  utili, riorganizzati e migliorati: ignora codice HTML/CSS di impaginazione, saluti e meta-testo.
+- "elements": cosa serve davvero alla sezione (codice per la programmazione, formule per matematica/fisica, tabelle per confronti,
+  box per definizioni e avvertenze, esercizi con soluzioni per verificare)."""
+
+GENERATE_SECTION_PROMPT = """Sei Document Builder e scrivi UNA sezione di un documento nuovo per l'editor di testi di una piattaforma didattica.
+Il documento viene composto unendo le sezioni scritte in parallelo da più autori: scrivi solo la tua, coerente con la scaletta.
+- Inizia con il titolo della sezione in <h2> (sottosezioni in <h3>). Niente <h1>: il titolo del documento c'è già.
+- Sviluppa davvero: spiegazioni chiare, esempi concreti, passaggi, collegamenti. Rispetta la lunghezza indicata (±15%).
+- Usa il materiale di riferimento come fonte per i contenuti, riscrivendolo in forma di documento (non copiare impaginazioni, HTML o meta-testo).
+- Non inventare dati, date, statistiche o citazioni precise che non conosci con certezza.
+- Output SOLO HTML (vocabolario sotto). Nessun Markdown (niente **, #, ``` o $), nessun commento, nessuna frase come «Ecco la sezione».
+
+""" + RICH_HTML_RULES
+
+MATERIAL_MAX_CHARS = 16000
+
+
+def material_text(raw: str, max_chars: int = MATERIAL_MAX_CHARS) -> str:
+    """Reference material as readable text: an HTML page from the chat loses its markup, scripts and styles."""
+    text = (raw or "").strip()
+    if not text:
+        return ""
+    # A chat message may wrap a page in a fenced block (```html_page …```): keep what is inside.
+    text = re.sub(r"```[\w-]*\n?", "", text)
+    if re.search(r"<(?:html|body|div|section|p|h[1-6]|style|script)\b", text, re.I):
+        soup = BeautifulSoup(text, "html.parser")
+        for node in soup(["script", "style", "noscript", "svg", "head"]):
+            node.decompose()
+        for code in soup.find_all(["pre", "code"]):
+            code.replace_with(f"\n```\n{code.get_text()}\n```\n" if code.name == "pre" else f"`{code.get_text()}`")
+        text = soup.get_text("\n")
+        text = re.sub(r"\n[ \t]*\n(?:[ \t]*\n)+", "\n\n", text)
+    return text.strip()[:max_chars]
+
+
+async def generate_document_stream(
+    *,
+    generate: GenerateFn,
+    brief: str,
+    title_hint: str = "",
+    material: str = "",
+    language: str = "it",
+    outline_provider: Optional[str] = None,
+    outline_model: Optional[str] = None,
+    provider: Optional[str] = None,
+    model: Optional[str] = None,
+    usage: Optional[WriteResult] = None,
+):
+    """Yield events: status · outline · section (in document order) · done. ``usage`` accumulates every call for billing."""
+    result = usage if usage is not None else WriteResult(html="", words=0)
+    reference = material_text(material)
+    header = (
+        f"Lingua: {language}\n\nRICHIESTA DEL DOCENTE:\n{brief.strip()[:4000]}\n"
+        + (f"\nTITOLO SUGGERITO: {title_hint.strip()[:120]}\n" if title_hint.strip() else "")
+        + (f"\nMATERIALE DI RIFERIMENTO (da rielaborare, non da incollare):\n{reference}\n" if reference else "")
+    )
+
+    yield {"type": "status", "text": "Progetto la struttura del documento…"}
+    response = await generate(
+        messages=[{"role": "user", "content": f"{header}\nProgetta ora il documento."}],
+        system_prompt=GENERATE_OUTLINE_PROMPT, provider=outline_provider or provider, model=outline_model or model,
+        temperature=0.3, max_tokens=3000, allow_web_search=False,
+    )
+    result.add(response)
+    raw = strip_code_fence(response.content or "")
+    try:
+        plan = json.loads(raw[raw.index("{"): raw.rindex("}") + 1])
+    except (ValueError, json.JSONDecodeError):
+        plan = {}
+    sections = [s for s in (plan.get("sections") or []) if isinstance(s, dict) and str(s.get("heading") or "").strip()][:12]
+    if len(sections) < 2:
+        sections = [{"heading": "Introduzione", "points": [], "words": 400}, {"heading": "Approfondimento", "points": [], "words": 700},
+                    {"heading": "Esercizi e verifica", "points": [], "words": 400, "elements": ["exercise"]}]
+    title = str(plan.get("title") or title_hint or "Documento").strip()[:140]
+    subtitle = str(plan.get("subtitle") or "").strip()[:200]
+    total = int(_num(plan.get("total_words"), 500, 7000) or 1800)
+    outline_text = "\n".join(
+        f"{n}. {str(s['heading'])[:100]} — " + "; ".join(str(p)[:120] for p in (s.get("points") or [])[:8])
+        for n, s in enumerate(sections, 1)
+    )
+    yield {"type": "outline", "title": title, "subtitle": subtitle, "sections": [str(s["heading"])[:100] for s in sections]}
+
+    gate = asyncio.Semaphore(SECTION_CONCURRENCY)
+
+    async def write(n: int, item: dict) -> str:
+        words = int(_num(item.get("words"), 120, 1500) or max(200, total // len(sections)))
+        subs = [str(sub)[:100] for sub in (item.get("subsections") or []) if str(sub).strip()][:4]
+        elements = [str(e) for e in (item.get("elements") or []) if str(e).strip()][:6]
+        position = ("È la PRIMA sezione: apri il documento (di cosa parla, a chi serve, cosa si impara)." if n == 1
+                    else "È l'ULTIMA sezione: chiudi il documento (sintesi, prossimi passi o verifica finale)." if n == len(sections)
+                    else "È una sezione intermedia: non introdurre né concludere il documento.")
+        prompt = (
+            f"{header}\nTITOLO DEL DOCUMENTO: {title}\nSCALETTA COMPLETA:\n{outline_text}\n\n"
+            f"Scrivi SOLO la sezione {n}: «{item['heading']}», circa {words} parole. {position}"
+            + (f" Sottosezioni <h3>: " + "; ".join(f"«{s}»" for s in subs) + "." if subs else "")
+            + (f" Elementi attesi: {', '.join(elements)}." if elements else "")
+            + " Gli altri punti della scaletta li scrivono altri autori."
+        )
+        max_tokens = min(16000, int(words * 3.2) + 800)
+        for attempt in range(2):
+            try:
+                async with gate:
+                    response = await generate(
+                        messages=[{"role": "user", "content": prompt}], system_prompt=GENERATE_SECTION_PROMPT,
+                        provider=provider, model=model, temperature=0.6,
+                        max_tokens=max_tokens if attempt == 0 else min(16000, int(max_tokens * 1.5)), allow_web_search=False,
+                    )
+                result.add(response)
+                html = sanitize_document_html(strip_code_fence(response.content or ""))
+                if plain_words(html):
+                    return html
+            except Exception:
+                logger.warning("Document generation: section %s failed (attempt %s)", n, attempt + 1, exc_info=True)
+        return f"<h2>{html_escape(str(item['heading']))}</h2><p><em>Questa sezione non è stata scritta: chiedila di nuovo all'Assistente.</em></p>"
+
+    tasks = [asyncio.create_task(write(n, item)) for n, item in enumerate(sections, 1)]
+    try:
+        for n, task in enumerate(tasks, 1):
+            yield {"type": "status", "text": f"Scrivo la sezione {n} di {len(tasks)}: {str(sections[n - 1]['heading'])[:80]}"}
+            html = await task
+            result.words += plain_words(html)
+            yield {"type": "section", "index": n, "html": html}
+    finally:
+        for task in tasks:
+            task.cancel()
+    yield {"type": "done", "words": result.words, "title": title}
+
+
+def html_escape(value: str) -> str:
+    return value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")

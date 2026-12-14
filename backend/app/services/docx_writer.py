@@ -678,7 +678,7 @@ class DocxWriter:
             self._write_image(node, paragraph)
         elif name == "br":
             container.add_paragraph()
-        elif name == "span" and node.get("data-type") == "blockMath":
+        elif name in {"span", "div"} and node.get("data-type") in {"blockMath", "block-math"}:
             paragraph = container.add_paragraph()
             paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
             self._write_math(node, paragraph)
@@ -987,7 +987,7 @@ class DocxWriter:
         if node.name == "img":
             self._write_image(node, paragraph)
             return
-        if node.name == "span" and node.get("data-type") in {"inlineMath", "blockMath"}:
+        if node.name in {"span", "div"} and node.get("data-type") in {"inlineMath", "blockMath", "inline-math", "block-math"}:
             self._write_math(node, paragraph)
             return
         if node.name in {"ul", "ol", "table"}:

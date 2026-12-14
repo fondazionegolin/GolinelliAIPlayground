@@ -43,7 +43,7 @@ ARTIFACTS = [
     {"value": "image", "description": "A picture, illustration, drawing, photo, logo or poster image."},
     {"value": "presentation", "description": "A slide deck / PowerPoint-style presentation."},
     {"value": "brochure", "description": "A brochure, flyer, leaflet or printable informational layout."},
-    {"value": "dispensa", "description": "A structured handout / study-notes pack / course booklet (dispensa)."},
+    {"value": "dispensa", "description": "A structured handout / study-notes pack / course booklet laid out as a printable PDF page in the chat canvas, when the user says 'dispensa' (or handout / study notes). When the user asks for a 'documento' (text document, manual, guide) choose document instead."},
     {"value": "html_page", "description": "A single self-contained interactive HTML page generated inside the chat: simulation, small mini-app, game or interactive visualization. Simple and quick; NOT a multi-part website or software project (that is vibe_lab)."},
     {"value": "quiz", "description": "A quiz or test with questions."},
     {"value": "writing_task", "description": "A «tema»: a writing assignment / composition / essay prompt (traccia) that students write themselves, keyboard only and without AI, in «Scrittura autenticata». Requests like 'crea un tema', 'crea un compito di scrittura', 'prepara una traccia', 'assegna un tema alla classe' concern this artifact, not a text document."},
@@ -75,6 +75,21 @@ ARTIFACT_INSTRUCTIONS = (
 )
 
 
+WRITTEN_DOCUMENT_KINDS = ("document", "dispensa")
+
+
+def named_written_kind(text: str, family: list[str]) -> Optional[str]:
+    """The written-document kind the user named: «documento» wins (it is the container asked for), then «dispensa».
+
+    «Documenti allegati: …» is the attachment note the chat appends: it names no kind.
+    """
+    if "document" in family and re.search(r"\b(?:documento|document)\b", text, re.I):
+        return "document"
+    if "dispensa" in family and re.search(r"\b(?:dispens[ae]|handout)\b", text, re.I):
+        return "dispensa"
+    return None
+
+
 class ToolDecision(TypedDict):
     tool: str  # artifact to route to ("chat" when plain chat, below threshold or on failure)
     action: str  # chat | create | edit | ask_about
@@ -99,7 +114,7 @@ def fallback_tool_decision(text: str, allowed: Optional[list[str]], artifacts: l
         return _chat()
     if re.search(r"\b(?:solo\s+(?:il\s+)?codice|soltanto\s+(?:il\s+)?codice|code\s+only|only\s+(?:the\s+)?code)\b", text, re.I):
         return _chat()
-    create = re.search(r"\b(?:crea|creami|creare|genera|generami|generare|prepara|preparami|realizza|realizzami|costruisci|fammi|fai|create|build|generate|make)\b", text, re.I)
+    create = re.search(r"\b(?:crea|creami|creare|genera|generami|generare|prepara|preparami|realizza|realizzami|costruisci|fammi|fai|scrivi|scrivimi|scriveremi|redigi|metti|mettimi|trasforma|salva|create|build|generate|make|write)\b", text, re.I)
     edit = re.search(r"\b(?:modifica\w*|cambia\w*|aggiung\w*|rimuov\w*|togli\w*|rendi\w*|rendila|rendilo|corregg\w*|sostituisc\w*|edit|change|add|remove|fix|update)\b", text, re.I)
     if not create and not edit:
         return _chat()
@@ -114,7 +129,7 @@ def fallback_tool_decision(text: str, allowed: Optional[list[str]], artifacts: l
         "dataset": r"\b(?:dataset|csv)\b",
         "p5js_project": r"\bp5(?:\.?js)?\b",
         "spreadsheet": r"\b(?:excel|fogli[oa]\s+di\s+calcolo|spreadsheet|tabella\s+excel)\b",
-        "document": r"\b(?:documento\s+(?:di\s+testo|word)|relazione|verbale|word\s+document)\b",
+        "document": r"\b(?:documento|relazione|verbale|manuale|guida|tutorial|word\s+document)\b",
         "vibe_lab": r"\b(?:sito\s+web|web\s*app|app\s+web|applicazione\s+web|website)\b",
         "ml_lab": r"\b(?:classificatore(?!\s+(?:di|dei|delle|per)\s+(?:test|fras|recension|messagg|comment|parol|email|tweet))|classifier(?!\s+(?:of|for)\s+(?:text|sentence|review|message))|riconosc\w+\s+(?:de\w+\s+)?(?:immagin\w+|espression\w+|gest\w+|postur\w+))\b",
         # Text understanding (sentiment, text classifiers) lives in Dataflow Studio, not in ML Lab.
@@ -122,6 +137,9 @@ def fallback_tool_decision(text: str, allowed: Optional[list[str]], artifacts: l
     }
     available = set(allowed) if allowed is not None else ARTIFACT_VALUES
     named = [kind for kind, pattern in patterns.items() if re.search(pattern, text, re.I)]
+    if "document" in named and "dispensa" in named:
+        keep = named_written_kind(text, ["document", "dispensa"])
+        named = [kind for kind in named if kind not in ("document", "dispensa") or kind == keep]
     if "ml_lab" in named:
         named = [kind for kind in named if kind != "image"]  # "classificatore di immagini" names the lab, not a picture to draw
     # Multiple materials and disallowed tools require the semantic router; don't guess.
@@ -223,6 +241,16 @@ async def decide_tool(
     action = act.get("choice") or "chat"
     artifact = art.get("choice") or "none"
     act_conf, art_conf = float(act.get("confidence") or 0.0), float(art.get("confidence") or 0.0)
+    art_probs = {p["tool"]: p["probability"] for p in _probabilities(art, allowed_set)}
+    act_probs = {p["tool"]: p["probability"] for p in _probabilities(act, {c["value"] for c in action_choices})}
+    # «Documento» and «dispensa» are two shapes of one clear intent (a written document): the model often splits
+    # its probability between them and neither alone passes the threshold. Judge them together; the noun the
+    # user wrote decides which one.
+    family = [kind for kind in WRITTEN_DOCUMENT_KINDS if kind in allowed_set]
+    family_p = sum(art_probs.get(kind, 0.0) for kind in family)
+    if family and artifact in (*family, "none") and family_p >= MIN_CONFIDENCE and family_p > art_probs.get("none", 0.0):
+        artifact = named_written_kind(text, family) or max(family, key=lambda kind: art_probs.get(kind, 0.0))
+        art_conf = max(art_conf, family_p)
     # Editing/asking is anchored on what already exists: if the model is sure of the action but unsure
     # which artifact, the most recent one is the natural referent ("rendila più colorata").
     # The always-present calendar is never an implicit referent: only an explicit calendar request targets it.
@@ -230,6 +258,9 @@ async def decide_tool(
     anchored = action in ("edit", "ask_about") and act_conf >= MIN_CONFIDENCE and art_conf < MIN_CONFIDENCE and bool(referents)
     if anchored:
         artifact, art_conf = referents[-1]["type"], act_conf
+    if artifact in HANDOFF_IDS and artifact != "presentation" and artifact not in existing and action in ("create", "edit"):
+        # A platform section has nothing in this chat to edit: "edit" ("mettilo in un documento") also means create there.
+        action, act_conf = "create", max(act_conf, act_probs.get("create", 0.0) + act_probs.get("edit", 0.0))
     confidence = round(min(act_conf, art_conf), 3)
     alternatives = _probabilities(art, allowed_set)[:3]
     action_alternatives = [{"tool": a["tool"], "probability": a["probability"]} for a in _probabilities(act, {c["value"] for c in action_choices})]

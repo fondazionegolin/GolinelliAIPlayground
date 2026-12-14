@@ -123,6 +123,33 @@ const DocumentRevisionMark = Mark.create({
   },
 })
 
+// Code blocks keep their language (class="language-x") and are coloured by highlight.js grammars.
+const lowlight = createLowlight(common)
+const DocumentCodeBlock = CodeBlockLowlight.configure({ lowlight, defaultLanguage: null, HTMLAttributes: { class: 'doc-code-block' } })
+
+// Coloured box (nota, suggerimento, attenzione, definizione, esempio, esercizio) holding any blocks.
+const CALLOUT_KIND_SET = new Set<string>(CALLOUT_KINDS)
+const Callout = Node.create({
+  name: 'callout',
+  group: 'block',
+  content: 'block+',
+  defining: true,
+  addAttributes() {
+    return {
+      kind: {
+        default: 'info',
+        parseHTML: element => {
+          const kind = element.getAttribute('data-callout') || 'info'
+          return CALLOUT_KIND_SET.has(kind) ? kind : 'info'
+        },
+        renderHTML: attributes => ({ 'data-callout': attributes.kind }),
+      },
+    }
+  },
+  parseHTML: () => [{ tag: 'div[data-callout]' }],
+  renderHTML: ({ HTMLAttributes }) => ['div', mergeAttributes(HTMLAttributes, { class: 'doc-callout' }), 0],
+})
+
 const DocxRegion = Node.create({
   name: 'docxRegion',
   group: 'block',
@@ -167,7 +194,10 @@ const EditableTableHeader = TableHeader.extend({
 })
 
 import { AITextAssistPanel } from './AITextAssistPanel'
-import { looksLikeMarkdown, renderMarkdownToHtml } from '@/lib/markdown'
+import { looksLikeMarkdown } from '@/lib/markdown'
+import { CALLOUT_KINDS, markdownToDocumentHtml, normalizeRichDocumentHtml } from '@/lib/richDocument'
+import { CodeBlockLowlight } from '@tiptap/extension-code-block-lowlight'
+import { createLowlight, common } from 'lowlight'
 import { FontSizeExtension } from '@/lib/tiptapFontSize'
 import { ParagraphFormatExtension } from '@/lib/tiptapParagraphFormat'
 import { DocumentComposition } from '@/lib/tiptapComposition'
@@ -272,7 +302,10 @@ export function RichTextEditor({
       StarterKit.configure({
         link: false,
         underline: false,
+        codeBlock: false,
       }),
+      DocumentCodeBlock,
+      Callout,
       Underline,
       TextStyle,
       Color,
@@ -446,21 +479,8 @@ export function RichTextEditor({
       return
     }
 
-    // Multiple inline formulas on one line — detect $...$ patterns within normal text
-    if (/\$[^$]+\$/.test(trimmed)) {
-      // Insert as HTML letting the Mathematics extension's parseHTML handle it
-      const htmlWithMath = trimmed.replace(/\$\$([^$]+)\$\$/g, (_m, latex) => {
-        return `<span data-type="blockMath" data-latex="${latex.trim()}"></span>`
-      }).replace(/\$([^$]+)\$/g, (_m, latex) => {
-        return `<span data-type="inlineMath" data-latex="${latex.trim()}"></span>`
-      })
-      editor.chain().focus().deleteRange({ from, to }).insertContent(htmlWithMath).run()
-      setSelection(null)
-      setLastValidSelection(null)
-      return
-    }
-
-    const nextContent = looksLikeMarkdown(trimmed) ? renderMarkdownToHtml(trimmed) : trimmed
+    // Markdown and $…$ formulas become editable editor nodes (code blocks, math), never static KaTeX markup.
+    const nextContent = looksLikeMarkdown(trimmed) ? markdownToDocumentHtml(trimmed) : normalizeRichDocumentHtml(trimmed)
     editor.chain().focus().deleteRange({ from, to }).insertContent(nextContent).run()
     setSelection(null)
     setLastValidSelection(null)

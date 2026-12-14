@@ -1,7 +1,8 @@
 import { Extension } from '@tiptap/core'
 import { Plugin, PluginKey } from '@tiptap/pm/state'
 import { cleanPastedHtml } from '@/lib/pasteCleanup'
-import { looksLikeMarkdown, renderMarkdownToHtml } from '@/lib/markdown'
+import { looksLikeMarkdown } from '@/lib/markdown'
+import { markdownToDocumentHtml } from '@/lib/richDocument'
 
 /** Reads a pasted image and shrinks it (max 1400 px wide, JPEG/PNG) so documents stay light. */
 function imageFileToDataUrl(file: File): Promise<string> {
@@ -61,7 +62,7 @@ export const SmartPaste = Extension.create({
               return true
             }
             if (!html.trim() && text && looksLikeMarkdown(text.trim())) {
-              editor.chain().focus().insertContent(renderMarkdownToHtml(text.trim())).run()
+              editor.chain().focus().insertContent(markdownToDocumentHtml(text.trim())).run()
               return true
             }
             return false
