@@ -9,6 +9,7 @@ import { BotAvatarEditor } from '@/components/teacherbots/BotAvatarEditor'
 import { BotLiveVoiceFields } from '@/components/teacherbots/BotLiveVoiceFields'
 import { teacherApi, type SupportChatSettings } from '@/lib/api'
 import { voiceLabApi } from '@/lib/voiceLab'
+import { AVATAR_CUSTOMIZATION_ENABLED } from '@/lib/botAvatar'
 import { RESPONSE_LENGTH_OPTIONS, type ResponseLength } from '@/lib/responseLength'
 import { tl } from '@/i18n/tl'
 
@@ -30,7 +31,9 @@ export function SupportAssistantSettingsDialog({ openTab, settings, loadFailed, 
     <DialogContent size="lg" className="flex max-h-[88dvh] flex-col overflow-hidden gap-4 p-4 sm:p-6">
       <DialogHeader className="pr-10">
         <DialogTitle>{tl('Personalizza il tuo assistente')}</DialogTitle>
-        <DialogDescription>{tl('Avatar, voce e istruzioni del tuo Supporto Docente.')}</DialogDescription>
+        <DialogDescription>{AVATAR_CUSTOMIZATION_ENABLED
+          ? tl('Avatar, voce e istruzioni del tuo Supporto Docente.')
+          : tl('Voce e istruzioni del tuo Supporto Docente.')}</DialogDescription>
       </DialogHeader>
       {openTab && settings && <SupportAssistantSettingsForm initialTab={openTab} settings={settings} onClose={onClose} {...form} />}
       {!settings && (loadFailed ? (
@@ -65,13 +68,13 @@ function SupportAssistantSettingsForm({ initialTab, settings, onSaved, onClose, 
   })
 
   return <>
-    <Tabs defaultValue={initialTab} className="min-h-0 overflow-y-auto">
+    <Tabs defaultValue={initialTab === 'avatar' && !AVATAR_CUSTOMIZATION_ENABLED ? 'prompt' : initialTab} className="min-h-0 overflow-y-auto">
       <TabsList aria-label={tl('Impostazioni assistente')}>
-        <TabsTrigger value="avatar">{tl('Avatar')}</TabsTrigger>
+        {AVATAR_CUSTOMIZATION_ENABLED && <TabsTrigger value="avatar">{tl('Avatar')}</TabsTrigger>}
         <TabsTrigger value="voice">{tl('Voce')}</TabsTrigger>
         <TabsTrigger value="prompt">{tl('System prompt')}</TabsTrigger>
       </TabsList>
-      <TabsContent value="avatar" className="space-y-4">
+      {AVATAR_CUSTOMIZATION_ENABLED && <TabsContent value="avatar" className="space-y-4">
         <SegmentedControl label={tl('Aspetto in chat')} density="compact"
           value={draft.avatar_enabled ? 'avatar' : 'illustration'}
           onChange={value => setDraft(previous => ({ ...previous, avatar_enabled: value === 'avatar' }))}
@@ -87,7 +90,7 @@ function SupportAssistantSettingsForm({ initialTab, settings, onSaved, onClose, 
           <SectionIllustration section="/teacher" />
           <p className="text-sm text-[var(--text-secondary)]">{tl('La barra della chat mostra l’illustrazione del Supporto Docente.')}</p>
         </div>}
-      </TabsContent>
+      </TabsContent>}
       <TabsContent value="voice" className="space-y-4">
         <SegmentedControl label={tl('Motore vocale')} density="compact" value={draft.voice_engine}
           onChange={voice_engine => setDraft(previous => ({ ...previous, voice_engine: voice_engine as SupportChatSettings['voice_engine'] }))}
@@ -150,7 +153,9 @@ function ElevenVoiceField({ value, onChange }: { value: string | null; onChange:
       </Select>
     </label>
     <p className="text-xs text-[var(--text-secondary)]">
-      {tl('L’assistente risponde in testo e ElevenLabs lo legge frase per frase: i tempi del parlato muovono la bocca della mascotte (serve la mascella, da aggiungere in Meshy Lab). I crediti si consumano come in Audio Lab.')}
+      {AVATAR_CUSTOMIZATION_ENABLED
+        ? tl('L’assistente risponde in testo e ElevenLabs lo legge frase per frase: i tempi del parlato muovono la bocca della mascotte (serve la mascella, da aggiungere in Meshy Lab). I crediti si consumano come in Audio Lab.')
+        : tl('ElevenLabs legge la risposta e sincronizza il labiale di Marino. I crediti si consumano come in Audio Lab.')}
     </p>
     {voices.isError && <p role="alert" className="text-xs text-[var(--brand-red-text)]">{tl('Impossibile caricare le voci.')}</p>}
   </div>

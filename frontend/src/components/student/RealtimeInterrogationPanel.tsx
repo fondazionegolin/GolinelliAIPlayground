@@ -21,7 +21,7 @@ interface AccentColors {
 export type VoiceSessionSource =
   | { kind: 'interrogation' }
   | { kind: 'support'; botName: string; avatarStyle?: BotAvatarStyle | null; showAvatar: boolean }
-  | { kind: 'teacherbot' | 'inquiry'; teacherbotId: string; botName: string; avatarStyle?: BotAvatarStyle | null }
+  | { kind: 'teacherbot' | 'inquiry'; teacherbotId: string; botName: string; avatarStyle?: BotAvatarStyle | null; showAvatar?: boolean }
 
 export interface InlineVoiceState {
   phase: 'setup' | 'connecting' | 'live' | 'error'
@@ -1056,7 +1056,7 @@ export default function RealtimeInterrogationPanel({
   } as const
 
   const activeSuspect = inquiry?.suspects.find((sp) => sp.id === activeSuspectId) ?? null
-  const liveAvatar = sessionSource.kind !== 'interrogation' && (sessionSource.kind !== 'support' || sessionSource.showAvatar) && <BotAvatar appearance={sessionSource.avatarStyle}
+  const liveAvatar = sessionSource.kind !== 'interrogation' && sessionSource.showAvatar !== false && <BotAvatar appearance={sessionSource.avatarStyle}
     pose={voiceProgress === 'thinking' || voiceProgress === 'synthesizing' ? 'thinking' : turnState === 'responding' ? 'speaking' : turnState === 'recording' ? 'listening' : 'idle'}
     analyser={audioBlocked || turnState === 'recording' ? null : aiAnalyser}
     lipSync={lipSync}

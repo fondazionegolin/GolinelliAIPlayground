@@ -8,7 +8,7 @@ import {
 import { tl } from '@/i18n/tl'
 import { meshyApi, type BackgroundJob } from '@/lib/api'
 import { cancelJob, notifyJobsChanged } from '@/lib/backgroundJobs'
-import { downloadBotAvatar } from '@/lib/botAvatar'
+import { AVATAR_CUSTOMIZATION_ENABLED, downloadBotAvatar } from '@/lib/botAvatar'
 import { ensureAvatarFace } from '@/components/teacherbots/avatarFaceCapture'
 import { AvatarFaceDialog } from './AvatarFaceDialog'
 
@@ -99,7 +99,7 @@ export function MeshyModelPreview({ taskId, glb, urls, label, onRemeshed }: {
       url = URL.createObjectURL(new Blob([data], { type: 'model/gltf-binary' }))
       setPreview({ url, animated })
       setPreviewError(false)
-      if (!animated) return
+      if (!animated || !AVATAR_CUSTOMIZATION_ENABLED) return
       setFace(current => ({ ...current, state: 'preparing' }))
       void ensureAvatarFace(modelId, data, face.force > 0).then(() => {
         if (!abort.signal.aborted) setFace(current => ({ ...current, state: 'ready', version: current.version + 1 }))
@@ -139,7 +139,7 @@ export function MeshyModelPreview({ taskId, glb, urls, label, onRemeshed }: {
         {animated && <SegmentedControl label={tl('Animazioni del corpo')} density="compact"
           value={selectedClip} onChange={setSelectedClip}
           options={clips.map(clip => ({ value: clip, label: tl(clipLabels[clip] ?? clip), disabled: !readyPreview }))} />}
-        {query.data?.available && !animated && <div className="flex flex-wrap items-center gap-2">
+        {AVATAR_CUSTOMIZATION_ENABLED && query.data?.available && !animated && <div className="flex flex-wrap items-center gap-2">
           <Button type="button" tone="accent" surface="solid" density="compact" disabled={busy} onClick={() => animate.mutate()}>
             {animate.isPending || running ? <Loader2 className="animate-spin" /> : <Sparkles />}
             {tl('Anima')}
@@ -147,7 +147,7 @@ export function MeshyModelPreview({ taskId, glb, urls, label, onRemeshed }: {
           {!running && !remeshing && <span className="text-xs text-[var(--text-secondary)]">{tl('Fino a 18 crediti Meshy')}</span>}
         </div>}
         <div className="ml-auto flex flex-wrap items-center gap-1">
-          {modelId && animated && <AvatarFaceDialog modelId={modelId} version={face.version} state={face.state}
+          {AVATAR_CUSTOMIZATION_ENABLED && modelId && animated && <AvatarFaceDialog modelId={modelId} version={face.version} state={face.state}
             onRetry={() => setFace(current => ({ ...current, force: current.force + 1 }))} />}
           {query.data?.available && <Dialog open={remeshOpen} onOpenChange={open => {
             setRemeshOpen(open)
@@ -162,7 +162,7 @@ export function MeshyModelPreview({ taskId, glb, urls, label, onRemeshed }: {
             <DialogContent size="sm">
               <DialogHeader>
                 <DialogTitle>{tl('Rimaglia modello')}</DialogTitle>
-                <DialogDescription>{tl('Crea una copia alleggerita per il rigging. Costo 5 crediti Meshy.')}</DialogDescription>
+                <DialogDescription>{tl('Crea una copia con meno poligoni. Costo 5 crediti Meshy.')}</DialogDescription>
               </DialogHeader>
               <div className="space-y-2">
                 <p className="text-sm text-[var(--text-secondary)]">{tl('Triangoli obiettivo')}</p>
@@ -205,7 +205,7 @@ export function MeshyModelPreview({ taskId, glb, urls, label, onRemeshed }: {
           onClick={() => void cancelJob(activeJob.id).then(() => query.refetch())}>{tl('Interrompi')}</Button>
       </div>}
       {(modelId || remeshResult) && <div className="flex flex-wrap items-center gap-x-3">
-        {modelId && <span role="status" className="text-xs text-[var(--text-secondary)]">
+        {AVATAR_CUSTOMIZATION_ENABLED && modelId && <span role="status" className="text-xs text-[var(--text-secondary)]">
           {tl(animated ? (face.state === 'ready' ? 'Animazioni e volto vivo · In libreria avatar' : face.state === 'preparing' ? 'Animazioni del corpo · Preparo il volto…' : 'Animazioni del corpo · Volto non pronto') : 'In libreria avatar')}
         </span>}
         {remeshResult && <Button type="button" tone="neutral" density="compact" surface="ghost" onClick={() => onRemeshed(remeshResult)}>
@@ -214,9 +214,11 @@ export function MeshyModelPreview({ taskId, glb, urls, label, onRemeshed }: {
       </div>}
       {!remeshOpen && remeshMessage && <p role="alert" className="text-xs text-[var(--brand-red-text)]">{remeshMessage}</p>}
       {query.data?.available === false && <p className="text-xs text-[var(--text-secondary)]">
-        {tl('Per rimagliare o animare questo modello, aprilo con l’account che lo ha generato.')}
+        {AVATAR_CUSTOMIZATION_ENABLED
+          ? tl('Per rimagliare o animare questo modello, aprilo con l’account che lo ha generato.')
+          : tl('Per rimagliare questo modello, aprilo con l’account che lo ha generato.')}
       </p>}
-      {message && <p role="alert" className="text-xs text-[var(--brand-red-text)]">{message}</p>}
+      {AVATAR_CUSTOMIZATION_ENABLED && message && <p role="alert" className="text-xs text-[var(--brand-red-text)]">{message}</p>}
     </div>
   </div>
 }

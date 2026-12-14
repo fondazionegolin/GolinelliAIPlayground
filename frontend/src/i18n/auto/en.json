@@ -3426,6 +3426,8 @@
  "Mostra documenti": "Show documents",
  "Mostra il tuo nome con `display.scroll`, poi mostra un'icona diversa.": "Show your name with `display.scroll`, then show a different icon.",
  "Mostra il tutorial": "Show the tutorial",
+ "Mostra la mascotte in chat": "Show the mascot in chat",
+ "Mostra Marino in chat": "Show Marino in chat",
  "Mostra meno": "Show less",
  "Mostra modifiche (rosso = prima, celeste = dopo)": "Show changes (red = before, light blue = after)",
  "Mostra questo modello nei selettori di chat di docenti e studenti": "Show this model in the teachers’ and students’ chat selectors",
@@ -7335,5 +7337,9 @@
  "A sinistra": "Left",
  "Al centro": "Centred",
  "Giustificato": "Justified",
- "{0} ha inviato una proposta per «{1}»": "{0} sent a proposal for «{1}»"
+ "{0} ha inviato una proposta per «{1}»": "{0} sent a proposal for «{1}»",
+ "Crea una copia con meno poligoni. Costo 5 crediti Meshy.": "Create a copy with fewer polygons. Costs 5 Meshy credits.",
+ "Per rimagliare questo modello, aprilo con l’account che lo ha generato.": "To remesh this model, open it with the account that generated it.",
+ "Voce e istruzioni del tuo Supporto Docente.": "Voice and instructions for your Teacher Support assistant.",
+ "ElevenLabs legge la risposta e sincronizza il labiale di Marino. I crediti si consumano come in Audio Lab.": "ElevenLabs reads the reply and syncs Marino’s lip movements. Credits work the same way as in Audio Lab."
 }

@@ -95,6 +95,7 @@ class BotAvatarAppearance(BaseModel):
 class BotAvatarStyle(BotAvatarAppearance):
     model_config = ConfigDict(protected_namespaces=())
     model_id: Optional[UUID] = None
+    enabled: Optional[bool] = None
 
 
 class BotAvatarStyleRequest(BaseModel):

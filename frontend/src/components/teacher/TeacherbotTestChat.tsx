@@ -7,8 +7,10 @@ import { usePromptHistory } from '@/hooks/usePromptHistory'
 import { useAutoGrow } from '@/hooks/useAutoGrow'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Button } from '@/components/ui/button'
-import { ArrowLeft, Send, Loader2, RefreshCw } from '@/components/icons'
+import { ArrowLeft, Send, Loader2, Phone, RefreshCw } from '@/components/icons'
+import { IconButton } from '@/design'
 import { BotCompanion } from '@/components/teacherbots/BotCompanion'
+import { visibleBotAvatar } from '@/lib/botAvatar'
 import { useToast } from '@/components/ui/use-toast'
 import { teacherbotsApi } from '@/lib/api'
 import { TeacherbotGlyph, teacherbotHue } from '@/lib/teacherbotIcons'
@@ -163,6 +165,7 @@ export default function TeacherbotTestChat({ teacherbotId, onBack, mode = 'test'
   }
 
   const hue = teacherbotHue(teacherbot?.color)
+  const mascot = visibleBotAvatar(teacherbot?.avatar_style)
   const avatar = (size: 'sm' | 'md') => (
     <div
       className={`${size === 'md' ? 'h-10 w-10 rounded-xl' : 'h-8 w-8 rounded-lg'} flex flex-shrink-0 items-center justify-center`}
@@ -185,7 +188,7 @@ export default function TeacherbotTestChat({ teacherbotId, onBack, mode = 'test'
       {voiceOpen && teacherbot && <Suspense fallback={null}>
         <RealtimeInterrogationPanel language={i18n.language.startsWith('en') ? 'en' : 'it'} accent={getTeacherAccentTheme()}
           sessionSource={{ kind: teacherbot.enable_inquiry ? 'inquiry' : 'teacherbot', teacherbotId,
-            botName: teacherbot.name, avatarStyle: teacherbot.avatar_style }}
+            botName: teacherbot.name, avatarStyle: mascot, showAvatar: !!mascot }}
           conversationHistory={messages}
           answerVoiceTurn={teacherbot.enable_inquiry ? undefined : async (text, history, signal) => {
             const response = mode === 'chat'
@@ -209,9 +212,11 @@ export default function TeacherbotTestChat({ teacherbotId, onBack, mode = 'test'
           {backLabel || tl("Indietro")}
         </Button>
         <div className="flex min-w-0 flex-1 items-center gap-3">
-          {teacherbot ? <BotCompanion name={teacherbot.name} appearance={teacherbot.avatar_style} working={isLoading}
+          {teacherbot && mascot ? <BotCompanion name={teacherbot.name} appearance={mascot} working={isLoading}
             onVoice={teacherbot.enable_live_voice ? () => setVoiceOpen(true) : undefined}
             voiceDisabled={isLoading} inquiry={teacherbot.enable_inquiry} compact /> : avatar('md')}
+          {!mascot && teacherbot?.enable_live_voice && <IconButton type="button" size="sm" tone="neutral" surface="solid"
+            aria-label={tl('Avvia Voce live')} title={tl('Avvia Voce live')} disabled={isLoading} onClick={() => setVoiceOpen(true)}><Phone /></IconButton>}
           <div className="min-w-0">
             <h2 className="truncate font-semibold text-[var(--text-primary)]">{mode === 'test' ? 'Test: ' : ''}{teacherbot?.name}</h2>
             <p className="truncate text-xs text-[var(--text-secondary)]">{mode === 'test' ? tl("Prova il tuo teacherbot prima di pubblicarlo") : teacherbot?.synopsis || tl("Conversazione privata salvata nel tuo account")}</p>

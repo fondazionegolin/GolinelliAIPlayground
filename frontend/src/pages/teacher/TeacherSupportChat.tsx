@@ -9,7 +9,7 @@ import { BotCompanion } from '@/components/teacherbots/BotCompanion'
 import { cue, cueForReply, cueForUser, cueForWork, type AvatarCue } from '@/components/teacherbots/avatarDirector'
 import { SupportAssistantSettingsDialog, type SupportAssistantTab } from '@/components/teacher/SupportAssistantSettingsDialog'
 import type { InlineVoiceState, VoiceSessionSource } from '@/components/student/RealtimeInterrogationPanel'
-import { avatarName, MARINO_ID, type BotAvatarStyle } from '@/lib/botAvatar'
+import { AVATAR_CUSTOMIZATION_ENABLED, avatarName, MARINO_AVATAR, MARINO_ID, visibleBotAvatar, type BotAvatarStyle } from '@/lib/botAvatar'
 import { clipboardFiles } from '@/lib/clipboardFiles'
 import { normalizeMathMarkdown } from '@/lib/mathMarkdown'
 import { PodcastPanel } from '@/components/chat/PodcastPanel'
@@ -768,7 +768,8 @@ function TeacherSupportChatBase({ onMinimize, onClose, sidebarMode = false, dock
   const [pendingBot, setPendingBot] = useState<ConversationBot | null>(null)
   const [voiceSession, setVoiceSession] = useState<{ source: VoiceSessionSource; conversationId: string } | null>(null)
   const [inlineVoice, setInlineVoice] = useState<InlineVoiceState | null>(null)
-  const inlineCall = !!voiceSession && voiceSession.source.kind !== 'inquiry' && (voiceSession.source.kind !== 'support' || voiceSession.source.showAvatar)
+  const inlineCall = !!voiceSession && voiceSession.source.kind !== 'inquiry'
+    && (voiceSession.source.kind === 'interrogation' || voiceSession.source.showAvatar !== false)
   useEffect(() => {
     if (voiceSession && currentConversationId !== voiceSession.conversationId) {
       setVoiceSession(null)
@@ -3580,9 +3581,12 @@ REGOLE IMPORTANTI:
   const activeBotRef = useRef<ConversationBot | null>(null)
   activeBotRef.current = activeBot
   const supportName = tl('Supporto Docente AI')
-  const visibleAvatar = activeBot?.available !== false && activeBot
-    ? activeBot.avatar_style ?? null
-    : !activeBot && supportSettings?.avatar_enabled ? supportSettings.avatar_style : null
+  const supportAvatar = AVATAR_CUSTOMIZATION_ENABLED
+    ? supportSettings?.avatar_enabled ? supportSettings.avatar_style : null
+    : MARINO_AVATAR
+  const visibleAvatar = activeBot
+    ? activeBot.available !== false ? visibleBotAvatar(activeBot.avatar_style) : null
+    : supportAvatar
   const companionName = visibleAvatar ? avatarName(visibleAvatar) ?? activeBot?.name : undefined
 
   async function resolveCompanionTurn(text: string, signal: AbortSignal): Promise<CompanionReply | undefined> {
@@ -3593,7 +3597,7 @@ REGOLE IMPORTANTI:
     let style = visibleAvatar
     // The composer is usable before the settings request completes. Resolve the saved selection
     // for a possible scene rather than letting that first turn fall through to generic chat.
-    if (!activeBot && !supportSettings && (addressesMarino || mentionsScene)) {
+    if (AVATAR_CUSTOMIZATION_ENABLED && !activeBot && !supportSettings && (addressesMarino || mentionsScene)) {
       const { data } = await supportSettingsQuery.refetch()
       signal.throwIfAborted()
       if (!data) {
@@ -3658,12 +3662,13 @@ REGOLE IMPORTANTI:
       kind: activeBot.enable_inquiry ? 'inquiry' : 'teacherbot',
       teacherbotId: activeBot.id,
       botName: activeBot.name,
-      avatarStyle: activeBot.avatar_style,
+      avatarStyle: visibleAvatar,
+      showAvatar: !!visibleAvatar,
     } : {
       kind: 'support',
       botName: supportName,
-      avatarStyle: supportSettings?.avatar_style,
-      showAvatar: supportSettings?.avatar_enabled === true,
+      avatarStyle: supportAvatar,
+      showAvatar: !!supportAvatar,
     }
     setOpeningVoice(true)
     try {
@@ -3685,12 +3690,12 @@ REGOLE IMPORTANTI:
     openVoice: () => { void openAssistantVoice() },
     configureAvatar: () => setSupportSettingsTab('avatar'),
   }
-  const botCompanion = activeBot && activeBot.available !== false ? (
-    <BotCompanion key={activeBot.id} name={activeBot.name} appearance={activeBot.avatar_style}
+  const botCompanion = activeBot && activeBot.available !== false && visibleAvatar ? (
+    <BotCompanion key={activeBot.id} name={activeBot.name} appearance={visibleAvatar}
       working={isLoading && !avatarSpeaking} speaking={avatarSpeaking} cue={avatarCue} onVoice={activeBot.enable_live_voice ? messageHandlers.openVoice : undefined}
       voiceDisabled={voiceBusy} inquiry={activeBot.enable_inquiry} compact={isMobile || sidebarMode} voiceActive={inlineCall} voice={inlineVoice} />
-  ) : !activeBot && supportSettings?.avatar_enabled ? (
-    <BotCompanion key="private-support" name={companionName ?? supportName} appearance={supportSettings.avatar_style}
+  ) : !activeBot && supportAvatar ? (
+    <BotCompanion key="private-support" name={companionName ?? supportName} appearance={supportAvatar}
       working={isLoading && !avatarSpeaking} speaking={avatarSpeaking} cue={avatarCue} onVoice={messageHandlers.openVoice} voiceDisabled={voiceBusy}
       onConfigure={messageHandlers.configureAvatar} compact={isMobile || sidebarMode} voiceActive={inlineCall} voice={inlineVoice} />
   ) : !activeBot ? (
@@ -3704,6 +3709,9 @@ REGOLE IMPORTANTI:
         aria-label={tl('Avvia Voce live')} title={tl('Avvia Voce live')} disabled={voiceBusy || supportSettingsQuery.isPending}
         onClick={() => void openAssistantVoice()}><Phone /></IconButton>
     </div>
+  ) : activeBot?.available !== false && activeBot?.enable_live_voice ? (
+    <IconButton type="button" size="sm" tone="neutral" surface="solid" disabled={voiceBusy}
+      aria-label={tl('Avvia Voce live')} title={tl('Avvia Voce live')} onClick={messageHandlers.openVoice}><Phone /></IconButton>
   ) : null
 
   const botUnavailableMessage = activeBot?.available === false ? tl("non più disponibile: risponde l'assistente") : undefined

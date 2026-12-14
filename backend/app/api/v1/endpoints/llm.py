@@ -37,7 +37,7 @@ from app.schemas.llm import (
 )
 from app.schemas.teacherbot import BotAvatarStyle, BotLiveVoiceSettings, RealtimeVoice
 from app.schemas.support_chat import SupportChatSettings
-from app.services.avatar_persona import avatar_instructions, support_avatar_instructions
+from app.services.avatar_persona import bot_avatar_instructions, support_avatar_instructions
 from app.services.llm_service import DEFAULT_OPENAI_CHAT_MODEL, default_model_for, llm_service, normalize_llm_model
 from app.services import teacher_memory
 from app.services.credit_service import credit_service
@@ -4852,7 +4852,7 @@ async def _teacher_persona(db: AsyncSession, teacher: User, teacherbot_id, query
         return None
     bot, prompt = found
     style = BotAvatarStyle.model_validate(bot.avatar_style) if bot.avatar_style else None
-    return "\n\n".join(filter(None, (prompt, avatar_instructions(style))))
+    return "\n\n".join(filter(None, (prompt, bot_avatar_instructions(style))))
 
 
 @router.post("/teacher/chat-stream")

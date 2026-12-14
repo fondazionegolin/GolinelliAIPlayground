@@ -19,7 +19,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { motion } from 'framer-motion'
 import { llmApi, studentApi, studentbotsApi, teacherbotsApi } from '@/lib/api'
 import DataFileCard, { type DataFilePreview } from '@/components/DataFileCard'
-import { Button, SectionHeading, SectionIllustration, brandTokens, SegmentedControl } from '@/design'
+import { Button, IconButton, SectionHeading, SectionIllustration, brandTokens, SegmentedControl } from '@/design'
 import { ChatWelcome } from '@/components/student/ChatWelcome'
 import { buildAccentNavClusterStyle } from '@/lib/navbarGlass'
 import {
@@ -27,7 +27,7 @@ import {
   Lightbulb, ClipboardCheck, Sparkles,
   Paperclip, X, File, Database, Download, Loader2,
   Trash2, ChevronLeft, ChevronRight, Wand2, Home, Palette, ChevronDown, Check, ImageIcon,
-  FlaskConical, ScrollText, Languages, Landmark, Sigma, Microscope, BookText, Search, Mic, Youtube, Globe, Users, AtSign, PanelRightClose, PanelRightOpen, MessageSquare, Square, LayoutGrid, List, Settings, type LucideIcon
+  FlaskConical, ScrollText, Languages, Landmark, Sigma, Microscope, BookText, Search, Mic, Phone, Youtube, Globe, Users, AtSign, PanelRightClose, PanelRightOpen, MessageSquare, Square, LayoutGrid, List, Settings, type LucideIcon
 } from '@/components/icons'
 import ReactMarkdown from 'react-markdown'
 import { PlatformHandoffCard } from '@/components/chat/PlatformHandoffCard'
@@ -57,7 +57,7 @@ const RealtimeInterrogationPanel = lazy(() => import('@/components/student/Realt
 const TeacherbotForm = lazy(() => import('@/components/teacher/TeacherbotForm'))
 import type { VoiceSessionSource } from '@/components/student/RealtimeInterrogationPanel'
 import { BotCompanion } from '@/components/teacherbots/BotCompanion'
-import type { BotAvatarStyle } from '@/lib/botAvatar'
+import { visibleBotAvatar, type BotAvatarStyle } from '@/lib/botAvatar'
 const ShareWithModal = lazy(() => import('@/components/student/ShareWithModal'))
 import type { SharedRoom } from '@/components/student/SharedChatPanel'
 import type { ShareTarget } from '@/components/student/ShareWithModal'
@@ -850,7 +850,8 @@ export default function ChatbotModule({ sessionId, studentId, initialTeacherbotI
   // Inquiry bots skip the chat entirely and open the dedicated full-screen interview.
   useEffect(() => {
     if (selectedTeacherbot?.enable_inquiry && !sidebarMode) {
-      setVoiceSource({ kind: 'inquiry', teacherbotId: selectedTeacherbot.id, botName: selectedTeacherbot.name, avatarStyle: selectedTeacherbot.avatar_style })
+      const mascot = visibleBotAvatar(selectedTeacherbot.avatar_style)
+      setVoiceSource({ kind: 'inquiry', teacherbotId: selectedTeacherbot.id, botName: selectedTeacherbot.name, avatarStyle: mascot, showAvatar: !!mascot })
       setShowVoiceInterrogation(true)
     }
   }, [selectedTeacherbot?.id, selectedTeacherbot?.enable_inquiry, selectedTeacherbot?.name, selectedTeacherbot?.avatar_style, sidebarMode])
@@ -2906,25 +2907,30 @@ REGOLE IMPORTANTI:
     )
   }
 
+  const mascot = visibleBotAvatar(selectedTeacherbot?.avatar_style)
   const openBotVoice = selectedTeacherbot?.enable_live_voice ? () => {
     setVoiceSource({
       kind: selectedTeacherbot.enable_inquiry ? 'inquiry' : 'teacherbot',
       teacherbotId: selectedTeacherbot.id,
       botName: selectedTeacherbot.name,
-      avatarStyle: selectedTeacherbot.avatar_style,
+      avatarStyle: mascot,
+      showAvatar: !!mascot,
     })
     setShowVoiceInterrogation(true)
   } : undefined
-  const botCompanion = selectedTeacherbot && <BotCompanion
+  const botCompanion = selectedTeacherbot && (mascot ? <BotCompanion
     key={selectedTeacherbot.id}
     name={selectedTeacherbot.name}
-    appearance={selectedTeacherbot.avatar_style}
+    appearance={mascot}
     working={isGeneratingResponse}
     speaking={isStreaming && messages.at(-1)?.role === 'assistant' && !!messages.at(-1)?.content}
     onVoice={openBotVoice}
     inquiry={selectedTeacherbot.enable_inquiry}
     compact={isMobile}
-  />
+  /> : openBotVoice ? (
+    <IconButton type="button" size="sm" tone="neutral" surface="solid" onClick={openBotVoice}
+      aria-label={tl('Avvia Voce live')} title={tl('Avvia Voce live')}><Phone /></IconButton>
+  ) : null)
 
   const voiceLivePanel = showVoiceInterrogation && (
     <Suspense fallback={null}>

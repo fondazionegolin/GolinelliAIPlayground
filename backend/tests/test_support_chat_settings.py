@@ -6,7 +6,22 @@ import pytest
 from fastapi import HTTPException
 
 from app.api.v1.endpoints import llm, teacher as routes
-from app.schemas.support_chat import MARINO_ID, SupportChatSettingsUpdate
+from app.schemas.support_chat import MARINO_ID, SupportChatSettings, SupportChatSettingsUpdate
+from app.schemas.teacherbot import BotAvatarStyle
+from app.services import avatar_persona
+
+
+def test_marino_replaces_saved_custom_style_without_discarding_it(monkeypatch):
+    monkeypatch.setattr(avatar_persona, "AVATAR_CUSTOMIZATION_ENABLED", False)
+    style = BotAvatarStyle(mascot="fox", enabled=True)
+    settings = SupportChatSettings(avatar_enabled=False, avatar_style=style)
+
+    assert "Marino" in avatar_persona.support_avatar_instructions(settings)
+    assert "Marino" in avatar_persona.bot_avatar_instructions(style)
+    assert avatar_persona.bot_avatar_instructions(style.model_copy(update={"enabled": False})) == ""
+    assert avatar_persona.bot_avatar_instructions(None) == ""
+    assert settings.avatar_style.mascot == "fox"
+    assert settings.avatar_enabled is False
 
 
 @pytest.mark.asyncio

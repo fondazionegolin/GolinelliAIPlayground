@@ -3,6 +3,16 @@
 from app.schemas.support_chat import MARINO_ID, SupportChatSettings
 from app.schemas.teacherbot import BotAvatarStyle
 
+# Keep in sync with frontend/src/lib/botAvatar.ts.
+AVATAR_CUSTOMIZATION_ENABLED = False
+
+
+def bot_avatar_instructions(style: BotAvatarStyle | None) -> str:
+    if style is None or style.enabled is False:
+        return ""
+    effective_style = style if AVATAR_CUSTOMIZATION_ENABLED else BotAvatarStyle(model_id=MARINO_ID)
+    return avatar_instructions(effective_style)
+
 
 def avatar_instructions(style: BotAvatarStyle | None) -> str:
     if style is None:
@@ -26,4 +36,6 @@ def avatar_instructions(style: BotAvatarStyle | None) -> str:
 
 
 def support_avatar_instructions(settings: SupportChatSettings) -> str:
+    if not AVATAR_CUSTOMIZATION_ENABLED:
+        return avatar_instructions(BotAvatarStyle(model_id=MARINO_ID))
     return avatar_instructions(settings.avatar_style) if settings.avatar_enabled else ""

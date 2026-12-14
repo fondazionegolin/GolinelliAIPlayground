@@ -12,6 +12,7 @@ import {
   type MeshyAiModel, type MeshyGenerationOptions,
 } from '@/lib/api'
 import { cancelJob, notifyJobsChanged, useTicker } from '@/lib/backgroundJobs'
+import { AVATAR_CUSTOMIZATION_ENABLED } from '@/lib/botAvatar'
 import { Button } from '@/design/primitives/Button'
 import { Switch } from '@/components/ui/switch'
 import { tl } from '@/i18n/tl'
@@ -122,7 +123,8 @@ export default function UnifiedMeshyLab({ sessionId, student = false }: Props) {
   const [prompt, setPrompt] = useState(() => (student ? null : takeHandoff(['models3d_ai']))?.brief.slice(0, 600) ?? '')
   const [reference, setReference] = useState<ReferenceImage | null>(null)
   const [options, setOptions] = useState<MeshyGenerationOptions>(DEFAULT_OPTIONS)
-  const [asAvatar, setAsAvatar] = useState(() => new URLSearchParams(window.location.search).get('avatar') === '1')
+  const [asAvatar, setAsAvatar] = useState(() => AVATAR_CUSTOMIZATION_ENABLED
+    && new URLSearchParams(window.location.search).get('avatar') === '1')
   const [task, setTask] = useState<Task3D | null>(null)
   const [taskId, setTaskId] = useState<string | null>(null)
   const [taskType, setTaskType] = useState<TaskType>('text')
@@ -422,7 +424,7 @@ export default function UnifiedMeshyLab({ sessionId, student = false }: Props) {
               )}
             </div>
 
-            <div className="mt-4 flex items-center justify-between gap-3 rounded-[var(--control-radius)] bg-[var(--ds-well)] px-4 py-3">
+            {AVATAR_CUSTOMIZATION_ENABLED && <div className="mt-4 flex items-center justify-between gap-3 rounded-[var(--control-radius)] bg-[var(--ds-well)] px-4 py-3">
               <div>
                 <span id="meshy-avatar-label" className="text-sm font-semibold text-[var(--text-primary)]">{tl('Avatar per chatbot')}</span>
                 <p className="text-xs text-[var(--text-secondary)]">{tl('Genera a circa 10.000 poligoni, applica rig e animazioni e salva nella libreria avatar.')}</p>
@@ -431,7 +433,7 @@ export default function UnifiedMeshyLab({ sessionId, student = false }: Props) {
                 onCheckedChange={checked => {
                   setAsAvatar(checked)
                 }} />
-            </div>
+            </div>}
             <details className="group mt-4 rounded-xl border border-slate-200 bg-slate-50/70">
               <summary className="flex cursor-pointer list-none items-center justify-between px-4 py-3 text-sm font-semibold text-slate-700">
                 {tl("Opzioni avanzate Meshy")}

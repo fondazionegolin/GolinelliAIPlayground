@@ -5,6 +5,7 @@ export type AvatarAccessory = 'antenna' | 'visor' | 'headphones' | 'scarf' | 'ba
 export type AvatarMascot = 'robot' | 'fox' | 'alien'
 
 export interface BotAvatarStyle {
+  enabled?: boolean | null
   mascot?: AvatarMascot
   model_id?: string | null
   body_color: string
@@ -38,6 +39,18 @@ export const DEFAULT_BOT_AVATAR: BotAvatarStyle = {
 }
 
 export const MARINO_AVATAR: BotAvatarStyle = { ...DEFAULT_BOT_AVATAR, model_id: MARINO_ID }
+
+// Keep in sync with app/services/avatar_persona.py.
+export const AVATAR_CUSTOMIZATION_ENABLED = false
+
+export function botAvatarEnabled(style?: BotAvatarStyle | null): boolean {
+  return style?.enabled ?? (AVATAR_CUSTOMIZATION_ENABLED || !!style)
+}
+
+export function visibleBotAvatar(style?: BotAvatarStyle | null): BotAvatarStyle | null {
+  if (!botAvatarEnabled(style)) return null
+  return AVATAR_CUSTOMIZATION_ENABLED ? style ?? DEFAULT_BOT_AVATAR : MARINO_AVATAR
+}
 
 export const BOT_MASCOTS: Record<AvatarMascot, BotAvatarStyle> = {
   robot: DEFAULT_BOT_AVATAR,

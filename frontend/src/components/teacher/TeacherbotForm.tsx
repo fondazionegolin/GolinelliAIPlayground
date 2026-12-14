@@ -1,7 +1,8 @@
-import { useState, useEffect, useRef, useCallback } from 'react'
+import { useState, useEffect, useRef, useCallback, useId } from 'react'
 import { BotAvatar } from '@/components/teacherbots/BotAvatar'
 import { BotAvatarEditor } from '@/components/teacherbots/BotAvatarEditor'
-import type { BotAvatarStyle } from '@/lib/botAvatar'
+import { AVATAR_CUSTOMIZATION_ENABLED, DEFAULT_BOT_AVATAR, botAvatarEnabled, visibleBotAvatar, type BotAvatarStyle } from '@/lib/botAvatar'
+import { Switch } from '@/components/ui/switch'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Button } from '@/components/ui/button'
 import { BotLiveVoiceFields } from '@/components/teacherbots/BotLiveVoiceFields'
@@ -514,12 +515,17 @@ function TeacherbotLivePreview({ teacherbotId, formData, variant = 'teacherbot' 
 
   const handleReset = () => setMessages(buildSeed())
 
+  const previewAvatar = visibleBotAvatar(formData.avatar_style)
   const header = (
     <div className="flex items-center justify-between gap-3 border-b p-3" style={{ borderColor: meta.border, backgroundColor: meta.soft }}>
       <div className="flex min-w-0 items-center gap-2">
-        <BotAvatar appearance={formData.avatar_style} pose={testMutation.isPending ? 'thinking' : 'idle'} portrait
+        {previewAvatar ? <BotAvatar appearance={previewAvatar} pose={testMutation.isPending ? 'thinking' : 'idle'} portrait
           fallback={<TeacherbotPreviewIcon iconValue={formData.icon} className="h-5 w-5" />}
-          className="h-11 w-11 shrink-0 rounded-xl bg-[var(--ds-well-tile)]" />
+          className="h-11 w-11 shrink-0 rounded-xl bg-[var(--ds-well-tile)]" /> : (
+          <div className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-[var(--ds-well-tile)]">
+            <TeacherbotPreviewIcon iconValue={formData.icon} className="h-5 w-5" />
+          </div>
+        )}
         <div className="min-w-0">
           <div className="truncate text-sm font-semibold" style={{ color: '#0f172a' }}>{formData.name.trim() || (variant === 'studentbot' ? 'Studentbot' : 'Teacherbot')}</div>
           <div className="text-[11px]" style={{ color: PREVIEW_INK_SOFT }}>{tl("Anteprima chat")}</div>
@@ -624,6 +630,7 @@ export default function TeacherbotForm({ teacherbotId, onBack, onSaved, variant 
   const queryClient = useQueryClient()
   const isEditing = !!teacherbotId
   const isStudentbot = variant === 'studentbot'
+  const mascotSwitchId = useId()
 
   const [formData, setFormData] = useState<FormData>({
     name: '',
@@ -1010,9 +1017,19 @@ export default function TeacherbotForm({ teacherbotId, onBack, onSaved, variant 
               <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm md:p-5">
                 <h3 className="mb-4 text-base font-semibold text-slate-950">{tl("Stile")}</h3>
 
-                <BotAvatarEditor appearance={formData.avatar_style} styling={stylingAvatar} onStylingChange={setStylingAvatar}
+                <div className="mb-4 flex items-center justify-between gap-4 rounded-xl bg-[var(--ds-well)] p-3 text-sm font-semibold">
+                  <label htmlFor={mascotSwitchId}>{AVATAR_CUSTOMIZATION_ENABLED ? tl('Mostra la mascotte in chat') : tl('Mostra Marino in chat')}</label>
+                  <Switch id={mascotSwitchId} role="switch" checked={botAvatarEnabled(formData.avatar_style)} disabled={stylingAvatar}
+                    onCheckedChange={enabled => {
+                      setFormData(previous => ({
+                        ...previous, avatar_style: { ...DEFAULT_BOT_AVATAR, ...previous.avatar_style, enabled },
+                      }))
+                    }} />
+                </div>
+                {AVATAR_CUSTOMIZATION_ENABLED && botAvatarEnabled(formData.avatar_style) &&
+                  <BotAvatarEditor appearance={formData.avatar_style} styling={stylingAvatar} onStylingChange={setStylingAvatar}
                   draftKey={teacherbotId || avatarDraftKey}
-                  onChange={avatar_style => setFormData(previous => ({ ...previous, avatar_style }))} />
+                  onChange={avatar_style => setFormData(previous => ({ ...previous, avatar_style }))} />}
 
                 <div>
                   <FieldLabel>{t('teacherbot.color_label')}</FieldLabel>

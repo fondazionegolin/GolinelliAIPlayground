@@ -1412,7 +1412,7 @@ async def style_bot_avatar(
         raise HTTPException(402, "Credit limit exceeded")
 
     provider, model = model_roles.pair_for("chat.fast")
-    current = body.current.model_dump(exclude={"model_id"})
+    current = body.current.model_dump(exclude={"model_id", "enabled"})
     anthropic_options = None
     if provider == "anthropic":
         from app.services.visual_comprehension import _thinking_off
@@ -1455,7 +1455,7 @@ async def style_bot_avatar(
         if not isinstance(changes, dict):
             raise ValueError("Expected an object")
         appearance = BotAvatarAppearance.model_validate({**current, **changes})
-        style = BotAvatarStyle(**appearance.model_dump(), model_id=body.current.model_id)
+        style = BotAvatarStyle(**appearance.model_dump(), model_id=body.current.model_id, enabled=body.current.enabled)
         style.accessories = list(dict.fromkeys(style.accessories))
         return style
     except ValueError as exc:
