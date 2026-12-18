@@ -200,7 +200,9 @@ async def test_execution_api_exposes_ai_column_and_bar(monkeypatch):
 
     app = FastAPI()
     app.include_router(agentic.router, prefix="/agentic")
-    app.dependency_overrides[get_current_teacher] = lambda: SimpleNamespace(id="test", tenant_id=None)
+    teacher = SimpleNamespace(id="test", tenant_id=None)
+    app.dependency_overrides[get_current_teacher] = lambda: teacher
+    app.dependency_overrides[agentic.dataflow_actor] = lambda: teacher  # endpoints accept teachers and students
     app.dependency_overrides[get_db] = lambda: None
     monkeypatch.setattr(runtime, "_pick_model", lambda *args: ("test", "m"))
 

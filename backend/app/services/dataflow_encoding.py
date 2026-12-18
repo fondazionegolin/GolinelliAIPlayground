@@ -283,8 +283,19 @@ def encode_table(df: pd.DataFrame, config: dict[str, Any], requested: list[str])
                 numeric = parse_numeric_text(series, decimal)
                 intervals = series.map(lambda v: _interval_value(str(v)) if pd.notna(v) else np.nan)
                 digits_only = non_null.astype(str).str.fullmatch(r"\s*-?[\d.,]+\s*(?:%|€|\$|eur|euro|usd|kg|g|cm|mm|km|m|l|°c|°)?\s*", flags=re.I)
-                # «3A»/«3B» must not collapse into the same number: every distinct text needs its own value
-                if digits_only.mean() >= 0.9 and numeric.notna().sum() >= 0.9 * len(non_null) and numeric.nunique() >= unique * 0.98:
+                # A numeric column may carry dirty cells: a few odd values (≤10%, at least one) or a repeated missing-value
+                # marker («assente», «n.d.»; at most two distinct texts). They become empty instead of turning the whole
+                # column into one-hot categories that later steps (validation rules, charts) can no longer find.
+                parsed_mask = numeric.reindex(non_null.index).notna()
+                parsed_count = int(parsed_mask.sum())
+                parsed_texts = non_null[parsed_mask].astype(str).str.strip()
+                unparsed_texts = non_null[~parsed_mask].astype(str).str.strip().str.lower().nunique()
+                few_bad = len(non_null) - parsed_count <= max(1, int(0.1 * len(non_null)))
+                missing_marker = unparsed_texts <= 2 and parsed_texts.nunique() >= 3
+                mostly_digits = digits_only.reindex(parsed_texts.index).mean() >= 0.9 if parsed_count else False
+                # «3A»/«3B» must not collapse into the same number: every distinct parsed text needs its own value
+                if (parsed_count >= 2 and parsed_count > len(non_null) / 2 and (few_bad or missing_marker)
+                        and mostly_digits and numeric.nunique() >= parsed_texts.nunique() * 0.98):
                     out[name], info = numeric, {"strategia": "numero (da testo)", "min": float(numeric.min()), "max": float(numeric.max())}
                 elif intervals.notna().sum() >= 0.9 * len(non_null):
                     out[name] = intervals.astype(float)

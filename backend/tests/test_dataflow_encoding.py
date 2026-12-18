@@ -1,6 +1,7 @@
 import pandas as pd
 import pytest
 
+from app.services.dataflow_encoding import encode_table
 from app.services.dataflow_nodes import execute_data_node
 
 pytestmark = pytest.mark.asyncio
@@ -66,3 +67,11 @@ async def test_dates_and_binary():
     df, _ = await encode({"d": ["2024-01-01", "2024-01-11", "2024-01-31"], "g": ["F", "M", "F"]})
     assert list(df["d"]) == [0, 10, 30]
     assert set(df["g"]) == {0, 1}
+
+
+async def test_numeric_column_with_missing_markers_stays_numeric():
+    df = pd.DataFrame({"voto": ["7", "8", "n.d.", "6,5", "9", "assente", "5"] * 3, "classe": ["3A", "3B", "3A", "2C", "1A", "2C", "3B"] * 3})
+    out, report = encode_table(df, {}, ["voto", "classe"])
+    assert report["dettagli"]["voto"]["strategia"] == "numero (da testo)"
+    assert out["voto"].isna().sum() == 6 and out["voto"].max() == 9
+    assert report["dettagli"]["classe"]["strategia"] != "numero (da testo)"  # «3A»/«3B» never collapse into numbers
