@@ -56,7 +56,7 @@ COSA NON ESISTE (usarlo = pagina rotta):
 - `import.meta.env`, `process.env.QUALCOSA` (esiste solo NODE_ENV), `require()`, `__dirname`, moduli Node
   (`fs`, `path`, `os`, `crypto` di Node), `next/*`, `@/...`, `.env`, `ReactDOM.render`, `createRoot` (lo fa la piattaforma).
 - Sintassi TS non transpilabile: `const enum`, `namespace`, decoratori. Usa `type`/`interface`/`enum` normali.
-- Backend o database tuoi: la persistenza passa SOLO da window.GolinelliAI.saveData/loadData; l'AI SOLO da window.GolinelliAI.
+- Backend o database tuoi: la persistenza passa SOLO da window.GolinelliAI.saveData/loadData (+ auth.* per gli account, files.* per i file caricati); l'AI SOLO da window.GolinelliAI.
 - loadData restituisce un INVOLUCRO {key, value}, NON direttamente il valore: `const saved = await window.GolinelliAI.loadData({key}); const rows = Array.isArray(saved?.value) ? saved.value : []`. Non usare l'involucro come array.
 - Per parametri di route usa useParams() con default; passa sempre le props richieste. Non chiamare replace/length/in su valori assenti. useNavigate va dichiarato nel componente che lo usa.
 - Questo runtime produce app React nel browser: se il brief richiede Python/Streamlit, server o funzionalita' native, dichiara esplicitamente il limite; non dichiarare implementate integrazioni simulate.
@@ -217,7 +217,16 @@ export function useGeneratedImage(key: string, prompt: string) {
 - RICONOSCIMENTO DI IMMAGINI, FOTO, DOCUMENTI: `vision({image, prompt})` con la foto caricata (FileReader -> data URL) o scattata con
   media.camera(); per volto/mani/posa in tempo reale usa ml.face()/hand()/pose().
 - DATI STRUTTURATI DALL'AI (quiz, schede, classificazioni, piani): `json({prompt, schema})` (anche quiz lunghi: la piattaforma lascia spazio al JSON completo; chiedi un numero preciso di domande e usa try/catch con pulsante Riprova). VOCE: speak()/listen(). UTENTE: me().
-- PERSISTENZA: saveData/loadData; DATI CONDIVISI tra piu' persone: shared.*.
+- PERSISTENZA: saveData/loadData; DATI CONDIVISI tra piu' persone: shared.*. I dati di saveData sono PRIVATI di chi usa la pagina
+  (ogni visitatore del link pubblicato ha i suoi, ritrovati alla visita successiva): non serve inventare un "utente" nella chiave.
+- REGISTRAZIONE / LOGIN / PROFILO / AREA RISERVATA: usa SEMPRE GolinelliAI.auth (account demo veri, salvati sul server): all'avvio
+  `const user = await GolinelliAI.auth.current()` (se c'è, salta il login), poi `auth.register({username, password, name})` /
+  `auth.login({username, password})` / `auth.logout()`. Dopo il login saveData/loadData/files leggono e scrivono i dati di QUELL'account.
+  MAI liste utenti/password in saveData, shared o nel codice, MAI login finto che accetta qualsiasi password. Sotto il modulo scrivi una
+  nota breve: «Account dimostrativo: non usare una password reale.» Mostra gli errori (nome già usato, password errata) nel modulo.
+- CARICARE IMMAGINI/FOTO/DOCUMENTI DA CONSERVARE: `const f = await GolinelliAI.files.upload(file)` (file da <input type="file">, Blob o
+  data URL) → salva `f.url` (o l'oggetto {id,url,name}) con saveData e mostralo con <img src={f.url}>. Mai data URL grandi dentro saveData
+  (limite 200 KB per chiave). Per analizzare la foto con vision() leggi comunque il file come data URL.
 - Ogni chiamata ha stati visibili (in corso, errore con messaggio, riprova) e sta in try/catch. Se il brief richiede un servizio che la
   piattaforma non offre, dichiaralo con onesta' nell'interfaccia: non fingerlo."""
 

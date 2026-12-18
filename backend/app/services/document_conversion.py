@@ -1053,18 +1053,24 @@ def _xlsx_to_native(data: bytes) -> dict[str, Any]:
     }
 
 
-def _csv_to_native(data: bytes) -> dict[str, Any]:
+CSV_MAX_ROWS = 1000
+CSV_MAX_COLUMNS = 100
+
+
+def _csv_to_native(data: bytes, delimiter: str | None = None) -> dict[str, Any]:
     raw = data.decode("utf-8-sig", errors="replace")
-    sample = raw[:8192]
-    try:
-        dialect = csv.Sniffer().sniff(sample, delimiters=",;\t|")
-    except csv.Error:
-        dialect = csv.excel
+    dialect = csv.excel
+    if delimiter is None:
+        try:
+            dialect = csv.Sniffer().sniff(raw[:8192], delimiters=",;\t|")
+        except csv.Error:
+            pass
+    reader = csv.reader(io.StringIO(raw, newline=""), dialect, delimiter=delimiter or dialect.delimiter)
     rows: list[list[str]] = []
-    for row_index, row in enumerate(csv.reader(io.StringIO(raw), dialect)):
-        if row_index >= 1000:
+    for row_index, row in enumerate(reader):
+        if row_index >= CSV_MAX_ROWS:
             break
-        values = [str(value) for value in row[:100]]
+        values = row[:CSV_MAX_COLUMNS]
         while values and values[-1] == "":
             values.pop()
         rows.append(values)
@@ -1073,7 +1079,10 @@ def _csv_to_native(data: bytes) -> dict[str, Any]:
     return {"type": "sheet_v1", "data": rows or [[""]], "sheetName": "CSV"}
 
 
-def import_document(filename: str, data: bytes, mime_type: str = "", file_id: str | None = None) -> ImportedDocument:
+def import_document(
+    filename: str, data: bytes, mime_type: str = "", file_id: str | None = None, *,
+    csv_delimiter: str | None = None,
+) -> ImportedDocument:
     extension = normalized_extension(filename)
     if extension not in SUPPORTED_IMPORT_EXTENSIONS:
         raise ValueError(f"Formato .{extension or '?'} non supportato")
@@ -1090,7 +1099,7 @@ def import_document(filename: str, data: bytes, mime_type: str = "", file_id: st
         content = _xlsx_to_native(working)
         doc_type = "sheet"
     elif extension == "csv":
-        content = _csv_to_native(data)
+        content = _csv_to_native(data, csv_delimiter)
         doc_type = "sheet"
     elif modern_extension == "docx":
         content = {"type": "document_v1", "htmlContent": _docx_to_html(working)}

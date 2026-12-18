@@ -26,6 +26,7 @@ import { ThemeToggleMenuItem } from './ThemeToggleMenuItem'
 import { useUiThemeStore } from '@/stores/uiTheme'
 import { PLATFORM_REALTIME_EVENT, type PlatformRealtimeDetail } from '@/lib/realtimeEvents'
 import { ShellNavHandle, shellNavPeekProps } from '@/components/ShellFullscreen'
+import { NavbarUserIdentity } from '@/design'
 import { tl } from '@/i18n/tl'
 
 interface StudentProfile {
@@ -71,6 +72,7 @@ export function StudentNavbar({
 }: StudentNavbarProps) {
   const navigate = useNavigate()
   const logout = useAuthStore((s) => s.logout)
+  const sessionNickname = useAuthStore((s) => s.studentSession?.nickname)
   const isPreviewMode = localStorage.getItem('_preview_mode') === 'true'
   const subjectiveMode = (() => {
     try {
@@ -169,7 +171,7 @@ export function StudentNavbar({
 
   const { t } = useTranslation()
   const [profile, setProfile] = useState<StudentProfile>({
-    nickname: t('navbar.role_student')
+    nickname: sessionNickname || t('navbar.profile')
   })
   const accentTheme = getStudentAccentTheme(accent)
   // The fixed brand accent ink is dark slate; on dark surfaces use the primary text tone.
@@ -222,7 +224,7 @@ export function StudentNavbar({
         const data = response.data
         setProfile({
           id: data.id,
-          nickname: data.nickname || t('navbar.role_student'),
+          nickname: data.nickname || sessionNickname || t('navbar.profile'),
           avatarUrl: data.avatar_url || undefined,
           uiAccent: data.ui_accent || undefined,
         })
@@ -240,7 +242,7 @@ export function StudentNavbar({
       }
     }
     loadProfile()
-  }, [onAccentChange])
+  }, [onAccentChange, sessionNickname])
 
   // Close dropdown when clicking outside
   useEffect(() => {
@@ -491,6 +493,7 @@ export function StudentNavbar({
                       {getInitials()}
                     </div>
                   )}
+                  <NavbarUserIdentity name={profile.nickname} role="student" label={t('navbar.role_student')} />
                   <ChevronDown className={`h-3 w-3 text-slate-400 transition-transform ${showDropdown ? 'rotate-180' : ''}`} />
                 </button>
 

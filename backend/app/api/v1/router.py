@@ -5,7 +5,7 @@ from app.api.v1.endpoints import visual_sessions
 from app.api.v1.endpoints import smart_canvas
 from app.api.v1.endpoints import legal_docs
 
-from app.api.v1.endpoints import auth, admin, admin_backend, admin_models, admin_chatbots, admin_activity, teacher_memory, ml_lab, teacher, student, chat, llm, rag, ml, assessment, files, teacherbots, admin_credits, alerts, stt, uda, media, feedback, notebooks, desktop, calendar, meshy, voice, coding, hardware, boards, collaboration, inquiry, system_health, turing, agentic, agentic_sharing, solid_modeler, deep_research, school_onboarding, privacy, video_studio, licenses
+from app.api.v1.endpoints import auth, admin, admin_backend, admin_models, admin_chatbots, admin_activity, teacher_memory, ml_lab, teacher, student, chat, llm, rag, ml, assessment, files, teacherbots, admin_credits, alerts, stt, uda, media, feedback, notebooks, desktop, calendar, meshy, voice, coding, coding_site, hardware, boards, collaboration, inquiry, system_health, turing, agentic, agentic_sharing, solid_modeler, deep_research, school_onboarding, privacy, video_studio, licenses
 from app.api.v1.endpoints.live_interaction import public_router as live_public_router, teacher_router as live_teacher_router, student_router as live_student_router
 from app.api.v1.endpoints import toy_lm
 from app.api.v1.endpoints import jobs
@@ -17,6 +17,7 @@ from app.api.v1.endpoints import teaching_protocol
 from app.api.v1.endpoints import vibe_platform
 from app.api.v1.endpoints import session_insights
 from app.api.v1.endpoints import authenticated_writing, avatar_scenes
+from app.api.v1.endpoints import admin_update_mails, admin_reports
 
 api_router = APIRouter()
 api_router.include_router(avatar_scenes.router, prefix="/avatar-scenes", tags=["avatar-scenes"])
@@ -33,9 +34,11 @@ api_router.include_router(legal_docs.public_router, prefix="/legal-docs", tags=[
 api_router.include_router(legal_docs.admin_router, prefix="/admin/legal-docs", tags=["admin-legal-docs"])
 api_router.include_router(admin.router, prefix="/admin", tags=["admin"])
 api_router.include_router(admin_backend.router, tags=["admin-backend"])
+api_router.include_router(admin_update_mails.router, tags=["admin-update-mails"])
 api_router.include_router(admin_models.router, prefix="/admin/models", tags=["admin-models"])
 api_router.include_router(admin_chatbots.router, prefix="/admin/chatbots", tags=["admin-chatbots"])
 api_router.include_router(admin_activity.router, prefix="/admin/activity", tags=["admin-activity"])
+api_router.include_router(admin_reports.router, prefix="/admin/reports", tags=["admin-reports"])
 api_router.include_router(video_studio.router, prefix="/admin/video-studio", tags=["video-studio"])
 api_router.include_router(visual_comprehension.router, prefix="/admin/visual-comprehension", tags=["admin-visual-comprehension"])
 api_router.include_router(visual_sessions.router, prefix="/admin/visual-comprehension/sessions", tags=["admin-visual-sessions"])
@@ -71,6 +74,8 @@ api_router.include_router(live_teacher_router, prefix="/teacher", tags=["live-in
 api_router.include_router(live_student_router, prefix="/student", tags=["live-interaction"])
 api_router.include_router(live_public_router, prefix="/public", tags=["live-interaction-public"])
 api_router.include_router(toy_lm.router, prefix="/toy-lm", tags=["toy-lm"])
+api_router.include_router(coding_site.router, prefix="/coding", tags=["coding"])
+api_router.include_router(coding_site.public_files_router, prefix="/coding", tags=["coding"])
 api_router.include_router(coding.router, prefix="/coding", tags=["coding"])
 api_router.include_router(vibe_platform.router, prefix="/vibe-platforms", tags=["vibe-platforms"])
 api_router.include_router(hardware.router, prefix="/hardware", tags=["hardware"])

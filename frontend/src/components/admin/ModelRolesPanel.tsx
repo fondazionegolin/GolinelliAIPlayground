@@ -15,7 +15,7 @@ interface Candidate {
   quality_score: number | null; ready: boolean; recommended: boolean; status: string
 }
 interface Role {
-  id: string; group: 'chat' | 'vision' | 'image' | 'voice'; label: string; description: string; kind: string; where: string[]
+  id: string; group: 'chat' | 'vision' | 'image' | 'voice' | 'video'; label: string; description: string; kind: string; where: string[]
   current: { provider: Provider; model_id: string; display_name: string; model: Candidate | null }
   default: { provider: Provider; model_id: string }
   overridden: boolean; updated_by: string | null; updated_at: string | null
@@ -28,6 +28,7 @@ const GROUPS: Array<{ id: Role['group'][]; title: string; hint: string }> = [
   { id: ['chat'], title: tl("Chatbot e generazione di testo"), hint: tl("Chat di sessione, docente, tutor dei Notebook, Vibe Lab, ricerca nei documenti") },
   { id: ['vision'], title: tl("Visione"), hint: tl("Analisi di immagini, PDF e anteprime") },
   { id: ['image'], title: tl("Generazione di immagini"), hint: tl("Generatore di piattaforma e flussi agentici") },
+  { id: ['video'], title: tl("Video Studio"), hint: tl("Sceneggiatura, storyboard, revisione e voce narrante. Gestisci i modelli delle clip in «Modelli per sezione».") },
   { id: ['voice'], title: tl("Voce, musica e tempo reale"), hint: tl("Generazione musicale, interrogazione vocale, indagine, trascrizione e dettatura") },
 ]
 
@@ -48,7 +49,7 @@ const strengthOrQuality = (model: Pick<Candidate, 'kind' | 'quality_score'> | nu
 const unusable = (role: Role, c: Candidate) => !c.ready ? tl("chiave API mancante") : (role.kind === 'text' && (c.input_usd === null || c.output_usd === null)) || (role.kind === 'image' && c.input_usd === null) ? tl("prezzo mancante") : null
 const optionText = (role: Role, c: Candidate) => {
   const reason = unusable(role, c)
-  const parts = [c.display_name, c.kind === 'text' ? (c.input_usd !== null && c.output_usd !== null ? `${money(c.input_usd)}/${money(c.output_usd)}` : null) : c.kind === 'image' ? (c.input_usd !== null ? `${money(c.input_usd)}/img` : null) : c.kind === 'music' ? c.price_note : null,
+  const parts = [c.kind === 'text' ? (c.input_usd !== null && c.output_usd !== null ? `${money(c.input_usd)}/${money(c.output_usd)}` : null) : c.kind === 'image' ? (c.input_usd !== null ? `${money(c.input_usd)}/img` : null) : c.price_note,
     strengthOrQuality(c), c.recommended ? tl("★ consigliato") : null, reason ? `(${reason})` : null]
   return parts.filter(Boolean).join(' · ')
 }
@@ -59,7 +60,12 @@ export default function ModelRolesPanel() {
   const [pending, setPending] = useState<Record<string, string>>({})
   const query = useQuery<RolesResponse>({ queryKey: ['admin', 'ai-model-roles'], queryFn: async () => (await adminApi.getModelRoles()).data })
 
-  const done = (data: RolesResponse) => { qc.setQueryData(['admin', 'ai-model-roles'], data); void qc.invalidateQueries({ queryKey: ['admin', 'ai-models'] }) }
+  const done = (data: RolesResponse) => {
+    qc.setQueryData(['admin', 'ai-model-roles'], data)
+    void qc.invalidateQueries({ queryKey: ['admin', 'ai-models'] })
+    void qc.invalidateQueries({ queryKey: ['vs', 'config'] })
+    void qc.invalidateQueries({ queryKey: ['voice-lab-config'] })
+  }
   const assign = useMutation({
     mutationFn: async ({ role, value }: { role: string; value: string }) => { const [provider, ...rest] = value.split('|'); return (await adminApi.assignModelRole(role, { provider, model_id: rest.join('|') })).data as RolesResponse },
     onSuccess: (data, vars) => {
@@ -75,7 +81,8 @@ export default function ModelRolesPanel() {
     onError: () => toast({ variant: 'destructive', title: tl("Ripristino non riuscito") }),
   })
 
-  if (query.isLoading || !query.data) return <div className="admin-panel flex justify-center py-10"><Loader2 className="h-5 w-5 animate-spin text-slate-400" /></div>
+  if (query.isLoading) return <div className="admin-panel flex justify-center py-10"><Loader2 className="h-5 w-5 animate-spin text-slate-400" /></div>
+  if (!query.data) return <div className="admin-panel p-4" role="status">{tl("Impossibile caricare le funzioni della piattaforma.")}</div>
 
   return (
     <section className="admin-panel">

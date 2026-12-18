@@ -9,7 +9,9 @@ type IconType = ComponentType<{ className?: string }>
  * menu with that section's settings. The menu lives in a portal, preserves the editor selection
  * and closes on outside click, Escape or resize.
  */
-export function ToolbarSection({ label, icon: Icon, open, onToggle, onClose, width = 288, children }: {
+export function ToolbarSection({ label, icon: Icon, open, onToggle, onClose, width = 288, tourId, children }: {
+  /** `data-tour` anchor used by the «Novità» guided tour. */
+  tourId?: string
   label: string
   icon: IconType
   open: boolean
@@ -51,6 +53,7 @@ export function ToolbarSection({ label, icon: Icon, open, onToggle, onClose, wid
       <button
         ref={triggerRef}
         type="button"
+        data-tour={tourId}
         aria-haspopup="menu"
         aria-expanded={open}
         onClick={onToggle}

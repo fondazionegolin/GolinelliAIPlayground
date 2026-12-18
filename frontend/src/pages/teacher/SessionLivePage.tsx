@@ -454,6 +454,7 @@ export default function SessionLivePage() {
                     <TabsTrigger
                       key={tab.key}
                       value={tab.key}
+                      data-tour={`session-tab-${tab.key}`}
                       style={activeTab === tab.key ? {
                         backgroundColor: 'transparent',
                         backgroundImage: 'var(--ds-choice-bg)',

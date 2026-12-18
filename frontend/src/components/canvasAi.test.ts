@@ -31,6 +31,35 @@ describe('applyAiOps', () => {
     const removed = applyAiOps(updated, [{ kind: 'delete', target: 'a' }], ids).doc
     expect(removed.items.some((i) => i.type === 'connector')).toBe(false)
   })
+
+  it('creates a native table away from existing items and puts each post-it in its column', () => {
+    const result = applyAiOps(doc, [{
+      kind: 'board', id: 'template', x: 0, y: 0, text: 'Videogiochi',
+      board_columns: [
+        { title: 'Mi piacciono', cards: ['Shadow War', 'Minecraft', 'Roblox'] },
+        { title: 'Non mi piacciono', cards: ['GTA', 'Fortnite'] },
+        { title: 'Da provare' },
+      ],
+    }], ids)
+    expect(result.created).toEqual([result.idMap.template])
+    const table = result.doc.items.find(item => item.type === 'board')!
+    expect(table.x).toBeGreaterThanOrEqual(200)
+    expect(table.columns.map(col => table.cards.filter(card => card.col === col.id).map(card => card.text)))
+      .toEqual([['Shadow War', 'Minecraft', 'Roblox'], ['GTA', 'Fortnite'], []])
+    const sceneTable = describeDoc(result.doc).items.find(item => item.type === 'board')!
+    expect(sceneTable.board_columns).toEqual(table.columns.map(({ id, title }) => ({ id, title })))
+    const firstColumn = table.columns[0].id
+    const update = applyAiOps(result.doc, [{
+      kind: 'update', target: table.id, board_cards: [
+        { column_id: firstColumn, cards: ['Tetris'] },
+        { column_id: 'removed-column', cards: ['Orphan'] },
+      ],
+    }], ids)
+    expect(update.created).toEqual([])
+    expect(update.doc.items.find(item => item.id === table.id)).toMatchObject({
+      cards: [...table.cards, { col: firstColumn, text: 'Tetris' }],
+    })
+  })
 })
 
 describe('scene + diff', () => {

@@ -1,7 +1,7 @@
 import { endSession } from '@/lib/session'
 import { useState } from 'react'
 import { Routes, Route, useLocation, useNavigate, Navigate } from 'react-router-dom'
-import { LogOut, LayoutDashboard, GraduationCap, BarChart3, Mail, School, KeyRound, X, Loader2, BookOpen, Database, Building2, Menu, PanelLeftClose, PanelLeftOpen, FileCheck2, KanbanSquare, Users, Bot, Activity, CreditCard, Gauge } from '@/components/icons'
+import { LogOut, LayoutDashboard, GraduationCap, BarChart3, Mail, School, KeyRound, X, Loader2, BookOpen, Database, Building2, Menu, PanelLeftClose, PanelLeftOpen, FileCheck2, KanbanSquare, Users, Bot, Activity, CreditCard, Gauge, Microscope } from '@/components/icons'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { adminApi } from '@/lib/api'
 import { useToast } from '@/components/ui/use-toast'
@@ -10,7 +10,7 @@ import AdminOverviewPage from './AdminControlCenterPage'
 import TeachersPage from './TeachersPage'
 import ClassesPage from './ClassesPage'
 import UsersPage from './UsersPage'
-import TeacherRequestsPage from './TeacherRequestsPage'
+import AdminEmailPage from './AdminEmailPage'
 import FeedbackBoardPage from './FeedbackBoardPage'
 import AdminBackendPage from './AdminBackendPage'
 import AdminModelsPage from './AdminModelsPage'
@@ -21,6 +21,7 @@ import LicensesPage from './LicensesPage'
 import StudentsPage from './StudentsPage'
 import CreditsHubPage from './CreditsHubPage'
 import AdminStressTestPage from './AdminStressTestPage'
+import AdminReportsPage from './AdminReportsPage'
 import { useUiThemeScope, useUiThemeStore } from '@/stores/uiTheme'
 import { Moon, Sun } from '@/components/icons'
 import { useSocket } from '@/hooks/useSocket'
@@ -54,6 +55,10 @@ const navGroups: Array<{ label: string; items: NavItem[] }> = [
       { path: '/admin/models', label: tl("Modelli"), icon: Bot, exact: false },
       { path: '/admin/chatbots', label: 'Chatbot', icon: Bot, exact: false },
     ],
+  },
+  {
+    label: tl("Ricerca"),
+    items: [{ path: '/admin/reports', label: tl("Report"), icon: Microscope, exact: false }],
   },
   {
     label: tl("Sistema"),
@@ -217,7 +222,7 @@ export default function AdminDashboard() {
                 <Route path="students" element={<StudentsPage />} />
                 <Route path="credits" element={<CreditsHubPage />} />
                 <Route path="costs" element={<UsersPage />} />
-                <Route path="email" element={<TeacherRequestsPage />} />
+                <Route path="email" element={<AdminEmailPage />} />
                 <Route path="feedback" element={<Navigate to="/admin/feedback-board" replace />} />
                 <Route path="feedback-board" element={<FeedbackBoardPage />} />
                 <Route path="sessions" element={<AdminSessionsPage />} />
@@ -225,6 +230,7 @@ export default function AdminDashboard() {
                 <Route path="chatbots" element={<AdminChatbotsPage />} />
                 <Route path="backend" element={<AdminBackendPage />} />
                 <Route path="stress-test" element={<AdminStressTestPage />} />
+                <Route path="reports" element={<AdminReportsPage />} />
                 {/* Legacy redirects */}
                 <Route path="teacher-requests" element={<Navigate to="/admin/teachers" replace />} />
                 <Route path="users" element={<Navigate to="/admin/teachers" replace />} />

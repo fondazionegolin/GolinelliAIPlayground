@@ -63,11 +63,26 @@ function AuthenticatedArt() {
   )
 }
 
-interface CreateCardProps { art: ReactNode; label: string; hint: string; tone: string; onClick: () => void; isNew?: boolean }
-
-function CreateCard({ art, label, hint, tone, onClick, isNew }: CreateCardProps) {
+function WorkbookArt() {
   return (
-    <button type="button" onClick={onClick} className={`ui-card ui-card-interactive group relative flex flex-col items-center gap-2 p-4 text-center ${tone}`}>
+    <svg viewBox="0 0 120 84" className="h-full w-full" aria-hidden="true">
+      <rect x="30" y="6" width="60" height="72" rx="5" fill="currentColor" opacity="0.12" />
+      <rect x="37" y="13" width="26" height="5" rx="2.5" fill="currentColor" opacity="0.75" />
+      <rect x="37" y="23" width="44" height="3" rx="1.5" fill="currentColor" opacity="0.35" />
+      <rect x="37" y="30" width="38" height="3" rx="1.5" fill="currentColor" opacity="0.35" />
+      <rect x="37" y="39" width="46" height="24" rx="4" fill="currentColor" opacity="0.28" />
+      <path d="M42 44c6 18 12 18 18 0M66 44v14M60 51h12" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" opacity="0.9" />
+      <circle cx="96" cy="58" r="10" fill="currentColor" opacity="0.85" />
+      <path d="M92 58l3 3 6-6" fill="none" stroke="#fff" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  )
+}
+
+interface CreateCardProps { art: ReactNode; label: string; hint: string; tone: string; onClick: () => void; isNew?: boolean; tourId?: string }
+
+function CreateCard({ art, label, hint, tone, onClick, isNew, tourId }: CreateCardProps) {
+  return (
+    <button type="button" data-tour={tourId} onClick={onClick} className={`ui-card ui-card-interactive group relative flex flex-col items-center gap-2 p-4 text-center ${tone}`}>
       {isNew && <NewBadge className="absolute right-2.5 top-2.5 text-[10px]" />}
       <span className="block h-20 w-28 transition-transform duration-200 group-hover:scale-105">{art}</span>
       <span className="block text-sm font-semibold leading-5 text-slate-950">{label}</span>
@@ -86,16 +101,22 @@ interface DocumentCreateRowProps {
   onBrowseFiles: () => void
   /** «Scrittura autenticata»: keyboard-only document, no paste and no AI, with writing metrics. */
   onNewAuthenticated?: () => void
+  /** «Eserciziario»: explanations and exercises checked in the page (answers, graphs, geometry, logic, Python). */
+  onNewWorkbook?: () => void
 }
 
 /** Centered "create" row (document · presentation · table) plus a drop zone for importing files. */
-export default function DocumentCreateRow({ isEnglish, importing, dragActive, onNewDocument, onNewPresentation, onNewSheet, onBrowseFiles, onNewAuthenticated }: DocumentCreateRowProps) {
+export default function DocumentCreateRow({ isEnglish, importing, dragActive, onNewDocument, onNewPresentation, onNewSheet, onBrowseFiles, onNewAuthenticated, onNewWorkbook }: DocumentCreateRowProps) {
+  const cards = 3 + (onNewAuthenticated ? 1 : 0) + (onNewWorkbook ? 1 : 0)
+  const width = cards >= 5 ? 'max-w-5xl' : cards === 4 ? 'max-w-4xl' : 'max-w-3xl'
+  const columns = cards >= 5 ? 'sm:grid-cols-3 lg:grid-cols-5' : cards === 4 ? 'sm:grid-cols-2 lg:grid-cols-4' : 'sm:grid-cols-3'
   return (
-    <section className={`mx-auto w-full space-y-3 ${onNewAuthenticated ? 'max-w-4xl' : 'max-w-3xl'}`}>
-      <div className={`grid grid-cols-1 gap-3 ${onNewAuthenticated ? 'sm:grid-cols-2 lg:grid-cols-4' : 'sm:grid-cols-3'}`}>
-        <CreateCard art={<PageArt />} tone="bg-emerald-50/75 text-emerald-600" label={isEnglish ? 'New document' : 'Nuovo documento'} hint={isEnglish ? 'Write and format.' : 'Scrivi e impagina.'} onClick={onNewDocument} />
-        <CreateCard art={<SlideArt />} tone="bg-indigo-50/75 text-indigo-500" label={isEnglish ? 'New presentation' : 'Nuova presentazione'} hint={isEnglish ? 'Outline, style, slides.' : 'Scaletta, stile, slide.'} onClick={onNewPresentation} />
+    <section className={`mx-auto w-full space-y-3 ${width}`}>
+      <div className={`grid grid-cols-1 gap-3 ${columns}`}>
+        <CreateCard art={<PageArt />} tone="bg-emerald-50/75 text-emerald-600" label={isEnglish ? 'New document' : 'Nuovo documento'} hint={isEnglish ? 'Write and format.' : 'Scrivi e impagina.'} onClick={onNewDocument} tourId="new-document" />
+        <CreateCard art={<SlideArt />} tone="bg-indigo-50/75 text-indigo-500" label={isEnglish ? 'New presentation' : 'Nuova presentazione'} hint={isEnglish ? 'Outline, style, slides.' : 'Scaletta, stile, slide.'} onClick={onNewPresentation} tourId="new-presentation" />
         <CreateCard art={<TableArt />} tone="bg-cyan-50/75 text-cyan-600" label={isEnglish ? 'New table' : 'Nuova tabella'} hint={isEnglish ? 'Data and formulas.' : 'Dati e formule.'} onClick={onNewSheet} />
+        {onNewWorkbook && <CreateCard art={<WorkbookArt />} tone="bg-amber-50/75 text-amber-600" label={isEnglish ? 'Workbook' : 'Eserciziario'} hint={isEnglish ? 'Explanations and exercises checked in the page.' : 'Spiegazioni ed esercizi che si verificano in pagina.'} onClick={onNewWorkbook} isNew />}
         {onNewAuthenticated && <CreateCard art={<AuthenticatedArt />} tone="bg-blue-50/75 text-blue-600" label={isEnglish ? 'Authenticated writing' : 'Scrittura autenticata'} hint={isEnglish ? 'Keyboard only, no AI, with writing metrics.' : 'Solo tastiera, senza AI, con metriche.'} onClick={onNewAuthenticated} isNew />}
       </div>
       <button

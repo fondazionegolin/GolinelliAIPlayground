@@ -1,4 +1,6 @@
 import { useState, useEffect, useRef, useCallback, type ReactNode } from 'react'
+import { PYTHON_EXERCISE_TEMPLATE } from '@/lib/pythonExercise'
+import { CHECK_TEMPLATES, type CheckKind } from '@/lib/checkExercise'
 import { ColorPicker } from '@/components/ui/ColorPicker'
 import {
   Bold, Italic, Underline, Strikethrough,
@@ -7,7 +9,7 @@ import {
   Pilcrow, Type, Plus, Minus, Video, ZoomIn, ZoomOut, Sparkles, Rows3,
   Square, Circle, RotateCw, Magnet, Grid3x3, Layers, LayoutTemplate, Paintbrush, ListTree, Eraser, Highlighter, Palette, Settings2,
   AlignStartVertical, AlignCenterVertical, AlignEndVertical, AlignStartHorizontal, AlignCenterHorizontal, AlignEndHorizontal,
-  Columns3, Group, Ungroup, Shapes
+  Columns3, Group, Ungroup, Shapes, Sigma, Code2, Info, Lightbulb, AlertTriangle, BookMarked, StickyNote, PencilLine, ListChecks, ChevronDown
 } from '@/components/icons'
 import { Button } from './ui/button'
 import { useEditorState, type Editor } from '@tiptap/react'
@@ -26,6 +28,7 @@ import {
   DEFAULT_DOC_FONT_PT, DOC_FONTS as FONTS, DOC_FONT_SIZES as FONT_SIZES, fontSizeToPoints, primaryFontFamily, setFontSize, stepFontSize,
 } from '@/lib/documentTextFormat'
 import { tl } from '@/i18n/tl'
+import { MathEditorDialog } from '@/components/chat/MathEditorDialog'
 import { CLIP_SHAPE_LABELS, IMAGE_MASKS, SHAPE_KINDS, type ArrangeOp } from '@/lib/slideShapes'
 
 interface UnifiedToolbarProps {
@@ -76,12 +79,21 @@ interface UnifiedToolbarProps {
   onUngroupBlocks?: () => void
 }
 
+const CALLOUT_MENU = [
+  { kind: 'info', label: tl("Nota"), icon: Info },
+  { kind: 'tip', label: tl("Suggerimento"), icon: Lightbulb },
+  { kind: 'warning', label: tl("Attenzione"), icon: AlertTriangle },
+  { kind: 'definition', label: tl("Definizione"), icon: BookMarked },
+  { kind: 'example', label: tl("Esempio"), icon: StickyNote },
+  { kind: 'exercise', label: tl("Esercizio"), icon: PencilLine },
+] as const
+
 export function UnifiedToolbar({
   slideHistory,
   mode,
   allowAI = true,
   onInsertImage,
-  editor,
+  editor: editorProp,
   scale = 1,
   setScale,
   onAddSlideBlock,
@@ -110,7 +122,11 @@ export function UnifiedToolbar({
   onGroupBlocks,
   onUngroupBlocks,
 }: UnifiedToolbarProps) {
+  // The page may hand us an editor TipTap has just destroyed (it is rebuilt when a workbook's extensions load):
+  // its schema is null then, so treat it as «no editor» until the new one arrives.
+  const editor = editorProp && !editorProp.isDestroyed ? editorProp : null
   const [showImageModal, setShowImageModal] = useState(false)
+  const [showMathDialog, setShowMathDialog] = useState(false)
   const formatPainter = useFormatPainter(mode === 'document' ? editor : null)
   const { toast } = useToast()
   const aiAssistButtonRef = useRef<HTMLButtonElement | null>(null)
@@ -229,6 +245,7 @@ export function UnifiedToolbar({
   const fontOptions = FONTS.includes(activeFontFamily) ? FONTS : [activeFontFamily, ...FONTS]
 
   const [openSection, setOpenSection] = useState<string | null>(null)
+  const [showExerciseKinds, setShowExerciseKinds] = useState(false)
   const toggleSection = (id: string) => setOpenSection((current) => (current === id ? null : id))
   const closeSection = useCallback(() => setOpenSection(null), [])
   const docRow = documentRow({ lineSpacing })
@@ -366,10 +383,43 @@ export function UnifiedToolbar({
               </div>
             </ToolbarSection>
 
-            <ToolbarSection label={tl("Inserisci")} icon={Plus} open={openSection === 'insert'} onToggle={() => toggleSection('insert')} onClose={closeSection} width={300}>
+            <ToolbarSection tourId="document-insert" label={tl("Inserisci")} icon={Plus} open={openSection === 'insert'} onToggle={() => toggleSection('insert')} onClose={closeSection} width={300}>
               <MenuRow icon={LinkIcon} label={tl("Collegamento")} hint="Ctrl+K" active={editor.isActive('link')} onClick={() => { closeSection(); setLink() }} />
               <MenuRow icon={ImageIcon} label={tl("Immagine")} onClick={() => { closeSection(); if (onInsertImage) onInsertImage(); else setShowImageModal(true) }} />
               <DocumentTableMenu editor={editor} inline onDone={closeSection} />
+              {(editor.schema.nodes.blockMath || editor.schema.nodes.codeBlock) && <MenuDivider />}
+              {editor.schema.nodes.blockMath && (
+                <MenuRow icon={Sigma} label={tl("Formula")} hint={tl("LaTeX, nel testo o su una riga")} onClick={() => { closeSection(); setShowMathDialog(true) }} />
+              )}
+              {editor.schema.nodes.codeBlock && (
+                <MenuRow icon={Code2} label={tl("Blocco di codice")} hint="```" active={editor.isActive('codeBlock')} onClick={() => { closeSection(); editor.chain().focus().toggleCodeBlock().run() }} />
+              )}
+              {editor.schema.nodes.checkExercise && <>
+                {/* One row; the kinds open under it, so the menu stays short. */}
+                <MenuRow icon={ListChecks} label={tl("Esercizio verificato")} hint={tl("Si corregge da solo in pagina")} onClick={() => setShowExerciseKinds(value => !value)}
+                  trailing={<ChevronDown className={`h-4 w-4 shrink-0 opacity-60 transition-transform ${showExerciseKinds ? 'rotate-180' : ''}`} />} />
+                {showExerciseKinds && <div className="pl-4">
+                  {(Object.keys(CHECK_TEMPLATES) as CheckKind[]).map(kind => (
+                    <MenuRow key={kind} label={tl(CHECK_TEMPLATES[kind].label)} onClick={() => {
+                      closeSection()
+                      editor.chain().focus().insertContent(CHECK_TEMPLATES[kind].html).run()
+                    }} />
+                  ))}
+                  {editor.schema.nodes.pythonExercise && (
+                    <MenuRow label={tl("Python")} onClick={() => {
+                      closeSection()
+                      const count = editor.getHTML().split('data-type="python-exercise"').length
+                      editor.chain().focus().insertContent(PYTHON_EXERCISE_TEMPLATE(count)).run()
+                    }} />
+                  )}
+                </div>}
+              </>}
+              {editor.schema.nodes.callout && <>
+                <MenuLabel>{tl("Box colorato")}</MenuLabel>
+                {CALLOUT_MENU.map(({ kind, label, icon }) => (
+                  <MenuRow key={kind} icon={icon} label={label} onClick={() => { closeSection(); editor.chain().focus().wrapIn('callout', { kind }).run() }} />
+                ))}
+              </>}
             </ToolbarSection>
 
             <ToolbarSection label={tl("Foglio")} icon={Rows3} open={openSection === 'sheet'} onToggle={() => toggleSection('sheet')} onClose={closeSection}>
@@ -750,6 +800,19 @@ export function UnifiedToolbar({
           )}
         </div>
       )}
+
+      <MathEditorDialog
+        open={showMathDialog}
+        onOpenChange={setShowMathDialog}
+        onInsert={(markdown) => {
+          const block = /^\$\$[\s\S]*\$\$$/.test(markdown.trim())
+          const latex = markdown.trim().replace(/^\$\$?|\$\$?$/g, '').trim()
+          if (!latex) return
+          const chain = editor?.chain().focus()
+          if (block) chain?.insertBlockMath({ latex }).run()
+          else chain?.insertInlineMath({ latex }).run()
+        }}
+      />
 
       {/* AI Image Generator Modal */}
       <AIImageGeneratorModal

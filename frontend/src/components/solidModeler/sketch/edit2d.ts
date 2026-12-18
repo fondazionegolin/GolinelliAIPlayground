@@ -20,7 +20,7 @@ export function explode(e: SketchEntity): SketchEntity[] {
   const out: SketchEntity[] = []
   for (let i = 0; i < n; i++) {
     const a = pts[i], b = pts[(i + 1) % pts.length]
-    if (dist(a, b) > 1e-6) out.push({ id: nid(), type: 'line', a, b })
+    if (dist(a, b) > 1e-6) out.push({ id: nid(), type: 'line', a, b, construction: e.construction })
   }
   return out
 }
@@ -219,7 +219,7 @@ export function cornerCandidates(entities: SketchEntity[]): P[] {
   return pts.filter((_, i) => counts[i] >= 2)
 }
 
-function filletAt(list: SketchEntity[], P: P, r: number, maxFrac: number): { list: SketchEntity[]; clamped: boolean } | null {
+function filletAt(list: SketchEntity[], P: P, r: number, maxFrac: number, chamfer: boolean): { list: SketchEntity[]; clamped: boolean } | null {
   const lines = list.filter((l): l is Line => l.type === 'line' && touches(l, P))
   if (lines.length !== 2) return null
   const [l1, l2] = lines
@@ -230,7 +230,7 @@ function filletAt(list: SketchEntity[], P: P, r: number, maxFrac: number): { lis
   const phi = Math.acos(Math.max(-1, Math.min(1, dot(u1, u2))))
   if (phi < 0.02 || phi > Math.PI - 0.02) return null
   const t = Math.tan(phi / 2)
-  let d = r / t
+  let d = chamfer ? r : r / t
   const dmax = Math.min(L1, L2) * maxFrac
   let clamped = false
   if (d > dmax) { d = dmax; clamped = true }
@@ -239,24 +239,26 @@ function filletAt(list: SketchEntity[], P: P, r: number, maxFrac: number): { lis
   const T1 = add(P, mul(u1, d)), T2 = add(P, mul(u2, d))
   const C = add(P, mul(norm(add(u1, u2)), rr / Math.sin(phi / 2)))
   const a1 = angleOf(C, T1), a2 = angleOf(C, T2)
-  const arc: SketchEntity = arcSweep(a1, a2) <= Math.PI + 1e-9
+  const arc: SketchEntity = chamfer ? { id: nid(), type: 'line', a: T1, b: T2 } : arcSweep(a1, a2) <= Math.PI + 1e-9
     ? { id: nid(), type: 'arc', c: C, r: rr, a0: a1, a1: a2 }
     : { id: nid(), type: 'arc', c: C, r: rr, a0: a2, a1: a1 }
   const move = (l: Line, T: P): Line => (same(l.a, P) ? { ...l, a: T } : { ...l, b: T })
-  return { list: [...list.filter(x => x !== l1 && x !== l2), move(l1, T1), move(l2, T2), arc], clamped }
+  return { list: [...list.filter(x => x !== l1 && x !== l2), move(l1, T1), move(l2, T2), { ...arc, construction: l1.construction && l2.construction }], clamped }
 }
 
 /**
  * Round the corner at `corner` with an exact radius. With `all`, every corner of the connected
  * outline of straight edges is rounded (the radius shrinks where an edge is too short).
  */
-export function filletCorner(entities: SketchEntity[], corner: P, r: number, all = false): FilletResult | null {
+export function filletCorner(entities: SketchEntity[], corner: P, r: number, all = false, chamfer = false): FilletResult | null {
   if (!(r > 0)) return null
   let list = entities
   const explodeAt = (p: P) => {
     const touching = (e: SketchEntity) => isComposite(e) && tessellate(e).pts.some(q => same(q, p))
     if (list.some(touching)) list = list.flatMap(e => (touching(e) ? explode(e) : [e]))
   }
+  // Never revisit a new endpoint introduced by the previous chamfer.
+  const original = all ? cornerCandidates(entities) : []
   const queue: P[] = [corner]
   const seen: P[] = []
   let count = 0, clamped = false
@@ -267,10 +269,10 @@ export function filletCorner(entities: SketchEntity[], corner: P, r: number, all
     explodeAt(p)
     const lines = list.filter((l): l is Line => l.type === 'line' && touches(l, p))
     const next = lines.map(l => (same(l.a, p) ? l.b : l.a))
-    const res = filletAt(list, p, r, all ? 0.5 : 1)
+    const res = filletAt(list, p, r, all ? 0.5 : 1, chamfer)
     if (res) { list = res.list; count++; clamped = clamped || res.clamped }
     else if (!all) return null
-    if (all) for (const n of next) { explodeAt(n); queue.push(n) }
+    if (all) for (const n of next) if (original.some(q => same(q, n))) queue.push(n)
   }
   return count ? { entities: list, count, clamped } : null
 }
@@ -310,6 +312,7 @@ const reflect = (p: P, ax: Extract<MirrorAxis, { kind: 'line' }>): P => {
 
 /** Mirror image of one entity across a line, or its point reflection (180° turn) about a point. */
 export function mirrorEntity(e: SketchEntity, ax: MirrorAxis, id = nid()): SketchEntity {
+  if (e.construction) return { ...mirrorEntity({ ...e, construction: false }, ax, id), construction: true }
   const pt = (p: P): P => (ax.kind === 'line' ? reflect(p, ax) : sub(mul(ax.p, 2), p))
   const alpha = ax.kind === 'line' ? Math.atan2(ax.d[1], ax.d[0]) : 0
   const aligned = ax.kind === 'point' || Math.abs(Math.sin(2 * alpha)) < 1e-9 || Math.abs(Math.cos(2 * alpha)) < 1e-9
@@ -403,7 +406,7 @@ export function moveVertexInEntity(e: SketchEntity, old: P, next: P): SketchEnti
       const [s, t] = arcEnds(e)
       const mid = polar(e.c, e.r, e.a0 + arcSweep(e.a0, e.a1) / 2)
       const moved = same(s, old) ? arcThrough(e.id, next, t, mid) : same(t, old) ? arcThrough(e.id, s, next, mid) : undefined
-      return moved === undefined ? null : moved ?? e
+      return moved === undefined ? null : moved ? { ...e, ...moved } : e
     }
     case 'rect': {
       const c = rectCorners(e.a, e.b)
@@ -496,7 +499,7 @@ export function pushEdge(entities: SketchEntity[], id: string, grab: P, cur: P):
       return replace({ ...e, r: Math.max(0.01, dist(e.c, cur)) })
     case 'arc': {
       const [s, t] = arcEnds(e)
-      return replace(arcThrough(e.id, s, t, cur) ?? e)
+      return replace({ ...e, ...arcThrough(e.id, s, t, cur) })
     }
     case 'ellipse': {
       const c = Math.cos(e.rot), sn = Math.sin(e.rot)
@@ -553,4 +556,70 @@ export function entitiesOfRegion(entities: SketchEntity[], outer: P[], holes: P[
     const pts = tessellate(e).pts
     return pts.filter(onBoundary).length >= Math.min(2, pts.length)
   }).map(e => e.id)
+}
+
+/** Extend the nearer end along its ray. Use exact intersections for round targets. */
+export function extendLine(line: SketchEntity, pick: P, entities: SketchEntity[]): Line | null {
+  if (line.type !== 'line') return null
+  const atA = dist(line.a, pick) < dist(line.b, pick)
+  const tip = atA ? line.a : line.b
+  const u = norm(sub(tip, atA ? line.b : line.a))
+  let best = Infinity
+  for (const e of entities) {
+    if (e.id === line.id) continue
+    if (e.type === 'circle' || e.type === 'arc') {
+      const v = sub(e.c, tip), along = dot(u, v)
+      const h2 = e.r ** 2 - dot(v, v) + along ** 2
+      if (h2 < -1e-9) continue
+      const h = Math.sqrt(Math.max(0, h2))
+      for (const d of [along - h, along + h]) {
+        if (d <= TOL || d >= best) continue
+        if (e.type === 'arc' && mod(angleOf(e.c, add(tip, mul(u, d))) - e.a0) > arcSweep(e.a0, e.a1) + 1e-8) continue
+        best = d
+      }
+    } else {
+      for (const [a, b] of segmentsOf([e])) {
+        const p = meet(tip, u, a, sub(b, a))
+        if (!p || closestOnSegment(p, a, b).d > TOL) continue
+        const d = dot(sub(p, tip), u)
+        if (d > TOL && d < best) best = d
+      }
+    }
+  }
+  if (!Number.isFinite(best)) return null
+  const end = add(tip, mul(u, best))
+  return atA ? { ...line, a: end } : { ...line, b: end }
+}
+
+/** Split without removing material. A composite becomes its separate edges. */
+export function splitStroke(e: SketchEntity, pick: P, others: SketchEntity[]): SketchEntity[] {
+  if (isComposite(e)) return explode(e)
+  const rest = others.filter(x => x.id !== e.id)
+  const unique = (values: number[]) => values.sort((a, b) => a - b).filter((v, i, a) => !i || v - a[i - 1] > 1e-6)
+  if (e.type === 'line') {
+    const ts = unique(lineHits(e.a, e.b, rest).filter(t => t > 1e-6 && t < 1 - 1e-6))
+    if (!ts.length) {
+      const { t } = closestOnSegment(pick, e.a, e.b)
+      if (t <= 1e-6 || t >= 1 - 1e-6) return []
+      ts.push(t)
+    }
+    const pts = [e.a, ...ts.map(t => add(e.a, mul(sub(e.b, e.a), t))), e.b]
+    return pts.slice(1).map((b, i) => ({ id: nid(), type: 'line', a: pts[i], b, construction: e.construction }))
+  }
+  if (e.type === 'arc' || e.type === 'circle') {
+    const start = e.type === 'arc' ? e.a0 : 0
+    const sweep = e.type === 'arc' ? arcSweep(e.a0, e.a1) : TAU
+    const hits = unique(circleHits(e.c, e.r, rest).map(p => mod(angleOf(e.c, p) - start)))
+    const at = mod(angleOf(e.c, pick) - start)
+    let angles: number[]
+    if (e.type === 'circle') {
+      angles = hits.length >= 2 ? [...hits, hits[0] + TAU] : [at, at + Math.PI, at + TAU]
+    } else {
+      const inside = hits.filter(h => h > 1e-6 && h < sweep - 1e-6)
+      if (!inside.length && (at <= 1e-6 || at >= sweep - 1e-6)) return []
+      angles = [0, ...(inside.length ? inside : [at]), sweep]
+    }
+    return angles.slice(1).map((a, i) => ({ id: nid(), type: 'arc', c: e.c, r: e.r, a0: start + angles[i], a1: start + a, construction: e.construction }))
+  }
+  return []
 }

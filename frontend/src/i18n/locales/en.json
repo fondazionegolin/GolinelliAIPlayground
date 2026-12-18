@@ -209,6 +209,7 @@
     "profile": "Profile",
     "role_student": "Student",
     "role_teacher": "Teacher",
+    "role_admin": "Admin",
     "language_label": "Interface language",
     "nav_support": "Support",
     "nav_classes": "Classes",

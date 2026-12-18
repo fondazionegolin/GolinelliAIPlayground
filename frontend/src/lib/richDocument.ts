@@ -21,7 +21,7 @@ const RICH_TAGS = [
   'blockquote', 'pre', 'code', 'sub', 'sup', 'mark', 'span', 'div', 'a', 'img',
   'table', 'thead', 'tbody', 'tr', 'th', 'td',
 ]
-const RICH_ATTRS = ['href', 'src', 'alt', 'title', 'colspan', 'rowspan', 'start', 'style', 'class', 'data-type', 'data-latex', 'data-callout']
+const RICH_ATTRS = ['href', 'src', 'alt', 'title', 'colspan', 'rowspan', 'start', 'style', 'class', 'data-type', 'data-latex', 'data-callout', 'data-part', 'data-check']
 
 export function sanitizeRichDocumentHtml(html: string): string {
   return DOMPurify.sanitize(html, { ALLOWED_TAGS: RICH_TAGS, ALLOWED_ATTR: RICH_ATTRS })

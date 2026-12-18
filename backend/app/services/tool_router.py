@@ -58,13 +58,22 @@ ARTIFACT_VALUES = {a["value"] for a in ARTIFACTS}
 ACTION_INSTRUCTIONS = (
     "What does the LAST user message want to do? Decide using the artifacts already present in the chat. "
     "If it refers to something that exists ('la pagina', 'l'immagine', 'modificala', 'cambia lo stile', 'più corto', 'aggiungi...') it is edit or ask_about, "
-    "not create. Choose create only when it clearly asks for something new. Any change to the calendar (adding, moving, repeating or deleting events, scheduling into a free slot) is edit: the calendar always exists."
+    "not create. Choose create only when it clearly asks for something new. "
+    "A chat can move through several unrelated tasks: when the last turns started a NEW task (a different artifact or topic), "
+    "a follow-up without a noun ('modificalo', 'aggiungi una sezione', 'più breve') concerns that newest task, never an older one. "
+    "Any change to the calendar (adding, moving, repeating or deleting events, scheduling into a free slot) is edit: the calendar always exists."
 )
 ARTIFACT_INSTRUCTIONS = (
     "Which kind of artifact does the LAST user message concern? For edit/ask_about pick the EXISTING artifact it refers to: "
-    "an explicit noun wins ('la pagina' = html_page, 'l'immagine/foto' = image, 'le slide' = presentation); otherwise the MOST RECENT artifact listed. "
+    "an explicit noun wins ('la pagina' = html_page, 'l'immagine/foto' = image, 'le slide' = presentation, 'il documento' = document); "
+    "otherwise the MOST RECENT artifact listed (the list is in chronological order: the last line is the task the user is working on now). "
+    "Never pick an older artifact of a different kind just because it was the first thing made in the chat. "
     "For create pick the kind to produce. Choose teaching_protocol when the user asks to execute a teaching/activity protocol, "
     "create a teacherbot, or produce multiple coordinated kinds of materials (such as quiz AND slides AND teacherbot). "
+    "Choose spreadsheet when the requested deliverable is a standalone table, sheet, or CSV, including a table of written content "
+    "such as 'voglio una tabella con abstract e testo approfondito' or 'metti tutto in uno sheet'. "
+    "Documenti is an area, not a document format. "
+    "Choose document for a written document with an embedded table, and dataset for an explicit dataset request without a table editor destination. "
     "Writing a protocol document or discussing agentic behavior without asking to execute it is plain conversation. "
     "Choose writing_task when the user wants a tema / writing assignment / essay prompt (traccia) for students to write, not a document the teacher writes. "
     "Choose calendar whenever the user wants events added, moved, repeated or removed in the calendar, a free slot found, "
@@ -76,6 +85,21 @@ ARTIFACT_INSTRUCTIONS = (
 
 
 WRITTEN_DOCUMENT_KINDS = ("document", "dispensa")
+SPREADSHEET_KIND = r"(?:tabell[ae]|csv|excel|fogli[oa]\s+di\s+calcolo|spreadsheet|sheet|table|editor\s+(?:di\s+)?tabelle)"
+DIRECT_SPREADSHEET_REQUEST = re.compile(
+    r"\b(?:"
+    r"(?:crea(?:mi|re)?|genera(?:mi|re)?|prepara(?:mi|re)?|fammi|fai|costruisci|voglio|vorrei|"
+    r"mi\s+serve|create|generate|make|build|want|need)\s+"
+    r"|(?:mett(?:i(?:mi)?|er(?:e|l[oa]))|inserisc\w*|trasform\w*|salv\w*|put|export)\b[^.!?\n]*?\b(?:in|come|into|as)\s+"
+    r")(?:(?:uno?|una|il|lo|la|a|an|the|file|nuov[ao]|new|direttamente)\s+)*"
+    rf"{SPREADSHEET_KIND}\b",
+    re.I,
+)
+DOCUMENT_AS_REFERENCE = re.compile(
+    r"\b(?:dal|dalla|del|della|da|based on|from|trasforma(?:mi|re)?|converti|convert|non|anzich[eé]|invece di|al posto di|instead of)\s+"
+    r"(?:(?:un|una|il|la|a|the)\s+)?(?:documento|relazione|dispensa|document)\b",
+    re.I,
+)
 
 
 def named_written_kind(text: str, family: list[str]) -> Optional[str]:
@@ -88,6 +112,42 @@ def named_written_kind(text: str, family: list[str]) -> Optional[str]:
     if "dispensa" in family and re.search(r"\b(?:dispens[ae]|handout)\b", text, re.I):
         return "dispensa"
     return None
+
+
+KIND_PATTERNS: dict[str, str] = {
+    "html_page": r"\b(?:pagin[ae](?:\s+(?:web|html|interattiv[ae]))?|simulazion[ei]|mini[ -]?app|interactive\s+(?:page|visualization)|web\s*page|html|gioco\s+interattivo)\b",
+    "brochure": r"\b(?:brochure|volantino|flyer)\b",
+    "dispensa": r"\b(?:dispens[ae]|handout)\b",
+    "presentation": r"\b(?:presentazion[ei]|slides?|diapositive|deck)\b",
+    "image": r"\b(?:immagin[ei]|illustrazion[ei]|foto|image|picture)\b",
+    "quiz": r"\b(?:quiz|verifica|questionario)\b",
+    "writing_task": r"\b(?:tem[ai](?!\s+(?:del|dell|della|dello|dei|degli|delle|di)\b)|compit[oi]\s+di\s+(?:scrittura|produzione\s+scritta)|tracci[ae]\s+(?:per|di)\s+(?:un\s+)?tema)\b",
+    "dataset": r"\bdataset\b",
+    "p5js_project": r"\bp5(?:\.?js)?\b",
+    "spreadsheet": rf"\b{SPREADSHEET_KIND}\b",
+    "document": r"\b(?:documento|relazione|verbale|manuale|guida|tutorial|eserciziari[oa]|word\s+document)\b",
+    "vibe_lab": r"\b(?:sito\s+web|web\s*app|app\s+web|applicazione\s+web|website)\b",
+    "ml_lab": r"\b(?:classificatore(?!\s+(?:di|dei|delle|per)\s+(?:test|fras|recension|messagg|comment|parol|email|tweet))|classifier(?!\s+(?:of|for)\s+(?:text|sentence|review|message))|riconosc\w+\s+(?:de\w+\s+)?(?:immagin\w+|espression\w+|gest\w+|postur\w+))\b",
+    # Text understanding (sentiment, text classifiers) lives in Dataflow Studio, not in ML Lab.
+    "dataflow": r"\b(?:sentiment(?:\s+analysis)?|analisi\s+del\s+sentiment|classificator\w*\s+(?:di|dei|delle|per)\s+(?:testi|frasi|recensioni|messaggi|commenti|email)|text\s+classifier|dataflow)\b",
+}
+
+
+def named_kinds(text: str) -> list[str]:
+    """Artifact kinds the message names with an explicit noun («il documento», «la pagina», «le slide»)."""
+    text = text.split("\nDocumenti allegati:", 1)[0]
+    named = [kind for kind, pattern in KIND_PATTERNS.items() if re.search(pattern, text, re.I)]
+    if "dataset" in named and "spreadsheet" in named:
+        if re.search(r"\b(?:in|nell[’'])\s*(?:l[’'])?editor\s+(?:di\s+)?tabelle\b", text, re.I):
+            named.remove("dataset")
+        elif not re.search(r"\b(?:tabell[ae]|fogli[oa]\s+di\s+calcolo|spreadsheet|sheet|excel)\b", text, re.I):
+            named.remove("spreadsheet")
+    if "document" in named and "dispensa" in named:
+        keep = named_written_kind(text, ["document", "dispensa"])
+        named = [kind for kind in named if kind not in ("document", "dispensa") or kind == keep]
+    if "ml_lab" in named:
+        named = [kind for kind in named if kind != "image"]
+    return named
 
 
 class ToolDecision(TypedDict):
@@ -108,40 +168,24 @@ def _chat(**overrides) -> ToolDecision:
 
 def fallback_tool_decision(text: str, allowed: Optional[list[str]], artifacts: list[dict]) -> ToolDecision:
     """Keep explicit artifact requests usable without an external routing model."""
+    text = text.split("\nDocumenti allegati:", 1)[0]
     if re.search(r"\b(?:come\s+(?:posso|si|faccio\s+a)|come\s+(?:creare|generare|modificare)|spiegami|how\s+(?:to|can|do)|what\s+is)\b", text, re.I):
         return _chat()
-    if re.search(r"\b(?:non|senza|don't|do not)\s+(?:\w+\s+){0,2}(?:crea\w*|genera\w*|modifica\w*|create|generate|edit)\b", text, re.I):
+    if re.search(r"\b(?:non|senza|don't|do not)\s+(?:\w+\s+){0,2}(?:crea\w*|genera\w*|modifica\w*|voglio|vorrei|want|create|generate|edit)\b", text, re.I):
         return _chat()
     if re.search(r"\b(?:solo\s+(?:il\s+)?codice|soltanto\s+(?:il\s+)?codice|code\s+only|only\s+(?:the\s+)?code)\b", text, re.I):
         return _chat()
-    create = re.search(r"\b(?:crea|creami|creare|genera|generami|generare|prepara|preparami|realizza|realizzami|costruisci|fammi|fai|scrivi|scrivimi|scriveremi|redigi|metti|mettimi|trasforma|salva|create|build|generate|make|write)\b", text, re.I)
+    available = set(allowed) if allowed is not None else ARTIFACT_VALUES
+    spreadsheet_request = (
+        "spreadsheet" in available
+        and DIRECT_SPREADSHEET_REQUEST.search(text)
+        and named_kinds(DOCUMENT_AS_REFERENCE.sub("", text)) == ["spreadsheet"]
+    )
+    create = spreadsheet_request or re.search(r"\b(?:crea|creami|creare|genera|generami|generare|prepara|preparami|realizza|realizzami|costruisci|fammi|fai|scrivi|scrivimi|scriveremi|redigi|metti|mettimi|trasforma|salva|create|build|generate|make|write)\b", text, re.I)
     edit = re.search(r"\b(?:modifica\w*|cambia\w*|aggiung\w*|rimuov\w*|togli\w*|rendi\w*|rendila|rendilo|corregg\w*|sostituisc\w*|edit|change|add|remove|fix|update)\b", text, re.I)
     if not create and not edit:
         return _chat()
-    patterns = {
-        "html_page": r"\b(?:pagin[ae](?:\s+(?:web|html|interattiv[ae]))?|simulazion[ei]|mini[ -]?app|interactive\s+(?:page|visualization)|web\s*page|html|gioco\s+interattivo)\b",
-        "brochure": r"\b(?:brochure|volantino|flyer)\b",
-        "dispensa": r"\b(?:dispens[ae]|handout)\b",
-        "presentation": r"\b(?:presentazion[ei]|slides?|diapositive|deck)\b",
-        "image": r"\b(?:immagin[ei]|illustrazion[ei]|foto|image|picture)\b",
-        "quiz": r"\b(?:quiz|verifica|questionario)\b",
-        "writing_task": r"\b(?:tem[ai](?!\s+(?:del|dell|della|dello|dei|degli|delle|di)\b)|compit[oi]\s+di\s+(?:scrittura|produzione\s+scritta)|tracci[ae]\s+(?:per|di)\s+(?:un\s+)?tema)\b",
-        "dataset": r"\b(?:dataset|csv)\b",
-        "p5js_project": r"\bp5(?:\.?js)?\b",
-        "spreadsheet": r"\b(?:excel|fogli[oa]\s+di\s+calcolo|spreadsheet|tabella\s+excel)\b",
-        "document": r"\b(?:documento|relazione|verbale|manuale|guida|tutorial|word\s+document)\b",
-        "vibe_lab": r"\b(?:sito\s+web|web\s*app|app\s+web|applicazione\s+web|website)\b",
-        "ml_lab": r"\b(?:classificatore(?!\s+(?:di|dei|delle|per)\s+(?:test|fras|recension|messagg|comment|parol|email|tweet))|classifier(?!\s+(?:of|for)\s+(?:text|sentence|review|message))|riconosc\w+\s+(?:de\w+\s+)?(?:immagin\w+|espression\w+|gest\w+|postur\w+))\b",
-        # Text understanding (sentiment, text classifiers) lives in Dataflow Studio, not in ML Lab.
-        "dataflow": r"\b(?:sentiment(?:\s+analysis)?|analisi\s+del\s+sentiment|classificator\w*\s+(?:di|dei|delle|per)\s+(?:testi|frasi|recensioni|messaggi|commenti|email)|text\s+classifier|dataflow)\b",
-    }
-    available = set(allowed) if allowed is not None else ARTIFACT_VALUES
-    named = [kind for kind, pattern in patterns.items() if re.search(pattern, text, re.I)]
-    if "document" in named and "dispensa" in named:
-        keep = named_written_kind(text, ["document", "dispensa"])
-        named = [kind for kind in named if kind not in ("document", "dispensa") or kind == keep]
-    if "ml_lab" in named:
-        named = [kind for kind in named if kind != "image"]  # "classificatore di immagini" names the lab, not a picture to draw
+    named = ["spreadsheet"] if spreadsheet_request else named_kinds(text)
     # Multiple materials and disallowed tools require the semantic router; don't guess.
     if len(named) > 1 or named and named[0] not in available:
         return _chat()
@@ -198,6 +242,8 @@ async def decide_tool(
                 "confidence": 1.0, "routed": True,
                 "alternatives": [{"tool": "deep_research", "probability": 1.0}]}
     fallback = fallback_tool_decision(text, allowed, artifacts or [])
+    if fallback["tool"] == "spreadsheet" and DIRECT_SPREADSHEET_REQUEST.search(text):
+        return fallback
     if len(text) < MIN_TEXT_LENGTH or not settings.OPENAI_API_KEY:
         return fallback
 
@@ -258,6 +304,11 @@ async def decide_tool(
     anchored = action in ("edit", "ask_about") and act_conf >= MIN_CONFIDENCE and art_conf < MIN_CONFIDENCE and bool(referents)
     if anchored:
         artifact, art_conf = referents[-1]["type"], act_conf
+    if action in ("edit", "ask_about"):
+        # The noun the user wrote beats the model's guess: «modifica il documento» never edits the page made earlier.
+        named_existing = [a["type"] for a in referents if a["type"] in named_kinds(text)]
+        if named_existing and artifact not in named_existing:
+            artifact, art_conf = named_existing[-1], max(art_conf, act_conf)
     if artifact in HANDOFF_IDS and artifact != "presentation" and artifact not in existing and action in ("create", "edit"):
         # A platform section has nothing in this chat to edit: "edit" ("mettilo in un documento") also means create there.
         action, act_conf = "create", max(act_conf, act_probs.get("create", 0.0) + act_probs.get("edit", 0.0))
@@ -271,13 +322,18 @@ async def decide_tool(
             return fallback
         return _chat(action="chat", **info)
 
-    if artifact in HANDOFF_IDS and artifact != "presentation" and action != "create":
-        # Platform sections live outside the chat: there is no artifact here to edit or to ask about.
+    if artifact in HANDOFF_IDS and artifact != "presentation" and not (action == "edit" and artifact in existing) and action != "create":
+        # Platform sections live outside the chat: questions about them are plain chat (the history carries the card).
         return _chat(action="chat", **info)
     if action in ("edit", "ask_about"):
         if artifact not in existing:
-            # The named artifact does not exist: fall back to the most recent one, else treat as a fresh request.
-            if referents:
+            # The named artifact does not exist. When the user wrote its noun («il documento») it is not a vague
+            # follow-up of an older, different artifact: it is something new. Otherwise the newest artifact is meant.
+            if artifact in named_kinds(text):
+                if action == "ask_about":
+                    return _chat(action="chat", **info)
+                action = "create"
+            elif referents:
                 artifact = referents[-1]["type"]
             elif action == "edit":
                 action = "create"

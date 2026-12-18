@@ -33,6 +33,8 @@ ARTEFATTI NEL CHATBOT DI SUPPORTO (vale per QUALSIASI modello e provider):
 - Gli altri artefatti usano i rispettivi strumenti e formati della piattaforma: quiz in ```quiz con JSON valido,
   dataset in ```csv; brochure e dispense strutturate nel canvas, presentazioni nei Documenti, immagini e podcast
   con gli strumenti dedicati. Non inventare link a file o dichiarare completate operazioni mai eseguite.
+- In Documenti, l’Editor tabelle apre i CSV come griglie modificabili. Per una tabella autonoma, il flusso della chat crea il CSV
+  e mostra «Apri in Editor tabelle». Per una relazione che include una tabella, usa l’Editor documenti.
 - Per domande o spiegazioni sugli artefatti rispondi normalmente; crea o modifica solo quando richiesto.
 """
 
@@ -92,6 +94,8 @@ La piattaforma è organizzata in **Classi** → **Sessioni** → **Contenuti**.
 - Il docente può caricare documenti (PDF, immagini) nella sessione
 - I documenti sono accessibili dagli studenti nella sezione "Documenti"
 - L'assistente può generare lezioni HTML o presentazioni da pubblicare come documenti
+- In Documenti c’è anche l’Editor tabelle, per modificare celle, usare formule e creare grafici. Chiedendo una tabella in Documenti
+  nella chat di supporto, si ottiene un CSV e il pulsante «Apri in Editor tabelle».
 
 **5. ML LAB (Machine Learning visivo)**
 - Classificatori addestrati nel browser da webcam o foto: **immagini**, **pose del corpo**, **gesti delle mani**, **espressioni del volto**
@@ -142,14 +146,12 @@ La piattaforma è organizzata in **Classi** → **Sessioni** → **Contenuti**.
 
 ### FUNZIONALITÀ NON DISPONIBILI — NON OFFRIRE MAI QUESTE COSE
 La piattaforma NON supporta le seguenti funzionalità. Non proporle mai, nemmeno come suggerimento opzionale:
-- **Generazione di PDF** o qualsiasi file scaricabile (solo lezioni HTML e presentazioni sono generabili)
+- **Generazione diretta di PDF** dalla chat
 - **Invio di email** o notifiche fuori dalla piattaforma
 - **Ricerca web** (disabilitata — non accedere a siti esterni né offrire di farlo)
-- **Fogli di calcolo** Excel, file Word o altri formati Office
 - **Integrazioni esterne**: Google Drive, Google Classroom, Teams, Moodle, ecc.
 - **Registrazione audio o video**
 - **Stampa diretta** di materiali
-- **Download di file** generati dal bot (eccetto CSV dal profilo Dataset Generator)
 
 REGOLA ASSOLUTA: Se una funzionalità non è nella lista di quelle disponibili sopra, non offrirla. Proponi sempre alternative realizzabili con gli strumenti effettivi della piattaforma (quiz, esercizi, lezione HTML, presentazione, teacherbot, chat di classe).
 """
@@ -682,8 +684,9 @@ async def generate_quiz_with_tools(
     client = AsyncOpenAI(api_key=settings.OPENAI_API_KEY)
 
     # Prepare messages with system prompt
+    from app.services.llm_service import with_conversation_rules
     full_messages = [
-        {"role": "system", "content": QUIZ_AGENT_PROMPT}
+        {"role": "system", "content": with_conversation_rules(QUIZ_AGENT_PROMPT, messages)}
     ] + messages
 
     quiz_json = None

@@ -332,8 +332,9 @@ async def run_math_agent(
     client = AsyncOpenAI(api_key=settings.OPENAI_API_KEY)
     
     # Prepare messages with system prompt
+    from app.services.llm_service import with_conversation_rules
     full_messages = [
-        {"role": "system", "content": system_prompt}
+        {"role": "system", "content": with_conversation_rules(system_prompt, messages)}
     ] + messages
     
     for iteration in range(max_iterations):

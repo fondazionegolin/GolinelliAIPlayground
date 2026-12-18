@@ -7,6 +7,7 @@ import { createVibePlatformApi } from '@/lib/vibePlatform'
 import { apiErrorText } from '@/lib/apiError'
 import { tl } from '@/i18n/tl'
 import type { LibraryProject } from '@/components/coding/VibeLabLibrary'
+import VibeSiteDataPanel from '@/components/coding/VibeSiteDataPanel'
 
 /** Public address of a project on the web: the platform app, or the last published static site. */
 export function projectWebUrl(project: LibraryProject): string | null {
@@ -97,6 +98,7 @@ export default function VibeProjectShareDialog({ project, isTeacher, onClose, on
             {shared ? <><EyeOff className="h-3.5 w-3.5" /> {tl("Nascondi alla classe")}</> : <><Users className="h-3.5 w-3.5" /> {tl("Condividi con la classe")}</>}
           </Button>
         </SharePanel>
+        {!state.platform_id && <VibeSiteDataPanel projectId={state.id} />}
         {isTeacher && onCopyToSessions && (
           <SharePanel icon={<Copy />} title={tl("Altre classi e sessioni")} description={tl("Ogni sessione scelta riceve una copia indipendente.")}>
             <Button className="mt-3 rounded-full" tone="neutral" surface="outline" density="compact" onClick={onCopyToSessions}>

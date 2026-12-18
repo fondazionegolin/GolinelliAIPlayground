@@ -251,7 +251,7 @@ async def generate_validated(stage, instruction, schema, validate, image, on_usa
     options = {"output_config": output_config, **({"thinking": {"type": "adaptive"}} if think else _thinking_off(model))}
     messages = [{"role": "user", "content": [
         {"type": "text", "text": instruction + schema_text},
-        image_part(provider, image),
+        *([image_part(provider, image)] if image else []),
         *(image_part(provider, extra) for extra in extra_images),
     ]}]
     for attempt in range(2):
@@ -267,7 +267,7 @@ async def generate_validated(stage, instruction, schema, validate, image, on_usa
                 raise
             logger.warning("visual_stage schema %s too large for structured outputs, using prompt schema", schema.__name__)
             _UNSTRUCTURED.add(schema.__name__)
-            return await generate_validated(stage, instruction, schema, validate, image, on_usage, max_tokens, system_prompt, role, think, extra_images)
+            return await generate_validated(stage, instruction, schema, validate, image, on_usage, max_tokens, system_prompt, role, think, extra_images, pair)
         # Per-stage latency and tokens: the baseline every change to the pipeline is measured against.
         logger.info("visual_stage stage=%s attempt=%d model=%s/%s ms=%d prompt_tokens=%s completion_tokens=%s",
                     stage, attempt, provider, model, (time.monotonic() - started) * 1000,

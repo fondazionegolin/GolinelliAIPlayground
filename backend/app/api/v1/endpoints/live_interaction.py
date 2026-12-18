@@ -27,6 +27,7 @@ from app.services.credit_service import credit_service
 from app.services import live_runs, reference_pdf
 from app.services.json_extract import extract_json
 from app.services.llm_service import llm_service
+from app.services.model_roles import pair_for
 from app.services.teacherbot_escape_room import ESCAPE_PROMPT, answers_match, generate_plan, judge_semantic_answer, validate_plan
 
 teacher_router = APIRouter()
@@ -1175,9 +1176,12 @@ Il docente ha scritto questa bozza (domanda o prompt): "{body.draft_text}"
 Completa/migliora la slide di tipo "{body.slide_type}" a partire dalla bozza, restando fedele all'argomento scritto dal docente.
 Rispondi SOLO con un oggetto JSON valido contenente esclusivamente i campi previsti per questo tipo di slide (vedi schema sopra). Nessun testo fuori dal JSON."""
 
+    provider, model = pair_for("class.live_interaction")
     llm_response = await llm_service.generate(
         messages=[{"role": "user", "content": body.draft_text}],
         system_prompt=system_prompt,
+        provider=provider,
+        model=model,
         temperature=0.6,
         max_tokens=600,
     )
@@ -1270,9 +1274,12 @@ Rispondi SOLO con un oggetto JSON valido con questa forma:
 {{"title": "titolo breve della sessione", "slides": [ {{"type": "mcq|wordwall|opinion|feedback", ...campi previsti per quel tipo...}}, ... ]}}
 Nessun testo fuori dal JSON."""
 
+    provider, model = pair_for("class.live_interaction")
     llm_response = await llm_service.generate(
         messages=[{"role": "user", "content": body.topic}],
         system_prompt=system_prompt,
+        provider=provider,
+        model=model,
         temperature=0.7,
         max_tokens=min(6000, 800 + 300 * num_slides),
     )

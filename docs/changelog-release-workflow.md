@@ -19,6 +19,8 @@ Ogni push che introduce feature, miglioramenti o fix rilevanti deve produrre anc
 6. Dopo la pubblicazione si esegue `python3 scripts/generate_git_changelog.py --mark-published`: la bozza successiva riparte dai commit seguenti.
 7. Solo dopo la release note si procede al push.
 
+La pubblicazione prepara una bozza in **Admin → Email → Aggiornamenti**. La bozza riprende le voci del changelog. Nell’editor si possono inserire attività didattiche, caricare immagini o acquisire uno screenshot della scheda scelta nel browser. Prima di accodare l’invio si rivede l’anteprima, si escludono eventuali destinatari dall’indirizzario dei docenti e si conferma il conteggio finale.
+
 ## Convenzione consigliata
 
 - `new`: feature nuove percepibili dagli utenti

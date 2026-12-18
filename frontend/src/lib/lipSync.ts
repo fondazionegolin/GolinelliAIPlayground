@@ -87,7 +87,7 @@ interface Playable { buffer: AudioBuffer; visemes: VisemeSegment[]; text: string
  */
 export class SpeechQueue {
   private items: Promise<Playable | null>[] = []
-  private source: AudioBufferSourceNode | null = null
+  private playback: { source: AudioBufferSourceNode; gain: GainNode } | null = null
   private visemes: VisemeSegment[] = []
   private startedAt = 0
   private running = false
@@ -125,20 +125,31 @@ export class SpeechQueue {
     if (!this.speaking) this.hooks.onIdle()
   }
 
-  stop() {
+  stop(fadeSeconds = 0) {
     this.generation++
     this.items = []
     this.ended = false
-    const source = this.source
-    this.source = null
+    const playback = this.playback
+    this.playback = null
     this.visemes = []
     this.running = false
-    if (source) { source.onended = null; try { source.stop() } catch { /* already stopped */ } source.disconnect() }
+    if (!playback) return
+
+    const { source, gain } = playback
+    const now = this.context.currentTime
+    if (fadeSeconds > 0 && this.context.state === 'running') {
+      gain.gain.setValueAtTime(gain.gain.value, now)
+      gain.gain.linearRampToValueAtTime(0, now + fadeSeconds)
+      source.stop(now + fadeSeconds)
+    } else {
+      gain.disconnect()
+      source.stop()
+    }
   }
 
   /** Current mouth shape, or null when nothing is being spoken. */
   mouth(): MouthShape | null {
-    if (!this.source) return null
+    if (!this.playback) return null
     const lag = this.context.outputLatency || 0
     return mouthAt(this.visemes, this.context.currentTime - this.startedAt - lag)
   }
@@ -154,10 +165,17 @@ export class SpeechQueue {
       if (!playable) continue
       await new Promise<void>(resolve => {
         const source = this.context.createBufferSource()
+        const gain = this.context.createGain()
         source.buffer = playable.buffer
-        source.connect(this.analyser)
-        source.onended = () => { if (this.source === source) this.source = null; source.disconnect(); resolve() }
-        this.source = source
+        source.connect(gain).connect(this.analyser)
+        const playback = { source, gain }
+        source.onended = () => {
+          if (this.playback === playback) this.playback = null
+          source.disconnect()
+          gain.disconnect()
+          resolve()
+        }
+        this.playback = playback
         this.visemes = playable.visemes
         this.startedAt = this.context.currentTime
         this.hooks.onStart(playable.text)

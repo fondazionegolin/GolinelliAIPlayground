@@ -173,7 +173,7 @@ def _box_from_local(plane: dict, pts: list[Vec]) -> tuple[Vec, Vec, Vec]:
 
 def extrusion_object(sketch: dict, plane: dict, lo: float, hi: float, obj_id: str, name: str, color: str, hole: bool,
                      points: list[list[float]]) -> tuple[Optional[dict], Optional[str]]:
-    ents = [e for e in sketch["params"]["sketch"]["entities"] if e.get("type") != "point"]
+    ents = [e for e in sketch["params"]["sketch"]["entities"] if e.get("type") != "point" and not e.get("construction")]
     pts = [p for e in ents for p in entity_points(e)]
     if not pts:
         return None, "lo sketch non ha tratti da estrudere"
@@ -189,7 +189,7 @@ def extrusion_object(sketch: dict, plane: dict, lo: float, hi: float, obj_id: st
 
 def revolve_object(sketch: dict, plane: dict, entity_ids: list[str], axis: dict, angle: float, obj_id: str, name: str,
                    color: str, hole: bool) -> tuple[Optional[dict], Optional[str]]:
-    ents = [e for e in sketch["params"]["sketch"]["entities"] if e.get("id") in entity_ids and e.get("type") != "point"]
+    ents = [e for e in sketch["params"]["sketch"]["entities"] if e.get("id") in entity_ids and e.get("type") != "point" and not e.get("construction")]
     pts = [p for e in ents for p in entity_points(e)]
     if not pts:
         return None, "nessun tratto da ruotare (controlla 'entities')"

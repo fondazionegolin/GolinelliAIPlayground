@@ -64,6 +64,7 @@ from app.services.presentation_themes import THEMES, THEMES_BY_ID, resolve_theme
 from app.services.presentation_styles import clean_color as _clean_hex_color
 from app.services.slide_sanitizer import sanitize_slide_text_html
 from app.services import document_assist
+from app.services import workbook_plan
 from app.services import presentation_studio as studio_service
 from app.models.alert import ContentAlert
 from app.realtime.gateway import notify_teacher_content_alert, sio
@@ -700,12 +701,13 @@ async def _mint_realtime_voice_secret(
             "audio": {
                 "input": {
                     "transcription": {"model": settings.OPENAI_REALTIME_TRANSCRIBE_MODEL},
-                    # In Supporto Docente, end the audio turn after a pause.
-                    # The support chat, not Realtime, produces the reply.
+                    **({"noise_reduction": {"type": "near_field"}} if automatic_turns else {}),
+                    # The chat handles replies and interruptions. Realtime only segments and transcribes.
                     "turn_detection": {
                         "type": "server_vad",
-                        "prefix_padding_ms": 300,
-                        "silence_duration_ms": 650,
+                        "threshold": 0.65,
+                        "prefix_padding_ms": 350,
+                        "silence_duration_ms": 900,
                         "create_response": False,
                         "interrupt_response": False,
                     } if automatic_turns else None,
@@ -906,6 +908,62 @@ class SupportSpeechRequest(BaseModel):
 
 class TeacherbotSpeechRequest(SupportSpeechRequest):
     teacherbot_id: UUID
+
+
+class RealtimeTutorSessionRequest(BaseModel):
+    language: str = "it"
+    history: list[RealtimeHistoryMessage] = Field(default_factory=list, max_length=24)
+
+
+@router.post("/realtime/tutor-session")
+async def create_realtime_tutor_session(
+    request: RealtimeTutorSessionRequest,
+    auth: Annotated[StudentOrTeacher, Depends(get_student_or_teacher)],
+):
+    """Live voice with the student's Tutor AI (Marino), same mode as the teacher's support call.
+
+    Realtime only transcribes the student's turns (automatic turn detection, no reply of its own): the tutor chat
+    writes the answer and ElevenLabs speaks it with visemes for Marino's lips (``/realtime/tutor-speech``).
+    """
+    if not settings.OPENAI_API_KEY:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "L'interazione vocale non è configurata")
+    instructions = _voice_mode_wrapper(
+        get_profile("tutor").get("system_prompt", ""), request.language, "warm", "normal",
+        exam_mode=False, history=request.history,
+    )
+    actor_id = str(auth.teacher.id if auth.is_teacher else auth.student.id)
+    secret = await _mint_realtime_voice_secret(instructions, None, actor_id, text_only=True, automatic_turns=True)
+    return {**secret, "voice_engine": "elevenlabs"}
+
+
+@router.post("/realtime/tutor-speech")
+async def synthesize_tutor_speech(
+    request: SupportSpeechRequest,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    auth: Annotated[StudentOrTeacher, Depends(get_student_or_teacher)],
+):
+    """Marino's voice for one sentence of the Tutor AI. Students charge their session's credit scope."""
+    from app.services import call_tts, viseme_timeline
+
+    if auth.is_teacher:  # teacher previewing the student chat
+        speech = await call_tts.synthesize_timed(db, auth.teacher, request.text, request.language.lower())
+    else:
+        row = (await db.execute(
+            select(Session, Class, User)
+            .join(Class, Session.class_id == Class.id)
+            .join(User, Class.teacher_id == User.id)
+            .where(Session.id == auth.student.session_id, Session.tenant_id == auth.student.tenant_id,
+                   Class.tenant_id == auth.student.tenant_id, User.tenant_id == auth.student.tenant_id)
+        )).first()
+        if not row:
+            raise HTTPException(404, "Sessione non disponibile")
+        session, class_, teacher = row
+        speech = await call_tts.synthesize_timed(
+            db, teacher, request.text, request.language.lower(), class_id=class_.id,
+            session_id=session.id, student_id=auth.student.id,
+        )
+    return {"audio": base64.b64encode(speech.audio).decode("ascii"), "mime": "audio/mpeg",
+            "visemes": viseme_timeline.timeline(speech.alignment)}
 
 
 @router.post("/realtime/teacherbot-speech")
@@ -3027,6 +3085,60 @@ def _merge_deck_patch(original: list[dict], patch: dict, width: int, height: int
     return result
 
 
+@router.post("/documents/workbook-plan")
+async def propose_workbook_plan(
+    request: dict,
+    http_request: Request,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    teacher: Annotated[User, Depends(get_current_teacher)],
+):
+    """Guided «Eserciziario»: propose (mode create), revise (revise) or rewrite one chapter (chapter) of the plan the
+    teacher edits before the document is written. Returns {"plan": {...}}."""
+    brief = workbook_plan.normalize_brief(request.get("brief"))
+    mode = str(request.get("mode") or "create")
+    mode = mode if mode in ("create", "revise", "chapter") else "create"
+    current = workbook_plan.normalize_plan(request.get("plan")) if mode != "create" else None
+    instruction = str(request.get("instruction") or "").strip()[:1500]
+    chapter = int(request.get("chapter") or 0)
+    if mode == "create" and len(brief["topic"]) < 3 and len(brief["source_text"].strip()) < 20:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Scrivi l'argomento dell'eserciziario")
+    if mode != "create" and not current:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Struttura mancante")
+    if mode == "revise" and not instruction:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Scrivi cosa cambiare")
+    if not await credit_service.check_availability(db, teacher.tenant_id, 0.01, teacher.id, None, None, None):
+        raise HTTPException(status_code=402, detail="Credit limit exceeded")
+    provider, model = model_roles.pair_for("documents.outline")
+    system, message = workbook_plan.plan_messages(mode, brief, current, instruction, chapter, get_ui_language(http_request))
+    plan = None
+    for attempt in range(2):  # an unreadable answer (broken JSON) gets one more try
+        response = await llm_service.generate(
+            messages=[{"role": "user", "content": message + ("" if attempt == 0 else
+                       "\n\nATTENZIONE: rispondi SOLO con il JSON valido richiesto, senza virgolette dritte dentro i testi.")}],
+            system_prompt=system, provider=provider, model=model,
+            temperature=0.4 if attempt == 0 else 0.2, max_tokens=8000, allow_web_search=False,
+        )
+        used_provider, used_model = response.provider or provider, response.model or model
+        cost = credit_service.calculate_cost_for_model(used_provider, used_model, response.prompt_tokens, response.completion_tokens)
+        await safe_track_usage(
+            db, teacher.tenant_id, used_provider, used_model, cost,
+            enrich_usage_with_environmental_impact({
+                "type": "workbook_plan", "mode": mode, "prompt_tokens": response.prompt_tokens,
+                "completion_tokens": response.completion_tokens, "total_tokens": response.prompt_tokens + response.completion_tokens,
+            }, provider=used_provider, model=used_model),
+            teacher.id, None, None, None, context="document_generate",
+        )
+        plan = workbook_plan.apply_response(mode, response.content or "", brief, current, chapter)
+        if plan:
+            break
+        logger.warning("Workbook plan unreadable (attempt %s, %s tokens): %s", attempt + 1, response.completion_tokens,
+                       (response.content or "")[:400].replace("\n", " "))
+    if not plan:
+        # Not 502: behind Cloudflare a 5xx body is replaced by its own error page.
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="La proposta dell'AI non era leggibile: riprova.")
+    return {"plan": plan}
+
+
 @router.post("/documents/generate-stream")
 async def generate_document_stream(
     request: dict,
@@ -3040,39 +3152,50 @@ async def generate_document_stream(
     Text written earlier in the chat arrives as ``material``: reference for the writers, never pasted as is.
     """
     brief = str(request.get("brief") or "").strip()
+    # A plan approved in the guided workbook studio: the document follows it chapter by chapter.
+    workbook_brief = workbook_plan.normalize_brief(request.get("workbook_brief")) if request.get("plan") else None
+    plan = workbook_plan.normalize_plan(request.get("plan"), (workbook_brief or {}).get("kinds") or None) if workbook_brief else None
+    if plan and workbook_brief:
+        brief = workbook_plan.brief_text(workbook_brief)
     if not brief:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Brief required")
     if not await credit_service.check_availability(db, teacher.tenant_id, 0.02, teacher.id, None, None, None):
         raise HTTPException(status_code=402, detail="Credit limit exceeded")
     language = get_ui_language(http_request)
-    material = str(request.get("material") or "")[:60000]
-    title_hint = str(request.get("title") or "")[:160]
+    material = str(request.get("material") or (workbook_brief or {}).get("source_text") or "")[:60000]
+    title_hint = str(request.get("title") or (plan or {}).get("title") or "")[:160]
+    outline_provider, outline_model = model_roles.pair_for("documents.outline")
+    writer_provider, writer_model = model_roles.pair_for("documents.writer")
 
     async def stream():
         usage = document_assist.WriteResult(html="", words=0)
         try:
             async for event in document_assist.generate_document_stream(
                 generate=llm_service.generate, brief=brief, title_hint=title_hint, material=material, language=language,
-                outline_provider=model_roles.provider_for("chat.fast"), outline_model=model_roles.model_for("chat.fast"),
-                provider=model_roles.provider_for("chat.default"), model=model_roles.model_for("chat.default"), usage=usage,
+                outline_provider=outline_provider, outline_model=outline_model,
+                provider=writer_provider, model=writer_model, usage=usage,
+                plan=plan, lesson=(workbook_brief or {}).get("lesson") or "completa",
             ):
                 yield json.dumps(event, ensure_ascii=False) + "\n"
         except Exception as exc:  # the client keeps what already arrived
             logger.exception("Document generation stream failed")
             yield json.dumps({"type": "error", "detail": str(exc)[:300]}, ensure_ascii=False) + "\n"
         finally:
-            if usage.responses:
-                last = usage.responses[-1]
-                real_provider = last.provider or settings.DEFAULT_LLM_PROVIDER
-                real_model = last.model or settings.DEFAULT_LLM_MODEL
-                cost = credit_service.calculate_cost_for_model(real_provider, real_model, usage.prompt_tokens, usage.completion_tokens)
+            by_model: dict[tuple[str, str], list] = {}
+            for response in usage.responses:
+                identity = (response.provider or writer_provider, response.model or writer_model)
+                by_model.setdefault(identity, []).append(response)
+            for (provider, model), responses in by_model.items():
+                prompt_tokens = sum(response.prompt_tokens for response in responses)
+                completion_tokens = sum(response.completion_tokens for response in responses)
+                cost = credit_service.calculate_cost_for_model(provider, model, prompt_tokens, completion_tokens)
                 await safe_track_usage(
-                    db, teacher.tenant_id, real_provider, real_model, cost,
+                    db, teacher.tenant_id, provider, model, cost,
                     enrich_usage_with_environmental_impact({
-                        "type": "document_generate", "calls": len(usage.responses), "words": usage.words,
-                        "prompt_tokens": usage.prompt_tokens, "completion_tokens": usage.completion_tokens,
-                        "total_tokens": usage.prompt_tokens + usage.completion_tokens,
-                    }, provider=real_provider, model=real_model),
+                        "type": "document_generate", "calls": len(responses), "words": usage.words,
+                        "prompt_tokens": prompt_tokens, "completion_tokens": completion_tokens,
+                        "total_tokens": prompt_tokens + completion_tokens,
+                    }, provider=provider, model=model),
                     teacher.id, None, None, None, context="document_generate",
                 )
 
@@ -3097,6 +3220,8 @@ async def document_context_assist(
 
     provider = request.get("provider")
     model = normalize_llm_model(provider, request.get("model"))
+    if not provider and not model and target_kind in {"selected_text", "document"}:
+        provider, model = model_roles.pair_for("documents.writer")
     language = get_ui_language(http_request)
     dims = request.get("dims") if isinstance(request.get("dims"), dict) else {"width": 960, "height": 540}
     canvas_width = int(_bounded_number(dims.get("width"), 960, 320, 1600))
@@ -3955,6 +4080,7 @@ class HandoffRequest(BaseModel):
     conversation_id: Optional[UUID] = None  # teacher chat conversation: the card is stored in it
     recent: List[dict] = Field(default_factory=list)  # [{"role", "content"}]
     materials: List[dict] = Field(default_factory=list)  # [{"name", "text"}] extracted from attached documents
+    previous: Optional[dict] = None  # the earlier card for the same section when the user asks to change it
 
 
 @router.post("/handoff/materials")
@@ -3993,7 +4119,7 @@ async def plan_platform_handoff(
     from app.services.platform_handoff import plan_handoff
     return await plan_handoff(db, auth, target=request.target, prompt=request.prompt,
                               conversation_id=request.conversation_id, history=request.recent[-6:],
-                              materials=request.materials[:5])
+                              materials=request.materials[:5], previous=request.previous)
 
 
 @router.post("/generate-image")

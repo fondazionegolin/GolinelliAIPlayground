@@ -4,6 +4,7 @@ import { Loader2 } from '@/components/icons'
 import { codingApi } from '@/lib/api'
 import CodingSandpackPreview from '@/components/coding/CodingSandpackPreview'
 import { tl } from '@/i18n/tl'
+import { PUBLIC_SITE_ACTIONS, handleSiteAction, siteErrorMessage } from '@/lib/codingSiteHost'
 
 // New projects are real React apps (rendered by Sandpack); legacy ones are static HTML/CSS/JS.
 function isReactProject(files: PublishedFile[]): boolean {
@@ -50,10 +51,12 @@ export default function PublicCodingSitePage() {
   }, [slug])
 
   useEffect(() => {
-    // Published apps run outside the platform (no login): the bridge still gets an answer right away
-    // instead of hanging on a timeout. Data lives in memory for the visit; AI features are unavailable.
-    const guestData = new Map<string, unknown>()
-    const handleMessage = (event: MessageEvent) => {
+    // Published pages: data, demo accounts, uploaded files and shared state are saved on the server, private to each
+    // visitor (the signed-in student/teacher, a demo account, or this device for anonymous guests), so they are
+    // still there on the next visit. AI features need the page opened inside Golinelli.ai.
+    if (!slug) return
+    const target = { kind: 'public' as const, slug }
+    const handleMessage = async (event: MessageEvent) => {
       const data = (event.data || {}) as { source?: string; action?: string; url?: string; id?: string; payload?: any }
       if (data.source !== 'golinelli-coding-preview') return
       if (!Array.from(document.querySelectorAll('iframe')).some((frame) => frame.contentWindow === event.source)) return
@@ -66,17 +69,22 @@ export default function PublicCodingSitePage() {
         { source: 'golinelli-coding-host', id: data.id, ...payload },
         { targetOrigin: event.origin && event.origin !== 'null' ? event.origin : '*' },
       )
-      const key = String(data.payload?.key || '')
-      if (data.action === 'me') reply({ ok: true, result: { name: 'Ospite', role: 'guest' } })
-      else if (data.action === 'loadData') reply({ ok: true, result: { key, value: guestData.get(key) ?? null } })
-      else if (data.action === 'saveData') { guestData.set(key, data.payload?.value ?? null); reply({ ok: true, result: { key, value: data.payload?.value ?? null } }) }
-      else if (data.action === 'deleteData') { guestData.delete(key); reply({ ok: true, result: {} }) }
-      else if (data.action === 'openExternalLink') reply({ ok: true, result: {} })
-      else reply({ ok: false, error: tl("Questa funzione è disponibile solo aprendo l’app dentro Golinelli.ai.") })
+      if (data.action === 'openExternalLink') { reply({ ok: true, result: {} }); return }
+      if (PUBLIC_SITE_ACTIONS.has(String(data.action))) {
+        try {
+          reply({ ok: true, result: await handleSiteAction(target, String(data.action), data.payload || {}) })
+        } catch (err) {
+          if (data.action === 'me') reply({ ok: true, result: { name: 'Ospite', role: 'guest' } })
+          else reply({ ok: false, error: siteErrorMessage(err) })
+        }
+        return
+      }
+      reply({ ok: false, error: tl("Questa funzione è disponibile solo aprendo l’app dentro Golinelli.ai.") })
     }
-    window.addEventListener('message', handleMessage)
-    return () => window.removeEventListener('message', handleMessage)
-  }, [])
+    const listener = (event: MessageEvent) => { void handleMessage(event) }
+    window.addEventListener('message', listener)
+    return () => window.removeEventListener('message', listener)
+  }, [slug])
 
   const isReact = useMemo(() => (site ? isReactProject(site.files) : false), [site])
   const html = useMemo(() => (site && !isReact ? buildPublicHtml(site.files, site.title) : ''), [site, isReact])

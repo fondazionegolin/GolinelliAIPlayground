@@ -251,7 +251,8 @@ export default function NotebookP5Preview({
             key={`${previewNonce}:${mlModels.map((model) => model.id).join(',')}`}
             title={tl("Anteprima p5.js")}
             srcDoc={buildPreviewDoc(files, activeLibraries, mlModels)}
-            sandbox={needsCamera ? 'allow-scripts allow-same-origin' : 'allow-scripts'}
+            // allow-downloads: p5 save() / saveCanvas() / saveJSON() trigger a download, silently blocked without it
+            sandbox={needsCamera ? 'allow-scripts allow-same-origin allow-downloads' : 'allow-scripts allow-downloads'}
             allow={needsCamera ? 'camera; microphone' : undefined}
             className="h-full w-full border-0 bg-white"
             onLoad={(e) => {

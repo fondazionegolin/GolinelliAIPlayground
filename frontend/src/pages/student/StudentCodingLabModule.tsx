@@ -1,3 +1,4 @@
+import { SITE_ACTIONS, handleSiteAction, siteErrorMessage } from '@/lib/codingSiteHost'
 import { SectionHeading, SectionIllustration } from '@/design/primitives/SectionHeading'
 import inspectorSparkles from '@/components/icons/inspector-sparkles.generated'
 import { imageToDataUrl, extractDocument, isImageFile, isVibeProjectAttachment, VIBE_DOC_ACCEPT, VIBE_MAX_DOCS, VIBE_MAX_IMAGES, type VibeDocument, type VibeProjectImage } from '@/lib/vibeAttachments'
@@ -191,7 +192,7 @@ type UpstreamStatus = {
 type PreviewApiRequest = {
   source?: 'golinelli-coding-preview'
   id?: string
-  action?: 'chat' | 'chatStream' | 'json' | 'vision' | 'places' | 'tile' | 'device' | 'me' | 'sharedGet' | 'sharedSet' | 'sharedAppend' | 'captureResult' | 'mediaStatus' | 'mlStatus' | 'generateImage' | 'saveData' | 'loadData' | 'deleteData' | 'askAgent' | 'openExternalLink' | 'reportError' | 'platformPreview' | 'teacherbotPreview'
+  action?: 'chat' | 'chatStream' | 'json' | 'vision' | 'places' | 'tile' | 'device' | 'me' | 'sharedGet' | 'sharedSet' | 'sharedAppend' | 'captureResult' | 'mediaStatus' | 'mlStatus' | 'generateImage' | 'saveData' | 'loadData' | 'deleteData' | 'authRegister' | 'authLogin' | 'authLogout' | 'authCurrent' | 'authProfile' | 'filesUpload' | 'filesList' | 'filesRemove' | 'askAgent' | 'openExternalLink' | 'reportError' | 'platformPreview' | 'teacherbotPreview'
   payload?: Record<string, unknown>
 }
 
@@ -1184,28 +1185,14 @@ export default function StudentCodingLabModule({ sessionId, sharedProject, isTea
           return
         }
 
-        if (data.action === 'saveData' || data.action === 'loadData' || data.action === 'deleteData') {
+        if (SITE_ACTIONS.has(String(data.action))) {
+          // Data, demo accounts and uploaded files of the page under test: the owner's workspace (or the demo account logged in).
           const projectId = selectedProjectIdRef.current
           if (!projectId) { reply({ ok: false, error: tl("Nessun progetto attivo.") }); return }
-          const key = String(data.payload?.key || '').trim()
-          if (!key) { reply({ ok: false, error: tl("Chiave dati mancante.") }); return }
-
-          if (data.action === 'saveData') {
-            const response = await codingApi.putProjectData(projectId, key, data.payload?.value ?? null)
-            reply({ ok: true, result: response.data })
-            return
-          }
-          if (data.action === 'deleteData') {
-            await codingApi.deleteProjectData(projectId, key)
-            reply({ ok: true, result: {} })
-            return
-          }
           try {
-            const response = await codingApi.getProjectData(projectId, key)
-            reply({ ok: true, result: response.data })
-          } catch (err: any) {
-            if (err?.response?.status === 404) { reply({ ok: true, result: { key, value: null } }); return }
-            throw err
+            reply({ ok: true, result: await handleSiteAction({ kind: 'editor', projectId }, String(data.action), data.payload || {}) })
+          } catch (err) {
+            reply({ ok: false, error: siteErrorMessage(err) })
           }
           return
         }
@@ -4792,6 +4779,18 @@ function injectPreviewRuntime(html: string, htmlFiles: Record<string, string>, c
     saveData: ({ key, value } = {}) => callHost('saveData', { key, value }),
     loadData: ({ key } = {}) => callHost('loadData', { key }),
     deleteData: ({ key } = {}) => callHost('deleteData', { key }),
+    auth: {
+      register: (args = {}) => callHost('authRegister', { username: args.username, password: args.password, name: args.name, profile: args.profile }),
+      login: (args = {}) => callHost('authLogin', { username: args.username, password: args.password }),
+      logout: () => callHost('authLogout', {}),
+      current: () => callHost('authCurrent', {}),
+      updateProfile: (args = {}) => callHost('authProfile', { name: args.name, profile: args.profile }),
+    },
+    files: {
+      upload: (file, options = {}) => callHost('filesUpload', { file, name: options.name }, 120000),
+      list: () => callHost('filesList', {}),
+      remove: (id) => callHost('filesRemove', { id: (id && id.id) || id }),
+    },
   };
   function cssPathFor(node) {
     if (!node || node.nodeType !== 1) return '';

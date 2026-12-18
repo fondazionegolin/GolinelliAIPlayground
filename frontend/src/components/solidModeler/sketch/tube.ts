@@ -45,7 +45,7 @@ export function tubeGeometry(paths: TubePath[], diameter: number): THREE.BufferG
 
 export function makeSketchTube(sketch: PrimitiveObject, diameter: number): PrimitiveObject | null {
   if (!Number.isFinite(diameter) || diameter <= 0) return null
-  const entities = sketch.params.sketch?.entities ?? []
+  const entities = sketch.params.sketch?.entities.filter(e => !e.construction) ?? []
   const used = new Set<string>()
   const paths: TubePath[] = []
   for (const entity of entities) {

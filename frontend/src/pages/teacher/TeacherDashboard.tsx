@@ -51,6 +51,7 @@ const AgenticWorkflowLibraryPage = lazy(() => import('./AgenticWorkflowLibraryPa
 const TeacherFilesPage = lazy(() => import('./TeacherFilesPage'))
 // TeacherSupportChat is the index route — load eagerly for fast first paint
 import TeacherSupportChat from './TeacherSupportChat'
+import WhatsNewHost from '@/components/whatsNew/WhatsNewHost'
 
 // Right padding (pr-4) around the class-chat card; added to the column width so the
 // card edge tracks the cursor exactly while dragging the resize grip.
@@ -62,6 +63,7 @@ const SUPPORT_MIN_WIDTH = 340
 const SUPPORT_MAX_WIDTH = 760
 const SUPPORT_WIDTH_KEY = 'teacher-support-column-width'
 import { TeacherNavbar } from '@/components/TeacherNavbar'
+import { NavbarUserIdentity } from '@/design'
 import ChatSidebar from '@/components/ChatSidebar'
 import { PageFrame } from '@/components/ui/PageFrame'
 import { teacherApi } from '@/lib/api'
@@ -306,6 +308,9 @@ export default function TeacherDashboard() {
 
       <ShellFullscreenCorner />
 
+      {/* «Novità»: welcome popup at the first login after a release, then a guided tour of the new features. */}
+      {!isMobile && <WhatsNewHost />}
+
       {/* ── Desktop Navbar ── */}
       {!isMobile && (
         <TeacherNavbar
@@ -494,16 +499,17 @@ export default function TeacherDashboard() {
           ref={supportColumnRef}
           layout={!isResizingChat && !isResizingSupport}
           transition={{ type: 'spring', stiffness: 420, damping: 38, mass: 0.9 }}
-          className={`h-full overflow-hidden box-border ${
+          className={`overflow-hidden box-border ${
             isTeacherAssistantRoute && !showMobileHome
-              ? 'relative flex-1 bg-transparent opacity-100'
+              ? 'relative h-full flex-1 bg-transparent opacity-100'
               : teacherChatSidebarOpen
-                // Same card and gutter as the class chat column; keeps a gap from the collapsed class-chat dock too.
-                ? `relative flex-shrink-0 bg-transparent opacity-100 py-4 pl-3 ${!isMobile && showSidebar ? 'pr-0' : 'pr-3'}`
-                : 'pointer-events-none flex-shrink-0 bg-transparent opacity-0'
+                ? isMobile
+                  ? 'fixed inset-x-0 bottom-0 top-[calc(4rem+env(safe-area-inset-top))] z-40 bg-[var(--ds-surface-raised)]'
+                  : `relative h-full flex-shrink-0 bg-transparent opacity-100 py-4 pl-3 ${showSidebar ? 'pr-0' : 'pr-3'}`
+                : 'pointer-events-none h-full flex-shrink-0 bg-transparent opacity-0'
           }`}
           style={{
-            width: isTeacherAssistantRoute && !showMobileHome ? 'auto' : teacherChatSidebarOpen ? supportWidth + 12 + (!isMobile && showSidebar ? 0 : 12) : 0,
+            width: isTeacherAssistantRoute && !showMobileHome ? 'auto' : teacherChatSidebarOpen ? (isMobile ? '100%' : supportWidth + 12 + (showSidebar ? 0 : 12)) : 0,
             transformOrigin: 'right bottom',
           }}
           aria-hidden={(!isTeacherAssistantRoute || showMobileHome) && !teacherChatSidebarOpen}
@@ -635,6 +641,10 @@ function TeacherMobileNavigation({
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
   const [sessionsOpen, setSessionsOpen] = useState(false)
+  const accountRole = useAuthStore((state) => state.user?.role)
+  const badgeRole = accountRole === 'ADMIN' ? 'admin' : 'teacher'
+  const profileName = teacherName?.trim() || t('navbar.profile')
+  const roleLabel = t(`navbar.role_${badgeRole}`)
   const isHome = currentPath === '/teacher' || currentPath === '/teacher/'
 
   useEffect(() => setOpen(false), [currentPath])
@@ -647,10 +657,10 @@ function TeacherMobileNavigation({
 
   return (
     <>
-      <header className="fixed inset-x-0 top-0 z-50 border-b border-slate-200 bg-white px-2 pb-2 pt-[max(0.5rem,env(safe-area-inset-top))]">
+      <header className="fixed inset-x-0 top-0 z-50 border-b border-slate-200 bg-white px-1 pb-2 pt-[max(0.5rem,env(safe-area-inset-top))] min-[375px]:px-2">
         {/* One flex row, nothing absolutely positioned: menu · session (takes the free space) · tools · user */}
-        <div className="flex h-12 items-center gap-1">
-          <button type="button" onClick={() => setOpen(true)} className="flex h-10 w-10 shrink-0 items-center justify-center text-slate-700" aria-label={tl("Apri menu")}>
+        <div className="flex h-12 items-center min-[375px]:gap-1">
+          <button type="button" onClick={() => setOpen(true)} className="flex h-10 w-9 shrink-0 items-center justify-center text-slate-700 min-[375px]:w-10" aria-label={tl("Apri menu")}>
             <Menu className="h-6 w-6" strokeWidth={2.5} />
           </button>
           <button type="button" onClick={() => onNavigate('/teacher')} className="hidden min-w-0 flex-1 text-left sm:block">
@@ -661,16 +671,16 @@ function TeacherMobileNavigation({
           </button>
           <div className="min-w-0 flex-1 sm:flex-none">
             {currentSession ? (
-              <button type="button" onClick={() => onNavigate(`/teacher/sessions/${currentSession.id}`)} className="flex h-10 max-w-full items-center gap-2 rounded-full bg-emerald-50 px-3 text-left text-emerald-800 ring-1 ring-emerald-200 sm:max-w-[14rem]" title={currentSession.name}>
+              <button type="button" onClick={() => onNavigate(`/teacher/sessions/${currentSession.id}`)} className="flex h-10 max-w-full items-center gap-2 overflow-hidden rounded-full bg-emerald-50 px-1.5 text-left text-emerald-800 ring-1 ring-emerald-200 min-[375px]:px-3 sm:max-w-[14rem]" title={currentSession.name}>
                 <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-500 shadow-[0_0_0_3px_rgba(16,185,129,0.14)]" />
                 <span className="min-w-0"><span className="block text-[8px] font-semibold leading-none text-emerald-600">Live</span><span className="mt-0.5 block truncate text-[11px] font-semibold leading-tight">{currentSession.name}</span></span>
               </button>
             ) : (
               // No session yet: the slot opens the list of available sessions right away.
-              <button type="button" onClick={() => setSessionsOpen(true)} className="flex h-10 max-w-full items-center gap-2 rounded-full bg-slate-100 px-3 text-left text-slate-600 ring-1 ring-slate-200 sm:max-w-[14rem]" aria-haspopup="dialog" aria-label={tl("Scegli una sessione")}>
+              <button type="button" onClick={() => setSessionsOpen(true)} className="flex h-10 max-w-full items-center gap-2 overflow-hidden rounded-full bg-slate-100 px-1.5 text-left text-slate-600 ring-1 ring-slate-200 min-[375px]:px-3 sm:max-w-[14rem]" aria-haspopup="dialog" aria-label={tl("Scegli una sessione")}>
                 <span className="h-2 w-2 shrink-0 rounded-full bg-slate-300" />
                 <span className="min-w-0 flex-1 truncate text-[12px] font-semibold">{tl("Scegli sessione")}</span>
-                <ChevronDown className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                <ChevronDown className="hidden h-3.5 w-3.5 shrink-0 text-slate-400 min-[375px]:block" />
               </button>
             )}
           </div>
@@ -679,10 +689,15 @@ function TeacherMobileNavigation({
             <NavbarMusicButton sessionId={currentSession?.id} />
             <NavbarRecordButton />
             <NavbarCalendarClock compact sessionId={currentSession?.id} accentColor={accentColor} />
-            <button type="button" onClick={onOpenChat} className="relative flex h-10 w-10 shrink-0 items-center justify-center text-[10px] font-semibold text-slate-800" title={teacherName || tl("Docente")} aria-label={tl("Apri chat di classe · {0}", teacherName || 'Docente')}>
-              <MessageSquare className="absolute inset-0 h-10 w-10 fill-white stroke-slate-700" strokeWidth={1.8} />
-              <span className="relative -translate-y-px">{teacherName?.split(' ').map(part => part[0]).slice(0, 2).join('').toUpperCase() || 'D'}</span>
-              {unreadCount > 0 && <span className="absolute -right-1.5 -top-1.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-rose-600 px-1 text-[9px] font-semibold text-white ring-2 ring-white">{unreadCount > 9 ? '9+' : unreadCount}</span>}
+            <button type="button" onClick={onOpenChat} className="flex h-10 shrink-0 items-center gap-1 text-[10px] font-semibold text-slate-800" title={profileName} aria-label={`${tl("Apri chat di classe · {0}", profileName)} · ${roleLabel}`}>
+              <span className="relative flex h-8 w-8 shrink-0 items-center justify-center">
+                <MessageSquare className="absolute inset-0 h-8 w-8 fill-white stroke-slate-700" strokeWidth={1.8} />
+                <span className="relative -translate-y-px">{teacherName?.trim().split(/\s+/).map(part => part[0]).slice(0, 2).join('').toUpperCase() || roleLabel[0]}</span>
+                {unreadCount > 0 && <span className="absolute -right-1.5 -top-1.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-rose-600 px-1 text-[9px] font-semibold text-white ring-2 ring-white">{unreadCount > 9 ? '9+' : unreadCount}</span>}
+              </span>
+              {accountRole && (
+                <NavbarUserIdentity name={profileName} role={badgeRole} label={roleLabel} className="max-w-14 min-[400px]:max-w-24" />
+              )}
             </button>
           </div>
         </div>

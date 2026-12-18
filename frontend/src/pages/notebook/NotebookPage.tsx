@@ -1,5 +1,4 @@
 import { SectionIllustration } from '@/design/primitives/SectionHeading'
-import { ScopedModelSelect, useScopedModelChoice } from '@/components/models/ScopedModelSelect'
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -17,6 +16,7 @@ import P5ModelsDialog from '@/components/notebook/P5ModelsDialog'
 import { usePyodide } from '@/hooks/usePyodide'
 import { markdownCodeComponents } from '@/components/CodeBlock'
 import NotebookCell from '@/components/notebook/NotebookCell'
+import { TERMINAL_FONT } from '@/components/notebook/NotebookCellOutput'
 import NotebookMicrobitAgentChat from '@/components/notebook/NotebookMicrobitAgentChat'
 import { p5NeedsCamera, stopP5SharedCamera } from '@/components/notebook/p5Camera'
 import NotebookMicrobitSerialPanel from '@/components/notebook/NotebookMicrobitSerialPanel'
@@ -38,6 +38,10 @@ import type {
   NotebookTheme,
 } from '@/components/notebook/types'
 
+// Tutor column beside the notebook: same bounds as the teacher support column.
+const TUTOR_MIN_WIDTH = 340
+const TUTOR_MAX_WIDTH = 760
+const TUTOR_WIDTH_KEY = 'notebook-tutor-column-width'
 const NotebookTutorChat = lazy(() => import('@/components/notebook/NotebookTutorChat'))
 const NotebookP5Preview = lazy(() => import('@/components/notebook/NotebookP5Preview'))
 const NotebookStrudelPreview = lazy(() => import('@/components/notebook/NotebookStrudelPreview'))
@@ -264,7 +268,10 @@ export default function NotebookPage({ notebookIdOverride, onBack }: Props = {})
   const [versionsOpen, setVersionsOpen] = useState(false)
   const [microbitManualOpen, setMicrobitManualOpen] = useState(false)
   const lastSnapshotRef = useRef(0)
-  const [tutorSidebarWidth, setTutorSidebarWidth] = useState(340)
+  const [tutorSidebarWidth, setTutorSidebarWidth] = useState(() => {
+    const stored = Number(typeof window !== 'undefined' ? window.localStorage.getItem(TUTOR_WIDTH_KEY) : NaN)
+    return Number.isFinite(stored) && stored > 0 ? Math.min(TUTOR_MAX_WIDTH, Math.max(TUTOR_MIN_WIDTH, stored)) : 380
+  })
   const [isP5Resizing, setIsP5Resizing] = useState(false)
   const [isGameResizing, setIsGameResizing] = useState(false)
   const [isTutorResizing, setIsTutorResizing] = useState(false)
@@ -301,7 +308,7 @@ export default function NotebookPage({ notebookIdOverride, onBack }: Props = {})
   const isDirtyRef = useRef(false)
 
   const pyodideEnabled = projectType === 'python'
-  const { status: pyStatus, error: pyError, runCell: pyRunCell, restartKernel, inputState } = usePyodide(pyodideEnabled)
+  const { status: pyStatus, error: pyError, progress: pyProgress, runCell: pyRunCell, restartKernel, interrupt: pyInterrupt, inputState } = usePyodide(pyodideEnabled)
 
   const { isLoading, data: notebookData } = useQuery({
     queryKey: ['notebook', notebookId],
@@ -846,9 +853,10 @@ export default function NotebookPage({ notebookIdOverride, onBack }: Props = {})
     setCells((prev) => prev.map((cell) => ({ ...cell, outputs: [], execution_count: null })))
   }
 
+  // «Stop» interrupts the running cell (KeyboardInterrupt, variables kept); the runtime restarts only if the
+  // code does not answer (usePyodide HARD_STOP_MS). The cell's own run settles runningCellId.
   const handleStop = () => {
-    restartKernel()
-    setRunningCellId(null)
+    pyInterrupt()
   }
 
   const handleTitleSave = () => {
@@ -1084,7 +1092,9 @@ export default function NotebookPage({ notebookIdOverride, onBack }: Props = {})
       startEvent,
       (clientX) => {
         const delta = startX - clientX
-        setTutorSidebarWidth(Math.min(580, Math.max(280, startWidth + delta)))
+        const width = Math.min(TUTOR_MAX_WIDTH, Math.max(TUTOR_MIN_WIDTH, startWidth + delta))
+        setTutorSidebarWidth(width)
+        try { window.localStorage.setItem(TUTOR_WIDTH_KEY, String(Math.round(width))) } catch { /* storage unavailable */ }
       },
       () => setIsTutorResizing(true),
       () => setIsTutorResizing(false),
@@ -1119,8 +1129,9 @@ export default function NotebookPage({ notebookIdOverride, onBack }: Props = {})
   const deviceShortLabel = projectType === 'circuitplayground' ? 'Circuit Playground' : 'micro:bit'
   const deviceKind = projectType === 'circuitplayground' ? 'circuitplayground' : 'microbit'
 
+  // Python sits on the neutral surface: the pink brand tint read as an error background (owner request 2026-12-14).
   const projectTone: PastelTone = projectType === 'python'
-    ? 'indigo'
+    ? 'slate'
     : isDeviceNotebook(projectType)
       ? 'slate'
     : projectType === 'strudel'
@@ -1133,7 +1144,7 @@ export default function NotebookPage({ notebookIdOverride, onBack }: Props = {})
     <>
     <div className="flex h-full min-h-0 gap-3 bg-slate-100 p-4">
       {/* ── Main notebook card ───────────────────────────────────────────── */}
-      <div className={`flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl text-slate-900 shadow-[0_18px_60px_rgba(23,23,23,0.10)] ${PASTEL_SURFACES[projectTone]}`}>
+      <div className={`flex min-h-0 flex-1 flex-col overflow-hidden rounded-[var(--ds-radius-frame)] text-slate-900 shadow-[0_18px_60px_rgba(23,23,23,0.10)] ${PASTEL_SURFACES[projectTone]}`}>
         {/* Unified toolbar — riga singola, scorre in orizzontale su finestre strette */}
         <div className="flex flex-nowrap items-center gap-3 overflow-x-auto bg-[var(--ds-surface-raised)] px-3 py-1.5 shadow-[var(--ds-shadow-1)] [scrollbar-width:none] [&_.app-icon]:!h-4 [&_.app-icon]:!w-4 [&_svg]:!h-4 [&_svg]:!w-4 [&_button]:!text-xs">
           <IconButton
@@ -1336,6 +1347,7 @@ export default function NotebookPage({ notebookIdOverride, onBack }: Props = {})
           {projectType === 'python' ? (
             <div className="flex shrink-0 items-center gap-1 text-[11px] text-slate-500" title={pyStatusText}>
               {pyStatusIcon}
+              {pyStatus === 'ready' && pyProgress && <span className="max-w-40 truncate">{pyProgress}</span>}
             </div>
           ) : isDeviceNotebook(projectType) ? (
             <div className="flex shrink-0 items-center gap-1 text-[11px] text-slate-600" title={`${deviceShortLabel} · Web Serial`}>
@@ -1358,8 +1370,6 @@ export default function NotebookPage({ notebookIdOverride, onBack }: Props = {})
           </div>
 
           <AppearanceMenu open={appearanceOpen} onToggle={() => setAppearanceOpen((value) => !value)} onClose={() => setAppearanceOpen(false)} settings={editorSettings} onChange={updateEditorSettings} isEnglish={isEnglish} />
-
-          <NotebookModelMenu />
 
           {notebookId && (
             <IconButton
@@ -1424,14 +1434,15 @@ export default function NotebookPage({ notebookIdOverride, onBack }: Props = {})
         </div>
 
         {projectType === 'python' && pyStatus === 'loading' && (
-          <div className="border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-700">
+          <div className="px-4 py-2 text-xs text-slate-600 shadow-[inset_0_-1px_0_var(--ds-frame-divider)]">
+            {pyProgress ? `${pyProgress} ` : ''}
             {isEnglish
-              ? 'Loading the Python runtime (Pyodide): the first start may take a few seconds.'
-              : 'Caricamento del motore Python (Pyodide) in corso: la prima volta può richiedere qualche secondo.'}
+              ? 'Python runs on this computer: the first start downloads it once, then it opens straight away.'
+              : 'Python gira su questo computer: la prima volta viene scaricato, poi parte subito.'}
           </div>
         )}
         {projectType === 'python' && pyStatus === 'error' && (
-          <div className="border-b border-red-200 bg-red-50 px-4 py-2 text-xs text-red-700">
+          <div className="px-4 py-2 text-xs text-red-700 shadow-[inset_0_-1px_0_var(--ds-frame-divider)]">
             {pyError}
           </div>
         )}
@@ -1916,41 +1927,33 @@ export default function NotebookPage({ notebookIdOverride, onBack }: Props = {})
                 ))}
 
                 {inputState && (
-	                    <div className={`sticky bottom-4 mx-auto flex max-w-xl flex-col gap-3 rounded-xl bg-white/90 p-4 shadow-lg backdrop-blur-sm ${PASTEL_SURFACES[projectTone]}`}>
-                    <div className="flex items-center gap-2 text-xs font-medium text-indigo-500">
+                    <div className="sticky bottom-4 mx-auto flex max-w-xl flex-col gap-2 rounded-xl bg-[#050605] p-4 text-[#4ade80] shadow-[var(--ds-shadow-2)]" style={{ fontFamily: TERMINAL_FONT }}>
+                    <div className="flex items-center gap-2 text-[15px] text-[#4ade80]/60">
                       <Terminal className="h-3.5 w-3.5" />
                       {isEnglish ? 'The program is asking for a value' : 'Il programma chiede un valore'}
                     </div>
-                    {inputState.prompt && (
-                      <p className="rounded bg-slate-900 px-3 py-1.5 font-mono text-sm text-emerald-300">
-                        {inputState.prompt}
-                      </p>
-                    )}
-                    <div className="flex gap-2">
+                    <form
+                      className="flex items-center gap-2 text-[18px]"
+                      onSubmit={(e) => {
+                        e.preventDefault()
+                        inputState.submit(inputValue)
+                        setInputValue('')
+                      }}
+                    >
+                      {inputState.prompt ? <span className="shrink-0 whitespace-pre">{inputState.prompt}</span> : <span className="shrink-0">&gt;</span>}
                       <input
                         ref={inputRef}
                         type="text"
                         value={inputValue}
                         onChange={(e) => setInputValue(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') {
-                            inputState.submit(inputValue)
-                            setInputValue('')
-                          }
-                        }}
-                        placeholder={isEnglish ? 'Type your answer here…' : 'Scrivi qui la risposta…'}
-                        className="flex-1 rounded-lg border border-slate-300/80 bg-white/85 px-3 py-1.5 font-mono text-sm text-slate-900 outline-none transition-colors focus:border-indigo-500"
+                        placeholder={isEnglish ? 'type and press Enter' : 'scrivi e premi Invio'}
+                        className="min-w-0 flex-1 bg-transparent text-[#4ade80] caret-[#4ade80] outline-none placeholder:text-[#4ade80]/35"
+                        style={{ fontFamily: 'inherit' }}
                       />
-                      <button
-                        onClick={() => {
-                          inputState.submit(inputValue)
-                          setInputValue('')
-                        }}
-                        className="rounded-lg bg-[#E91E63] px-4 py-1.5 text-xs font-medium text-white transition-colors hover:bg-[#d61b5b]"
-                      >
+                      <Button type="submit" density="compact" tone="neutral" surface="soft">
                         {isEnglish ? 'Send' : 'Invia'}
-                      </button>
-                    </div>
+                      </Button>
+                    </form>
                   </div>
                 )}
 
@@ -1970,16 +1973,17 @@ export default function NotebookPage({ notebookIdOverride, onBack }: Props = {})
 
       {/* ── Right sidebar panel ──────────────────────────────────────────── */}
       {chatSidebarOpen && notebookId && (
-        <div className="hidden lg:flex shrink-0 min-h-0" style={{ width: tutorSidebarWidth }}>
-          {/* Resize handle — the only chrome of the sidebar: a slim grip in the middle of its left edge */}
+        // Detached rounded column, twin of the class chat / support column: own ds-page-frame card and a centred
+        // grip on its left edge (340–760px, remembered per browser).
+        <div className="relative hidden min-h-0 shrink-0 lg:flex" style={{ width: tutorSidebarWidth }}>
           <div
             onPointerDown={startTutorResize}
-            className="group relative w-3 flex-shrink-0 cursor-col-resize touch-none"
-            title={isEnglish ? 'Resize tutor sidebar' : 'Ridimensiona sidebar tutor'}
+            className="group absolute -left-3 top-1/2 z-20 flex h-20 w-4 -translate-y-1/2 cursor-ew-resize touch-none items-center justify-center"
+            title={isEnglish ? 'Drag to resize' : 'Trascina per ridimensionare'}
           >
-            <div className={`absolute inset-0 m-auto h-14 w-1 rounded-full transition ${isTutorResizing ? 'bg-violet-500' : 'bg-slate-400/50 group-hover:bg-violet-500'}`} />
+            <span className={`h-full rounded-full transition ${isTutorResizing ? 'w-1.5 bg-[#181b1e]' : 'w-1 bg-slate-300/80 group-hover:w-1.5 group-hover:bg-[#181b1e]'}`} />
           </div>
-          <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+          <div className="ds-page-frame flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden p-3">
             {supportsAgentChat(projectType) && activeCell ? (
               <NotebookMicrobitAgentChat
                 notebookId={notebookId}
@@ -2506,11 +2510,4 @@ function AppearanceMenu({ open, onToggle, onClose, settings, onChange, isEnglish
       )}
     </div>
   )
-}
-
-
-/** Model of the notebook's AI tutor, from the models the admin enabled for Coding Lab; hidden while none is enabled. */
-function NotebookModelMenu() {
-  const { value, setValue } = useScopedModelChoice('notebook')
-  return <ScopedModelSelect scope="notebook" value={value} onChange={setValue} className="w-48 shrink-0" label={tl("Modello del tutor AI")} />
 }

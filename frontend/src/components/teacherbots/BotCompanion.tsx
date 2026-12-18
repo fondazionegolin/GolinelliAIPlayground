@@ -1,11 +1,12 @@
-import { memo, useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from 'react'
+import { memo, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { motion } from 'framer-motion'
 import { IconButton } from '@/design'
-import { Mic, MicOff, Pause, Phone, PhoneOff, Play, Square, X } from '@/components/icons'
+import { Mic, MicOff, Palette, Pause, Phone, PhoneOff, Play, Square, X } from '@/components/icons'
 import type { InlineVoiceState } from '@/components/student/RealtimeInterrogationPanel'
 import { tl } from '@/i18n/tl'
 import type { BotAvatarStyle } from '@/lib/botAvatar'
+import { AVATAR_BUBBLE_GRID, AVATAR_BUBBLES, setAvatarBubble, useAvatarBubble } from '@/lib/avatarBubble'
 import { BotAvatar } from './BotAvatar'
 import { AVATAR_ACTIVITIES, type AvatarActivity } from './botAvatarMotion'
 import type { AvatarCue } from './avatarDirector'
@@ -82,6 +83,9 @@ export const BotCompanion = memo(function BotCompanion({ name, appearance, worki
   const [reduced, setReduced] = useState(() => window.matchMedia('(prefers-reduced-motion: reduce)').matches)
   const [step, setStep] = useState(0)
   const [visible, setVisible] = useState(true)
+  const [pickingBubble, setPickingBubble] = useState(false)
+  const [moreColors, setMoreColors] = useState(false)
+  const bubbleColor = useAvatarBubble()
   const bubble = useRef<HTMLDivElement>(null)
   const floatingSlot = useRef<HTMLDivElement>(null)
   const [avatarHost] = useState(() => {
@@ -146,6 +150,7 @@ export const BotCompanion = memo(function BotCompanion({ name, appearance, worki
   }
 
   function dock() {
+    setPickingBubble(false)
     const rect = bubble.current?.getBoundingClientRect()
     if (!rect || reduced) {
       setTransitioning(false)
@@ -187,7 +192,8 @@ export const BotCompanion = memo(function BotCompanion({ name, appearance, worki
     setDragging(false)
   }
 
-  return <div className={`bot-companion${compact ? ' bot-companion-compact' : ''}${onConfigure ? ' bot-companion-header-avatar' : ''}${attentive && !isFloating ? ' bot-companion-attentive' : ''}`}
+  return <div data-tour="bot-companion" className={`bot-companion${compact ? ' bot-companion-compact' : ''}${onConfigure ? ' bot-companion-header-avatar' : ''}${attentive && !isFloating ? ' bot-companion-attentive' : ''}`}
+    style={{ '--ds-avatar-bubble': bubbleColor.color, '--ds-avatar-bubble-ink': bubbleColor.ink } as CSSProperties}
     onPointerEnter={event => { if (event.pointerType !== 'touch') setAttentive(true) }}
     onPointerLeave={() => setAttentive(false)}
     onFocus={() => setAttentive(true)}
@@ -247,9 +253,23 @@ export const BotCompanion = memo(function BotCompanion({ name, appearance, worki
               event.preventDefault()
               move(floating.bounds.x + direction[0] * 16, floating.bounds.y + direction[1] * 16)
             }} />
+          {pickingBubble && !voiceActive && <div className="bot-companion-swatches ds-popover">
+            <div className="bot-companion-swatch-row" role="radiogroup" aria-label={tl('Sfondo della bolla')}>
+              {AVATAR_BUBBLES.map(option => <button key={option.id} type="button" role="radio" aria-checked={option.id === bubbleColor.id}
+                className="bot-companion-swatch" style={{ background: option.color }} title={tl(option.label)} aria-label={tl(option.label)}
+                onClick={() => setAvatarBubble(option.id)} />)}
+            </div>
+            <button type="button" className="bot-companion-more-colors" aria-expanded={moreColors}
+              onClick={() => setMoreColors(value => !value)}>{tl(moreColors ? 'Meno colori' : 'Altri colori')}</button>
+            {moreColors && <div className="bot-companion-color-grid" role="radiogroup" aria-label={tl('Altri colori')}>
+              {AVATAR_BUBBLE_GRID.flat().map(color => <button key={color} type="button" role="radio" aria-checked={color === bubbleColor.id}
+                className="bot-companion-grid-cell" style={{ background: color }} title={color} aria-label={color}
+                onClick={() => setAvatarBubble(color)} />)}
+            </div>}
+          </div>}
           {voiceActive && <div className="bot-voice-status" role="status" aria-live="polite">{voice?.status || tl('Connessione in corso…')}</div>}
           {/* Every control follows the detached avatar. */}
-          <div className="bot-companion-pill bot-companion-pill-open ds-popover" role="toolbar" aria-label={tl('Controlli della mascotte')}>
+          <div data-tour="call-controls" className="bot-companion-pill bot-companion-pill-open ds-popover" role="toolbar" aria-label={tl('Controlli della mascotte')}>
             <div className="bot-companion-pill-actions">
               {voiceActive ? <>
                 <IconButton type="button" size="sm" tone="neutral" surface="solid"
@@ -259,10 +279,13 @@ export const BotCompanion = memo(function BotCompanion({ name, appearance, worki
                   {voice?.micMuted ? <MicOff /> : voice?.micMuted == null && voice?.turn === 'recording' ? <Square /> : <Mic />}
                 </IconButton>
                 {voice?.audioBlocked && <IconButton type="button" size="sm" tone="neutral" surface="ghost" aria-label={tl('Attiva audio')} title={tl('Attiva audio')} onClick={voice.unlockAudio}><Play /></IconButton>}
-                <IconButton type="button" size="sm" tone="neutral" surface="solid" className="bot-voice-control bot-voice-hangup" aria-label={tl('Termina chiamata')} title={tl('Termina chiamata')} onClick={() => voice?.end()}><PhoneOff /></IconButton>
+                <IconButton type="button" size="sm" tone="neutral" surface="solid" data-tour="call-hangup" className="bot-voice-control bot-voice-hangup" aria-label={tl('Termina chiamata')} title={tl('Termina chiamata')} onClick={() => voice?.end()}><PhoneOff /></IconButton>
               </> : <>
               {onVoice && <IconButton type="button" size="sm" tone="neutral" surface="solid" className="bot-voice-control bot-voice-mic-ready" aria-label={voiceLabel} title={voiceLabel}
                 disabled={voiceDisabled} onClick={onVoice}><Phone /></IconButton>}
+              <IconButton type="button" size="sm" tone="neutral" surface={pickingBubble ? 'soft' : 'ghost'}
+                title={tl('Sfondo della bolla')} aria-label={tl('Sfondo della bolla')} aria-expanded={pickingBubble}
+                onClick={() => setPickingBubble(value => !value)}><Palette /></IconButton>
               {!reduced && <IconButton type="button" size="sm" tone="neutral" surface="ghost"
                 title={tl(paused ? 'Riprendi animazioni' : 'Metti in pausa le animazioni')}
                 aria-label={tl(paused ? 'Riprendi animazioni' : 'Metti in pausa le animazioni')} onClick={() => setPaused(value => !value)}>

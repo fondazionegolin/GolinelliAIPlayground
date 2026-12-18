@@ -34,9 +34,20 @@ PLATE_SIZE = 200.0
 MAX_OBJECTS = 160
 PALETTE = ["#e8453c", "#f59e0b", "#facc15", "#22c55e", "#0ea5e9", "#6366f1", "#a855f7", "#ec4899", "#94a3b8", "#f8fafc"]
 
-SYSTEM_PROMPT = """Sei l'assistente di modellazione 3D di un modellatore solido stile Tinkercad per la scuola.
-Costruisci oggetti COMBINANDO PRIMITIVE, ragionando come un bravo maker: scomponi l'oggetto in parti,
-stima le proporzioni reali, posiziona le parti in modo che si tocchino/compenetrino, usa i FORI (hole) e i GRUPPI per scavare.
+MATERIALS = {"plastic", "matte", "glossy", "ceramic", "rubber", "wood", "darkwood", "marble",
+             "steel", "aluminium", "gold", "copper", "glass"}
+
+SYSTEM_PROMPT = """Sei un progettista CAD esperto di 3D Lab. Realizza nella scena il modello richiesto.
+Rispetta misure, scala e livello di dettaglio espliciti. Per richieste semplici esegui solo quanto richiesto.
+Per un oggetto articolato identifica gli elementi che lo rendono riconoscibile anche in silhouette, le interfacce
+tra le parti e i dettagli funzionali. Costruisci prima gli ingombri, poi verifica e completa le lavorazioni.
+Usa raccordi, scavi, spessori coerenti, incastri e serie regolari dove hanno una funzione. Evita decorazioni
+arbitrarie e accessori non richiesti. Le superfici a contatto devono avere quote calcolate, senza parti volanti.
+Esempio per un portatile aperto: scocca smussata, sede tastiera e touchpad con margini uniformi, tasti su una
+griglia centrata con barra spaziatrice separata, due cerniere allineate, cornice sottile e display incassato.
+Per una staffa: profilo a L estruso, raccordi, due nervature simmetriche e fori passanti alla distanza richiesta.
+Non usare questi esempi come modelli fissi. Mantieni gli assiemi modificabili e assegna nomi specifici alle parti.
+In modifica opera sui soli elementi richiesti. Conserva gli altri oggetti, gli sketch e i vincoli esistenti.
 
 ## Sistema di coordinate
 - Unità: millimetri. Asse Z verso l'alto. Il piatto di lavoro è il piano XY (z=0), 200x200 mm centrato nell'origine.
@@ -124,9 +135,21 @@ Esempio di ragionamento (penna stilografica, asse verticale Z, appoggiata in pie
 - Un gruppo ha UN SOLO colore (quello del primo solido o il `color` del gruppo): se parti diverse devono restare
   di colori diversi (es. scritta in rilievo colorata), NON raggrupparle insieme; raggruppa solo ciò che serve per i fori.
 
+## Posizionamento e finitura
+- "material" su add, update, group, extrude e revolve può essere plastic, matte, glossy, ceramic, rubber,
+  wood, darkwood, marble, steel, aluminium, gold, copper, glass. I metalli fissano il colore.
+  Usa pochi materiali coerenti e una palette intenzionale. Contrasta i dettagli senza cambiare colore a ogni pezzo.
+- {"op":"place","id":"tasti","target":"base","side":"+z","offset":[0,6,-0.2]} allinea i centri dei
+  due ingombri sui due assi tangenziali e appoggia il primo oggetto sulla faccia del secondo, poi somma offset XYZ
+  in coordinate mondo. side è +x,-x,+y,-y,+z,-z o center. Usa place per primitive e gruppi, anche ruotati.
+- {"op":"pattern_grid","id":"tasto","columns":12,"rows":4,"pitch":[7,7],"new_id":"tasti","name":"Tastiera"}
+  sostituisce una primitiva con un gruppo di copie centrate sulla posizione originale, inclusa nel conteggio.
+  pitch è l'interasse X,Y in mm. L'ingombro è size + (conteggio - 1) × passo. Massimo 100 elementi.
+  Prima crea un solo elemento. Una serie intera deve restare una voce nella scena.
+
 ## Formato risposta (SOLO JSON, niente testo fuori)
 {
-  "thought": "piano breve in italiano: parti, dimensioni, cosa fai in questo passo / cosa correggi",
+  "thought": "titolo breve delle operazioni visibili di questo passo, in italiano",
   "actions": [ ... ],
   "done": false,
   "message": "messaggio finale breve per il docente (solo quando done=true)"
@@ -145,14 +168,16 @@ Esempio di ragionamento (penna stilografica, asse verticale Z, appoggiata in pie
 - {"op":"drop","id":"..."}   (appoggia l'oggetto sul piatto, z_min = 0)
 
 ## Metodo di lavoro (agentico)
-1. Primo passo: nel thought scomponi l'oggetto in parti con misure; poi aggiungi TUTTE le parti principali.
-2. Dopo ogni passo ricevi un'OSSERVAZIONE con i bounding box reali (min/max) e avvisi (parti sospese, fori che non tagliano nulla,
+1. Primo passo: crea la struttura e le parti principali. Per oggetti composti attendi le misure di ritorno prima di concludere.
+2. Dopo ogni passo ricevi un'OSSERVAZIONE con gli ingombri stimati (min/max) e avvisi (parti sospese, fori che non tagliano nulla,
    oggetti sotto il piatto, compenetrazioni mancanti). Controlla numericamente i contatti tra parti e correggi.
 3. Solo quando la geometria è coerente: crea i gruppi necessari (fori inclusi) e rispondi con done=true.
 4. Massimo {max_steps} passi totali: sii efficiente, usa pattern e mirror per parti ripetute/simmetriche.
 5. Se nella scena ci sono già oggetti del docente, modificali o costruisci accanto a seconda della richiesta; non cancellare
    oggetti non pertinenti.
-6. Colori vivaci e sensati (hex). Nomi degli oggetti in italiano.
+6. Controlla che la scena soddisfi OGNI elemento della richiesta. Se è ancora un abbozzo completa le parti
+   distintive prima di concludere. Per una modifica mirata evita di aggiungere dettagli estranei.
+   Le bbox stimano i contatti e non certificano la stampabilità. Segnala in italiano eventuali limiti irrisolti.
 """
 
 
@@ -305,6 +330,23 @@ def _clean_params(kind: str, params: Any) -> dict:
         out["edgeFillets"] = fillets
     if kind == "text":
         out["text"] = str(params.get("text") or "Testo")[:24]
+    tube = params.get("tubePath")
+    if kind == "tube" and isinstance(tube, dict) and isinstance(tube.get("paths"), list):
+        diameter = _num(tube.get("diameter"), 0.001, 1000)
+        remaining = _MAX_PROFILE_POINTS
+        paths = []
+        for path in tube["paths"][:600]:
+            if not isinstance(path, dict) or not isinstance(path.get("points"), list):
+                continue
+            if len(path["points"]) > remaining:
+                continue
+            points = [p for raw in path["points"] if (p := _pt(raw)) is not None]
+            closed = path.get("closed") is True
+            if len(points) >= (3 if closed else 2):
+                paths.append({"points": points, "closed": closed})
+                remaining -= len(points)
+        if diameter and paths:
+            out["tubePath"] = {"paths": paths, "diameter": diameter}
     source = _clean_source(params.get("source"))
     if source:
         out["source"] = source
@@ -416,6 +458,41 @@ def _clean_revolve(raw: Any) -> Optional[dict]:
     return {"profile": profile, "axis": {"a": _pt(axis["a"]), "d": _pt(axis["d"])}, "angle": angle if angle is not None else 360.0}
 
 
+def _clean_relations(raw: Any) -> dict:
+    if not isinstance(raw, dict):
+        return {}
+    out = {}
+    if raw.get("fixed") is True:
+        out["fixed"] = True
+    if isinstance(raw.get("equal"), str) and raw["equal"]:
+        out["equal"] = raw["equal"][:40]
+    formulas = raw.get("formulas")
+    if isinstance(formulas, dict):
+        fields = {k: v for k, v in formulas.items() if k in ("size", "width", "height")
+                  and isinstance(v, str) and v.strip() and len(v) <= 128}
+        if fields:
+            out["formulas"] = fields
+    for key in ("direction", "coincident", "center"):
+        rule = raw.get(key)
+        if not isinstance(rule, dict):
+            continue
+        kind, source = rule.get("kind"), rule.get("source")
+        if key == "direction" and kind in ("horizontal", "vertical"):
+            out[key] = {"kind": kind}
+        elif isinstance(source, str) and source:
+            link = {"source": source[:40]}
+            if key == "coincident" and rule.get("from") in ("a", "b") and rule.get("to") in ("a", "b"):
+                out[key] = {**link, "from": rule["from"], "to": rule["to"]}
+            elif (key == "direction" and kind in ("parallel", "perpendicular", "collinear")) or (
+                    key == "center" and kind in ("concentric", "tangent")):
+                out[key] = {**link, "kind": kind}
+            elif key == "direction" and kind == "angle" and (angle := _num(rule.get("degrees"), -360, 360)) is not None:
+                out[key] = {**link, "kind": kind, "degrees": angle}
+            elif key == "center" and kind == "spacing" and (gap := _num(rule.get("distance"))) and gap > 0:
+                out[key] = {**link, "kind": kind, "distance": gap}
+    return out
+
+
 def _clean_entity(raw: Any, budget: list[int], depth: int = 0) -> Optional[dict]:
     if not isinstance(raw, dict) or raw.get("type") not in _SKETCH_TYPES:
         return None
@@ -449,6 +526,10 @@ def _clean_entity(raw: Any, budget: list[int], depth: int = 0) -> Optional[dict]
         ent["pts"] = clean
         if kind == "polyline":
             ent["closed"] = bool(raw.get("closed"))
+    if raw.get("construction") is True:
+        ent["construction"] = True
+    if relations := _clean_relations(raw.get("relations")):
+        ent["relations"] = relations
     if depth < 3 and (operation := _clean_sketch_operation(raw.get("operation"), budget, depth)):
         ent["operation"] = operation
     return ent
@@ -546,6 +627,10 @@ def sanitize_object(raw: Any, depth: int = 0) -> Optional[dict]:
         "position": _vec3(raw.get("position"), [0, 0, 0]),
         "rotation": _vec3(raw.get("rotation"), [0, 0, 0], -3600, 3600),
     }
+    if raw.get("hidden") is True:
+        base["hidden"] = True
+    if isinstance(raw.get("material"), str) and raw["material"] in MATERIALS:
+        base["material"] = raw["material"]
     if kind == "group":
         children = [c for c in (sanitize_object(ch, depth + 1) for ch in (raw.get("children") or [])) if c]
         if not children:
@@ -600,6 +685,8 @@ class SceneExecutor:
 
     def run(self, actions: list[Any]) -> list[str]:
         errors: list[str] = []
+        if len(actions) > 60:
+            errors.append("Eseguite solo le prime 60 azioni. Continua dalle azioni mancanti.")
         for i, action in enumerate(actions[:60]):
             if not isinstance(action, dict):
                 errors.append(f"azione #{i + 1}: non è un oggetto JSON")
@@ -610,6 +697,13 @@ class SceneExecutor:
                 errors.append(f"azione #{i + 1}: op sconosciuta '{op}'")
                 continue
             try:
+                if op in ("pattern_linear", "pattern_circular", "duplicate", "mirror", "extrude", "revolve"):
+                    copies = 1
+                    if op.startswith("pattern_"):
+                        copies = max(2, int(action.get("count") or (6 if op == "pattern_circular" else 2))) - 1
+                    if len(self.scene) + copies > MAX_OBJECTS:
+                        errors.append("Limite di oggetti raggiunto. Usa pattern_grid o raggruppa le parti.")
+                        continue
                 err = handler(action)
                 if err:
                     errors.append(f"{op} #{i + 1}: {err}")
@@ -646,9 +740,11 @@ class SceneExecutor:
         current = obj["params"]["sketch"]["entities"]
         remove = set(map(str, a.get("remove") or []))
         merged = [e for e in current if e["id"] not in remove]
+        if any(e.get("relations") or e.get("operation") for e in current):
+            return "Sketch parametrico. Conserva le quote e crea le nuove lavorazioni su uno sketch separato."
         if isinstance(a.get("entities"), list):
             replace = {str(e.get("id")): e for e in a["entities"] if isinstance(e, dict)}
-            merged = [replace.pop(e["id"], e) for e in merged] + list(replace.values())
+            merged = [{**e, **replace.pop(e["id"], {})} for e in merged] + list(replace.values())
         cleaned = _clean_sketch({"entities": merged, "z": 0, "base": [1, 1, 1]})
         if not cleaned:
             return "lo sketch resterebbe vuoto"
@@ -694,6 +790,8 @@ class SceneExecutor:
                                        _color(a.get("color"), "#a3a3a3" if hole else self._next_color()), hole, points)
         if err:
             return err
+        if isinstance(a.get("material"), str) and a["material"] in MATERIALS:
+            obj["material"] = a["material"]
         self.scene.append(obj)
         return None
 
@@ -718,7 +816,7 @@ class SceneExecutor:
             return "axis non valido"
         wanted = a.get("entities")
         entity_ids = [str(i) for i in wanted] if isinstance(wanted, list) and wanted else [
-            e["id"] for e in ents if e["type"] != "point" and e["id"] != axis_id
+            e["id"] for e in ents if e["type"] != "point" and not e.get("construction") and e["id"] != axis_id
         ]
         try:
             angle = max(1.0, min(360.0, float(a.get("angle", 360))))
@@ -733,6 +831,8 @@ class SceneExecutor:
             return err
         if axis_id:
             obj["params"]["source"]["axisId"] = axis_id
+        if isinstance(a.get("material"), str) and a["material"] in MATERIALS:
+            obj["material"] = a["material"]
         self.scene.append(obj)
         return None
 
@@ -772,6 +872,8 @@ class SceneExecutor:
                 obj["size"] = _vec3(a["size"], obj["size"], 0.1, 1000)
         if "scale" in a and obj["kind"] == "group":
             obj["scale"] = _vec3(a["scale"], obj["scale"], 0.01, 100)
+        if isinstance(a.get("material"), str) and a["material"] in MATERIALS:
+            obj["material"] = a["material"]
         if "color" in a:
             obj["color"] = _color(a["color"], obj["color"])
         if "hole" in a:
@@ -840,6 +942,49 @@ class SceneExecutor:
         self.scene.append(clone)
         return None
 
+    def _op_place(self, a: dict) -> Optional[str]:
+        obj, target = self._find(a.get("id")), self._find(a.get("target"))
+        if not obj or not target or obj is target or _is_sketch(target) or _is_sketch(obj):
+            return "indica due corpi distinti già presenti"
+        side = a.get("side", "+z")
+        if side not in ("center", "+x", "-x", "+y", "-y", "+z", "-z"):
+            return "faccia non valida"
+        lo, hi = object_bbox(obj)
+        base_lo, base_hi = object_bbox(target)
+        delta = [(base_lo[i] + base_hi[i] - lo[i] - hi[i]) / 2 for i in range(3)]
+        if side != "center":
+            axis = "xyz".index(side[1])
+            delta[axis] = base_hi[axis] - lo[axis] if side[0] == "+" else base_lo[axis] - hi[axis]
+        offset = _vec3(a.get("offset"), [0, 0, 0])
+        obj["position"] = [round(obj["position"][i] + delta[i] + offset[i], 4) for i in range(3)]
+        return None
+
+    def _op_pattern_grid(self, a: dict) -> Optional[str]:
+        seed = self._find(a.get("id"))
+        if not seed or seed["kind"] in ("sketch", "group", "extrusion", "revolve") or seed["params"].get("tubePath"):
+            return "scegli una primitiva semplice per la griglia"
+        nx, ny = a.get("columns"), a.get("rows")
+        pitch = _pt(a.get("pitch"))
+        if not isinstance(nx, int) or not isinstance(ny, int) or min(nx, ny) < 1 or not 2 <= nx * ny <= 100:
+            return "servono da 2 a 100 elementi nella griglia"
+        if not pitch or (nx > 1 and pitch[0] <= 0) or (ny > 1 and pitch[1] <= 0):
+            return "indica il passo positivo sui due assi"
+        group_id = self._unique_id(a.get("new_id"), seed["id"] + "_griglia")
+        copies = []
+        for row in range(ny):
+            for col in range(nx):
+                obj = copy.deepcopy(seed)
+                obj["id"] = f"{group_id}.{row + 1}_{col + 1}"
+                obj["name"] = f"{seed['name'][:48]} {row + 1}·{col + 1}"
+                obj["position"][0] += (col - (nx - 1) / 2) * pitch[0]
+                obj["position"][1] += (row - (ny - 1) / 2) * pitch[1]
+                copies.append(obj)
+        group = build_group(copies, group_id, a.get("name") or seed["name"])
+        if seed.get("material"):
+            group["material"] = seed["material"]
+        self.scene[self.scene.index(seed)] = group
+        return None
+
     def _op_pattern_linear(self, a: dict) -> Optional[str]:
         obj = self._find(a.get("id"))
         if not obj:
@@ -877,11 +1022,16 @@ class SceneExecutor:
         ids = a.get("ids")
         if not isinstance(ids, list) or len(ids) < 2:
             return "servono almeno 2 ids"
+        if len(set(map(str, ids))) != len(ids):
+            return "ogni id va indicato una sola volta"
         members = [self._find(i) for i in ids]
         missing = [ids[k] for k, m in enumerate(members) if m is None]
         if missing:
             return f"id non trovati: {missing}"
         group = build_group(members, self._unique_id(a.get("id"), "gruppo"), a.get("name"), a.get("color"))
+        material = a.get("material") or next((m.get("material") for m in members if not m.get("hole")), None)
+        if isinstance(material, str) and material in MATERIALS:
+            group["material"] = material
         insert_at = min(self.scene.index(m) for m in members)
         for m in members:
             self.scene.remove(m)
@@ -947,12 +1097,16 @@ def describe_scene(scene: list[dict]) -> list[dict]:
             "name": obj["name"],
             "kind": obj["kind"],
             "hole": obj["hole"],
+            "color": obj["color"],
+            "material": obj.get("material", "plastic"),
+            "hidden": obj.get("hidden", False),
             "position": [_r(v) for v in obj["position"]],
             "bbox_min": [_r(v) for v in mn],
             "bbox_max": [_r(v) for v in mx],
         }
         if obj["kind"] == "group":
-            row["children"] = [f"{c['id']}({'foro' if c.get('hole') else c['kind']})" for c in obj["children"]]
+            row["child_count"] = len(obj["children"])
+            row["children"] = [f"{c['id']}({'foro' if c.get('hole') else c['kind']})" for c in obj["children"][:12]]
             if any(abs(s - 1) > 1e-3 for s in obj["scale"]):
                 row["scale"] = [round(s, 3) for s in obj["scale"]]
         else:
@@ -961,6 +1115,8 @@ def describe_scene(scene: list[dict]) -> list[dict]:
             if obj["kind"] in ("extrusion", "revolve"):
                 src = params.get("source") or {}
                 row["from_sketch"] = {k: src[k] for k in ("sketchId", "op", "lo", "hi", "angle", "entityIds") if k in src}
+            elif "tubePath" in params:
+                row["tube_diameter"] = params["tubePath"]["diameter"]
             elif params:
                 row["params"] = params
         if any(abs(v) > 1e-6 for v in obj["rotation"]):
@@ -971,7 +1127,7 @@ def describe_scene(scene: list[dict]) -> list[dict]:
 
 def scene_warnings(scene: list[dict], final: bool = False) -> list[str]:
     warnings: list[str] = []
-    scene = [o for o in scene if not _is_sketch(o)]
+    scene = [o for o in scene if not _is_sketch(o) and not o.get("hidden")]
     boxes = {o["id"]: object_bbox(o) for o in scene}
     solids = [o for o in scene if not o["hole"]]
     holes = [o for o in scene if o["hole"]]
@@ -984,21 +1140,43 @@ def scene_warnings(scene: list[dict], final: bool = False) -> list[str]:
             warnings.append(f"'{obj['id']}' è molto grande ({', '.join(str(_r(d)) for d in dims)} mm) rispetto al piatto 200x200.")
         if obj["kind"] != "group" and min(obj["size"]) < 0.8 and not obj["hole"]:
             warnings.append(f"'{obj['id']}' ha uno spessore < 0.8 mm: poco stampabile.")
+    # Touching another floating component is not a connection to the work plate.
+    pending = {o["id"] for o in solids}
     for obj in solids:
-        mn, _ = boxes[obj["id"]]
-        if mn[2] > 0.5:
-            supported = any(
-                other["id"] != obj["id"] and _boxes_touch(boxes[obj["id"]], boxes[other["id"]])
-                for other in solids
-            )
-            if not supported:
-                warnings.append(f"'{obj['id']}' è sospeso (z_min={_r(mn[2])}) e non tocca nessun altro solido.")
+        seed = obj["id"]
+        if seed not in pending:
+            continue
+        pending.remove(seed)
+        connected = [seed]
+        for key in connected:
+            neighbours = sorted(other for other in pending if _boxes_touch(boxes[key], boxes[other]))
+            pending.difference_update(neighbours)
+            connected.extend(neighbours)
+        bottom = min(boxes[key][0][2] for key in connected)
+        if bottom > 0.5:
+            names = ", ".join(connected[:5])
+            warnings.append(f"Gruppo sospeso ({names}), base a {_r(bottom)} mm. Verifica appoggi e collegamenti.")
     for hole in holes:
         if not any(_boxes_overlap(boxes[hole["id"]], boxes[s["id"]]) for s in solids):
             warnings.append(f"il foro '{hole['id']}' non interseca nessun solido: non scaverà nulla.")
         elif final:
             warnings.append(f"il foro '{hole['id']}' non è raggruppato: raggruppalo con i solidi da scavare, altrimenti non taglia.")
     return warnings
+
+
+def completion_review(initial: list[dict], scene: list[dict], step: int, warnings: list[str]) -> list[str]:
+    """Only ask for fixes to new issues. Give a first-pass assembly one review against its actual measurements."""
+    existing = set(scene_warnings(initial, final=True))
+    issues = [w for w in warnings if w not in existing and any(
+        flag in w for flag in ("sospeso", "non è raggruppato", "sotto il piatto", "non interseca"))]
+    previous = {o["id"] for o in initial}
+    created = [o for o in scene if o["id"] not in previous and not _is_sketch(o)]
+    if not initial and not scene:
+        issues.append("La scena è vuota. Esegui le azioni necessarie prima di concludere.")
+    elif step == 1 and (len(created) > 1 or any(o["kind"] == "group" for o in created)):
+        issues.append("Confronta le misure ottenute con la richiesta. Controlla proporzioni, appoggi, dettagli funzionali e fori. "
+                      "Completa ciò che manca, senza duplicare parti. Se è già corretto, conferma con actions vuoto.")
+    return issues
 
 
 def build_observation(scene: list[dict], errors: list[str], warnings: list[str], step: int, max_steps: int) -> str:
@@ -1011,7 +1189,8 @@ def build_observation(scene: list[dict], errors: list[str], warnings: list[str],
     if remaining <= 1:
         parts.append("ULTIMO PASSO: completa i gruppi necessari e rispondi con done=true.")
     else:
-        parts.append(f"Passi rimasti: {remaining}. Correggi i problemi, poi raggruppa e chiudi con done=true.")
+        parts.append(f"Passi rimasti: {remaining}. Verifica anche le parti mancanti rispetto alla richiesta. "
+                     "Completa i dettagli, correggi i problemi e raggruppa solo dove necessario.")
     parts.append("Rispondi solo con il JSON.")
     return "\n\n".join(parts)
 
@@ -1051,6 +1230,10 @@ def summarize_actions(actions: list[dict]) -> list[str]:
             out.append(f"+ {a.get('kind')} {a.get('name') or a.get('id')}{' (foro)' if a.get('hole') else ''}")
         elif op == "group":
             out.append(f"⊕ gruppo {a.get('id')} ← {', '.join(map(str, a.get('ids') or []))}")
+        elif op == "pattern_grid":
+            out.append(f"Griglia {a.get('columns')} × {a.get('rows')} · {a.get('name') or a.get('id')}")
+        elif op == "place":
+            out.append(f"Allinea {a.get('id')} a {a.get('target')}")
         elif op in ("pattern_linear", "pattern_circular"):
             out.append(f"⋯ {op.replace('_', ' ')} {a.get('id')} ×{a.get('count')}")
         elif op == "sketch":

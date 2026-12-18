@@ -39,9 +39,26 @@ SCOPES: dict[str, Scope] = {s.id: s for s in [
 ]}
 
 # Vibe Lab picks its models from the admin roles (architect/writer/critic); the per-user menu is gone.
-ADMIN_HIDDEN_SCOPES = frozenset({"vibelab", "vibelab_students"})
+# Notebook agents use a fixed team of admin roles (coding.notebook*, chat.fast for the tutor): no per-user menu either.
+ADMIN_HIDDEN_SCOPES = frozenset({"vibelab", "vibelab_students", "notebook"})
 
 _cache: dict[str, list[tuple[str, str, str]]] = {}
+
+VIDEO_STUDIO_SCOPE = "video_studio"
+# No flag preserves access to compatible models from the live OpenRouter catalogue.
+VIDEO_STUDIO_DISABLED = "video_studio.disabled"
+
+
+def video_model_enabled(model: AIModel) -> bool:
+    return model.status != "deprecated" and VIDEO_STUDIO_DISABLED not in (model.scopes or [])
+
+
+async def blocked_video_models(db) -> set[str]:
+    rows = await db.scalars(select(AIModel.model_id).where(
+        AIModel.provider == "openrouter",
+        (AIModel.status == "deprecated") | AIModel.scopes.contains([VIDEO_STUDIO_DISABLED]),
+    ))
+    return set(rows)
 
 
 def provider_keys() -> dict[str, bool]:

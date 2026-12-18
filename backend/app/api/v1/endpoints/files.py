@@ -24,9 +24,9 @@ from app.services.document_conversion import (
     MIME_BY_EXTENSION,
     SUPPORTED_IMPORT_EXTENSIONS,
     export_document,
-    import_document,
     normalized_extension,
 )
+from app.services.document_import import stage_document_import
 from app.services.storage_service import storage_service
 from app.schemas.file import (
     UploadUrlRequest, UploadUrlResponse,
@@ -152,64 +152,23 @@ async def import_lms_document(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"File vuoto o superiore a {settings.MAX_UPLOAD_SIZE_MB} MB")
 
     parsed_session_id: UUID | None = None
-    if auth.is_student:
-        tenant_id = auth.student.tenant_id
-        owner_type = OwnerType.STUDENT
-        owner_student_id = auth.student.id
-        owner_teacher_id = None
-        parsed_session_id = auth.student.session_id
-    else:
-        tenant_id = auth.teacher.tenant_id
-        owner_type = OwnerType.TEACHER
-        owner_student_id = None
-        owner_teacher_id = auth.teacher.id
-        if session_id:
-            try:
-                parsed_session_id = UUID(session_id)
-            except ValueError as exc:
-                raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Sessione non valida") from exc
-            if not await teacher_can_access_session(db, auth.teacher, parsed_session_id):
-                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
+    if auth.is_teacher and session_id:
+        try:
+            parsed_session_id = UUID(session_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Sessione non valida") from exc
+        if not await teacher_can_access_session(db, auth.teacher, parsed_session_id):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
 
-    file_id = uuid4()
     mime_type = file.content_type or MIME_BY_EXTENSION.get(extension, "application/octet-stream")
-    storage_key = f"{tenant_id}/documents/originals/{file_id}/{filename}"
-    checksum = hashlib.sha256(data).hexdigest()
-    stored_file = File(
-        id=file_id,
-        tenant_id=tenant_id,
-        owner_type=owner_type,
-        owner_teacher_id=owner_teacher_id,
-        owner_student_id=owner_student_id,
-        scope=Scope.USER,
-        session_id=parsed_session_id,
-        class_id=None,
-        storage_key=storage_key,
-        filename=filename,
-        mime_type=mime_type,
-        size_bytes=len(data),
-        checksum_sha256=checksum,
-    )
     try:
-        imported = await asyncio.to_thread(import_document, filename, data, mime_type, str(file_id))
-        await asyncio.to_thread(storage_service.upload_file, storage_key, data, mime_type)
+        draft, original = await stage_document_import(db, auth, filename, data, mime_type, parsed_session_id)
     except (ValueError, RuntimeError) as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
 
-    draft = DocumentDraft(
-        tenant_id=tenant_id,
-        session_id=parsed_session_id,
-        owner_teacher_id=owner_teacher_id,
-        owner_student_id=owner_student_id,
-        title=imported.title,
-        doc_type=imported.doc_type,
-        content_json=imported.content_json,
-    )
-    db.add(stored_file)
-    db.add(draft)
     await db.commit()
     await db.refresh(draft)
-    return {**_draft_response(draft), "source_file_id": str(file_id), "source_extension": extension}
+    return {**_draft_response(draft), "source_file_id": str(original.id), "source_extension": extension}
 
 
 @router.get("/documents/google-workspace/config")

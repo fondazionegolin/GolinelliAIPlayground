@@ -1,6 +1,7 @@
 import { Matrix3, Matrix4, Quaternion, Vector3 } from 'three'
 import { eulerDegFromQuaternion, objectGeometry, objectMatrix } from './geometry'
 import { closestOnSegment, round4, scaleEntity, type P } from './sketch/geom2d'
+import { solveRelations } from './sketch/relations'
 import { regenerateSketchOperations } from './sketch/operations'
 import { dragVertex, entityVertices } from './sketch/edit2d'
 import {
@@ -142,6 +143,7 @@ function followFace(sketch: PrimitiveObject, oldTarget: SceneNode, target: Scene
       if (Math.hypot(next[0] - p[0], next[1] - p[1]) > 1e-6) entities = dragVertex(entities, p, next, true)
     }
   }
+  entities = solveRelations(entities.map((e, i) => stored.entities[i]?.relations?.fixed ? stored.entities[i] : e), stored.entities) ?? stored.entities
   const boundary = sketchBoundary(entities, refs)
   entities = regenerateSketchOperations(stored.entities, entities, boundary, true)
   const updated = makeSketchObject(plane, entities, sketch.name, sketch.id, boundary)

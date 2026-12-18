@@ -264,6 +264,7 @@ export default function TaskBuilder({ onSubmit, onCancel, isLoading, mode = 'cre
           </Button>
           <Button
             type="button"
+            data-tour="task-type-writing"
             variant={taskType === 'writing' ? 'default' : 'outline'}
             size="sm"
             onClick={() => setTaskType('writing')}

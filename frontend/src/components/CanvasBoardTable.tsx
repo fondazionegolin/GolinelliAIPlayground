@@ -85,7 +85,7 @@ export function CanvasBoardTable({ data, canEdit, onChange, onFocusEdit, onBlurE
           const mine = cards.filter((c) => c.col === col.id)
           const ink = shapeStrokeFor(col.color)
           return (
-            <section key={col.id} className="flex min-h-0 flex-col gap-2 rounded-xl p-2" style={{ background: `${col.color}88` }}
+            <section key={col.id} className="flex min-h-min flex-col gap-2 rounded-xl p-2" style={{ background: `${col.color}88` }}
               onDragOver={(e) => { if (draggedCard) { e.preventDefault(); e.stopPropagation() } }} onDrop={(e) => { e.preventDefault(); e.stopPropagation(); dropOn(col.id, null) }}>
               <header className="flex items-center gap-1.5">
                 <input value={col.title} disabled={!canEdit} onChange={(e) => set({ columns: columns.map((c) => (c.id === col.id ? { ...c, title: e.target.value } : c)) })} onFocus={onFocusEdit} onBlur={onBlurEdit}

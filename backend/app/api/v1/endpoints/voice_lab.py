@@ -24,6 +24,7 @@ from app.models.drive import DriveItem
 from app.models.enums import OwnerType, Scope
 from app.services import audio_cover, background_jobs, drive_service as drive, music_generation, voice_lab as eleven, voice_lab_billing as billing
 from app.services.credit_service import credit_service
+from app.services.model_roles import model_for
 from app.services.audio_library import artist_name, rename_track
 
 router = APIRouter()
@@ -184,7 +185,8 @@ class QuoteRequest(BaseModel):
 async def generation_quote(body: QuoteRequest, _: Teacher):
     if body.action == "music" and music_generation.uses_external():
         return music_generation.quote(music_generation.current()["model"])
-    return billing.quote(**body.model_dump())
+    model = body.model or (settings.ELEVENLABS_TTS_MODEL if body.action == "tts" else "")
+    return billing.quote(body.action, characters=body.characters, seconds=body.seconds, model=model)
 
 
 @router.get("/voices")
@@ -308,8 +310,10 @@ async def generate(db: Db, teacher: Teacher, payload: Annotated[str, Form(max_le
     upload = await read_upload(file) if body.action in {"convert", "transcribe", "isolate", "alignment", "dubbing"} else None
     seconds = await billing.duration(upload[1]) if upload else body.seconds
     music = music_generation.current() if body.action == "music" else None
+    tts_model = (body.model_id or settings.ELEVENLABS_TTS_MODEL) if body.action == "tts" else None
+    transcriber = (body.model_id or model_for("audio.transcribe")) if body.action == "transcribe" else None
     lyria = bool(music and music["provider"] in ("openrouter", "runware"))  # not ElevenLabs: admin choice in Admin → Modelli → Generazione musicale
-    price = music_generation.quote(music["model"]) if lyria else billing.quote(body.action, characters=character_count, seconds=seconds, model=body.model_id or settings.ELEVENLABS_TTS_MODEL)
+    price = music_generation.quote(music["model"]) if lyria else billing.quote(body.action, characters=character_count, seconds=seconds, model=tts_model or "")
     if body.voice_id or body.dialogue:
         await require_voices(db, teacher, {body.voice_id} if body.voice_id else {v.voice_id for v in body.dialogue})
     teacher_id, tenant_id = teacher.id, teacher.tenant_id
@@ -323,7 +327,7 @@ async def generate(db: Db, teacher: Teacher, payload: Annotated[str, Form(max_le
             tx = None
             async def paid_request(*args, **kwargs):
                 nonlocal tx
-                tx = await billing.reserve(db, teacher, price, body.model_id or body.action)
+                tx = await billing.reserve(db, teacher, price, tts_model or transcriber or body.model_id or body.action)
                 await ctx.progress(0.1, "Richiesta inviata a ElevenLabs…", force=True)
                 try:
                     result = await eleven.request(*args, **kwargs)
@@ -343,7 +347,7 @@ async def generate(db: Db, teacher: Teacher, payload: Annotated[str, Form(max_le
             details = {"text": body.text, **({"lyrics": body.lyrics.strip()} if body.action == "music" and body.lyrics.strip() else {}), "language": body.language, "characters": character_count, "duration_seconds": seconds if upload or body.action in {"music", "sound_effects"} else None}
             response = None
             if body.action == "tts":
-                model = body.model_id or settings.ELEVENLABS_TTS_MODEL
+                model = tts_model
                 catalogue = await eleven.models()
                 selected = next((m for m in catalogue if m["model_id"] == model and m["tts"]), None)
                 if not selected:
@@ -408,7 +412,7 @@ async def generate(db: Db, teacher: Teacher, payload: Annotated[str, Form(max_le
                 elif body.action == "isolate":
                     response = await paid_request("POST", "/v1/audio-isolation", files={"audio": upload})
                 else:
-                    data = {"model_id": body.model_id or "scribe_v2", "diarize": str(body.diarize).lower(), "language_code": body.language} if body.action == "transcribe" else {"text": body.text}
+                    data = {"model_id": transcriber, "diarize": str(body.diarize).lower(), "language_code": body.language} if transcriber else {"text": body.text}
                     response = await paid_request("POST", "/v1/speech-to-text" if body.action == "transcribe" else "/v1/forced-alignment", files={"file": upload}, data=data)
                     result = response.json()
                     item = await save_blob(db, teacher, body.title, body.action, json.dumps(result, ensure_ascii=False).encode(),
@@ -523,10 +527,11 @@ async def transcribe_lyrics(ref: str, db: Db, teacher: Teacher):
         raise HTTPException(404, "Il file non è più disponibile nei Files") from exc
     seconds = await billing.duration(data)
     price = billing.quote("transcribe", seconds=seconds)
-    tx = await billing.reserve(db, teacher, price, "scribe_v2")
+    model = model_for("audio.transcribe")
+    tx = await billing.reserve(db, teacher, price, model)
     try:
         response = await eleven.request("POST", "/v1/speech-to-text", files={"file": (f"{item.title[:80]}.mp3", data, item.mime_type or "audio/mpeg")},
-                                        data={"model_id": "scribe_v2", "diarize": "false", "tag_audio_events": "false"})
+                                        data={"model_id": model, "diarize": "false", "tag_audio_events": "false"})
     except Exception:
         await billing.settle(db, tx.id, status="refunded")
         raise

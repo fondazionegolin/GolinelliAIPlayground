@@ -31,8 +31,7 @@ export default function VideoStudioLibraryPage() {
     const handoff = takeHandoff(['video_studio'])
     if (!handoff) return
     handedOff.current = true
-    const source = (handoff.source || handoff.brief).trim()
-    api.create({ title: handoff.title || 'Nuovo video', source_text: source, brief: handoff.source ? handoff.brief : null })
+    api.create({ title: handoff.title || 'Nuovo video', source_text: handoff.source?.trim() || '', brief: handoff.brief })
       .then(({ data }) => navigate(`/teacher/video-studio/${(data as Project).id}`))
       .catch((err: any) => toast({ variant: 'destructive', title: tl("Creazione non riuscita"), description: err?.response?.data?.detail }))
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -52,7 +51,7 @@ export default function VideoStudioLibraryPage() {
   return (
     <LibraryPage>
       <LibraryHeader section="/teacher/video-studio" title={tl("Video didattici")} onNew={() => create.mutate()} newLabel={tl("Nuovo video")} newBusy={create.isPending}
-        subtitle={<>{tl("Parti da un testo o da un documento, scrivi la regia: il sistema prepara la sceneggiatura, uno storyboard coerente e un montaggio animato di shot da")} {config.data?.shot_seconds ?? 5} secondi.</>} />
+        subtitle={tl("Da un’idea o un documento a un video montato, con sceneggiatura, immagini e clip.")} />
 
       {config.data && !config.data.configured && (
         <LibraryNotice>{tl("Chiave OpenAI non configurata: imposta")} <b>OPENAI_API_KEY</b> {tl("nel file")} <b>.env</b> {tl("per generare le immagini.")}</LibraryNotice>

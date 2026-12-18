@@ -33,6 +33,7 @@ import BackgroundJobsIndicator from './BackgroundJobsIndicator'
 import { ServerHealthIndicator } from './ServerHealthIndicator'
 import { PLATFORM_REALTIME_EVENT, type PlatformRealtimeDetail, usePlatformRealtimeSync } from '@/lib/realtimeEvents'
 import { ShellNavHandle, shellNavPeekProps } from '@/components/ShellFullscreen'
+import { NavbarUserIdentity } from '@/design'
 import { tl } from '@/i18n/tl'
 
 interface TeacherProfile {
@@ -74,6 +75,7 @@ export function TeacherNavbar({ currentSession, onSessionChange }: TeacherNavbar
   usePlatformRealtimeSync(queryClient)
   const profile: TeacherProfile = profileData ?? { firstName: '', lastName: '', email: '', avatarUrl: '', uiAccent: DEFAULT_TEACHER_ACCENT }
   const isAdmin = authUser?.role === 'ADMIN'
+  const badgeRole = isAdmin ? 'admin' : 'teacher'
   const [activeSessions, setActiveSessions] = useState<ActiveSession[]>([])
   const [showDropdown, setShowDropdown] = useState(false)
   const [showSessionsMenu, setShowSessionsMenu] = useState(false)
@@ -316,6 +318,7 @@ export function TeacherNavbar({ currentSession, onSessionChange }: TeacherNavbar
   const isActive = (path: string) => isNavPathActive(location.pathname, path)
 
   const { t } = useTranslation()
+  const profileName = `${profile.firstName} ${profile.lastName}`.trim() || t('navbar.profile')
 
   // Feedback board is visible only to admins and teachers added as collaborators
   const { data: boardAccess } = useQuery({
@@ -586,7 +589,7 @@ export function TeacherNavbar({ currentSession, onSessionChange }: TeacherNavbar
                 <button
                   onClick={() => setShowDropdown(!showDropdown)}
                   className="group flex items-center gap-1 rounded-full border-0 p-1 transition hover:bg-white/65 hover:shadow-[var(--ds-shadow-1)]"
-                  title={`${profile.firstName} ${profile.lastName}`}
+                  title={profileName}
                 >
                   {profile.avatarUrl ? (
                     <img
@@ -599,6 +602,9 @@ export function TeacherNavbar({ currentSession, onSessionChange }: TeacherNavbar
                     <div className={`h-10 w-10 rounded-full ${getAvatarColor()} flex items-center justify-center text-sm font-semibold text-white transition-transform duration-200 group-hover:scale-110`} style={{ boxShadow: 'var(--ds-shadow-control)' }}>
                       {getInitials()}
                     </div>
+                  )}
+                  {authUser && (
+                    <NavbarUserIdentity name={profileName} role={badgeRole} label={t(`navbar.role_${badgeRole}`)} />
                   )}
                   <ChevronDown className={`h-3 w-3 text-slate-400 transition-transform ${showDropdown ? 'rotate-180' : ''}`} />
                 </button>

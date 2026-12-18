@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.interaction_annotation import InteractionAnnotation
 from app.services import interaction_ledger
 from app.services.llm_service import llm_service
+from app.services.model_roles import pair_for
 
 logger = logging.getLogger(__name__)
 
@@ -95,8 +96,9 @@ def _parse(raw: str) -> dict[str, Any] | None:
 
 async def annotate_one(ledger: interaction_ledger.StudentLedger) -> tuple[dict[str, Any] | None, Any]:
     system = SYSTEM.format(dimensions="\n".join(f"- {key}: {text}" for key, text in DIMENSIONS.items()))
+    provider, model = pair_for("class.insights")
     response = await llm_service.generate(messages=[{"role": "user", "content": _sample(ledger)}], system_prompt=system,
-                                          provider=None, model=None, temperature=0.2, max_tokens=1200)
+                                          provider=provider, model=model, temperature=0.2, max_tokens=1200)
     return _parse(response.content or ""), response
 
 

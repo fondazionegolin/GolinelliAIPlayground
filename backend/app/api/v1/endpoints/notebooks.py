@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import StreamingResponse
 import asyncio
+import time
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
 from sqlalchemy import select
@@ -33,6 +34,18 @@ import logging
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
+# Where the student's Python actually runs (frontend hooks/usePyodide.ts + public/py-runtime/worker.js): the tutor
+# must only propose code that works there.
+PYTHON_RUNTIME_LABEL = (
+    "Python 3.14 nel browser dello studente (Pyodide, isolato dalla piattaforma). Disponibili: libreria standard, numpy, "
+    "pandas, scipy, scikit-learn, matplotlib (i grafici compaiono sotto la cella), sympy, networkx, statsmodels, opencv e i "
+    "pacchetti PyPI in puro Python (installati da soli all'import). input() funziona. `import torch` usa torch-pyodide: API "
+    "compatibile con PyTorch su WebGPU (tensori, autograd, torch.nn con Linear/Conv2d/BatchNorm/LayerNorm/Dropout/RNN, "
+    "loss, torch.optim): niente torchvision, niente modelli pre-addestrati, niente .cuda reale; reti piccole e didattiche. "
+    "NON disponibili: thread/multiprocessing, subprocess, socket, file della macchina dello studente, TensorFlow; le "
+    "richieste HTTP solo verso siti che permettono CORS. Mantieni i cicli lunghi spezzati in funzioni (lo Stop li interrompe)."
+)
+
 SUPPORTED_PROJECT_TYPES = {"python", "p5js", "strudel", "game2d", "microbit", "circuitplayground"}
 NOTEBOOK_CONTEXT_CELL_LIMIT = 6
 NOTEBOOK_SNIPPET_CHAR_LIMIT = 1200
@@ -637,6 +650,32 @@ def _build_hunks(old: str, new: str, context: int = 2, max_hunks: int = 40) -> l
     return hunks
 
 
+_BLOCK_EDIT = re.compile(r"<{5,9} ?SEARCH[ \t]*\n(.*?)\n?={5,9}[ \t]*\n(.*?)\n?>{5,9} ?REPLACE", re.DOTALL)
+_BLOCK_FILE = re.compile(r"<{5,9} ?FILE[ \t]*\n(.*?)\n?>{5,9} ?FILE", re.DOTALL)
+
+
+def _parse_writer_output(raw: str) -> tuple[dict, list[dict], Optional[str]]:
+    """Writer answer: a one-line JSON header + SEARCH/REPLACE (or FILE) blocks. Code never travels inside JSON
+    strings, which models often break (unescaped quotes/newlines -> a whole slow retry). Legacy all-JSON answers
+    are still accepted."""
+    text = raw or ""
+    edits = [{"search": m.group(1), "replace": m.group(2)} for m in _BLOCK_EDIT.finditer(text)][:30]
+    file_match = _BLOCK_FILE.search(text)
+    if edits or file_match:
+        header = text[:min([m.start() for m in (_BLOCK_EDIT.search(text), file_match) if m])]
+        try:
+            meta = _extract_json_object(header) if "{" in header else {}
+        except Exception:  # noqa: BLE001 - metadata is optional, the code blocks are what matters
+            meta = {}
+        return meta, edits, (file_match.group(1) if file_match and not edits else None)
+    parsed = _extract_json_object(text)  # legacy JSON format, or header only (= nothing to change)
+    legacy = [{"search": str(e.get("search", "")), "replace": str(e.get("replace", ""))}
+              for e in (parsed.get("edits") or []) if isinstance(e, dict)][:30]
+    content_raw = parsed.get("content")
+    full = _strip_code_fences(str(content_raw)) if isinstance(content_raw, str) and content_raw.strip() else None
+    return parsed, legacy, full
+
+
 async def _notebook_codegen_edits(
     project_type: str, active_source: str, last_output: str, user_prompt: str,
     provider: str, model: str, previous_failures: str = "", context_note: str = "",
@@ -661,27 +700,28 @@ Metodo (seguilo nel ragionamento prima di scrivere gli edit):
    Davanti a OGNI blocco che aggiungi o modifichi metti un commento in italiano (// ...) che spiega COSA fa e PERCHÉ lo stai
    cambiando (es. «// NUOVO: velocità del cerchio, così può rimbalzare sui bordi»); commenta le righe non ovvie. Non togliere i
    commenti esistenti e non commentare ciò che non tocchi.
-Restituisci SOLO l'oggetto JSON, NIENTE testo prima o dopo: il PRIMO carattere è {{ e l'ULTIMO è }}.
+Formato della risposta (NON mettere codice dentro il JSON: il codice va solo nei blocchi):
+1. Prima riga: un oggetto JSON su UNA riga, senza codice:
+{{"reasoning": "2-4 frasi in italiano: cosa cambi e perché (il piano), niente codice", "summary": "breve sintesi in italiano", "required_libraries": ["ml5"]}}
+2. Poi un blocco per ogni modifica, esattamente così:
+<<<<<<< SEARCH
+frammento ESATTO del file corrente da sostituire
+=======
+nuovo frammento
+>>>>>>> REPLACE
+3. Oppure, SOLO se il file è vuoto o va davvero riscritto da zero, al posto dei blocchi SEARCH/REPLACE il file COMPLETO:
+<<<<<<< FILE
+...tutto il codice...
+>>>>>>> FILE
+Niente blocchi ``` né altro testo.
 
-Formato JSON richiesto:
-{{
-  "reasoning": "2-4 frasi in italiano: cosa cambi e perché (il piano), niente codice; testo semplice, al massimo **grassetto** e `codice` inline",
-  "summary": "breve sintesi in italiano di cosa hai cambiato (o perché non serve cambiare nulla)",
-  "edits": [
-    {{"search": "frammento ESATTO del file corrente da sostituire", "replace": "nuovo frammento"}}
-  ],
-  "required_libraries": ["ml5"]
-}}
-
-Regole sugli edit:
-- "search" va copiato LETTERALMENTE dal file corrente (stessi spazi, stessa indentazione) e deve comparire UNA SOLA
+Regole sulle modifiche:
+- SEARCH va copiato LETTERALMENTE dal file corrente (stessi spazi, stessa indentazione) e deve comparire UNA SOLA
   volta: includi 1-3 righe di contesto attorno se il frammento è ambiguo. Mantienilo il più corto possibile.
-- Per INSERIRE codice: usa come search una riga/blocco di ancoraggio esistente e rimettila nel replace insieme al nuovo codice.
-- Per CANCELLARE: replace vuoto. Gli edit vengono applicati nell'ordine e NON devono sovrapporsi.
-- Più modifiche indipendenti = più edit piccoli, non uno grande.
-- Se il file corrente è vuoto, oppure serve davvero riscriverlo da zero, usa invece il campo "content" con il file
-  COMPLETO e lascia "edits" vuoto.
-- Se il file soddisfa già la richiesta: "edits" vuoto e spiegalo in reasoning/summary.
+- Per INSERIRE codice: usa come SEARCH una riga/blocco di ancoraggio esistente e rimettila nel REPLACE insieme al nuovo codice.
+- Per CANCELLARE: REPLACE vuoto. I blocchi vengono applicati nell'ordine e NON devono sovrapporsi.
+- Più modifiche indipendenti = più blocchi piccoli, non uno grande.
+- Se il file soddisfa già la richiesta: nessun blocco, spiegalo in reasoning/summary.
 - required_libraries è opzionale (solo p5js): SOLO id di librerie realmente necessarie al codice
 - Rispondi in italiano""" + (
         "\n\n" + P5JS_REFERENCE if project_type == "p5js" else ""
@@ -706,16 +746,9 @@ Regole sugli edit:
             messages, system_prompt, provider, model, temperature=0.2, max_tokens=16000,
         )
         try:
-            parsed = _extract_json_object(raw)
+            parsed, edits, full_content = _parse_writer_output(raw)
             reasoning = str(parsed.get("reasoning", "")).strip()[:1500]
             summary = str(parsed.get("summary", "")).strip()[:500]
-            raw_edits = parsed.get("edits") or []
-            edits = [
-                {"search": str(e.get("search", "")), "replace": str(e.get("replace", ""))}
-                for e in raw_edits if isinstance(e, dict)
-            ][:30]
-            content_raw = parsed.get("content")
-            full_content = _strip_code_fences(str(content_raw)) if isinstance(content_raw, str) and content_raw.strip() else None
             raw_libs = parsed.get("required_libraries", [])
             required_libraries = (
                 [lib for lib in raw_libs if isinstance(lib, str) and lib in P5JS_LIBRARY_IDS][:3]
@@ -835,8 +868,33 @@ REVIEW_FOCUS = {
 }
 
 
+# p5.js proposals are executed in the browser (p5Verify) before the user sees them: a small, syntactically valid
+# change with no static finding needs no LLM review, the run catches what a reviewer would. Measured cost of a review:
+# one more slow model call (20-60 s) per request and per repair round.
+SMALL_CHANGE_LINES = 25
+
+
+def _changed_lines(hunks: list[dict]) -> int:
+    return sum(1 for h in hunks for r in h.get("rows", []) if r.get("op") in ("add", "del"))
+
+
+def _review_focuses(project_type: str, *, repairing: bool, syntax_ok: bool, findings: list[str],
+                    uses_camera: bool, changed_lines: int) -> list[str]:
+    """What the single reviewer checks, or [] to skip the review.
+
+    - Repair rounds after the browser run: no review, the browser runs the result again.
+    - p5.js: small clean changes skip it (verified in the browser); otherwise errors + request (+ webcam).
+    - Python is not executed before delivery: always reviewed.
+    """
+    if repairing:
+        return []
+    if project_type == "p5js" and syntax_ok and not findings and not uses_camera and changed_lines <= SMALL_CHANGE_LINES:
+        return []
+    return ["bugs", "requirements"] + (["camera"] if uses_camera else [])
+
+
 async def _notebook_review_edits(
-    project_type: str, content: str, user_prompt: str, last_output: str, focus: str,
+    project_type: str, content: str, user_prompt: str, last_output: str, focus: str | list[str],
     provider: str, model: str, syntax_error: str = "", diff_text: str = "", findings: list[str] | None = None,
 ) -> tuple[list[dict], list[str]]:
     """Revisore specializzato: legge il file DOPO la modifica e, se trova un problema concreto, risponde con
@@ -847,14 +905,16 @@ async def _notebook_review_edits(
         f"Sei un revisore senior di codice {lang_label}: esperto, scettico e preciso. Ricevi il DIFF appena prodotto, "
         "il file risultante e la richiesta dello studente. Esegui mentalmente il codice (setup, primo draw, eventi, "
         "ridimensionamento della finestra) e cerca ciò che fallirebbe davvero.\n"
-        f"Il tuo UNICO focus: {REVIEW_FOCUS.get(focus, REVIEW_FOCUS['bugs'])}\n"
+        "Controlla SOLO questi aspetti:\n"
+        + "\n".join(f"- {REVIEW_FOCUS.get(f, REVIEW_FOCUS['bugs'])}" for f in ([focus] if isinstance(focus, str) else focus))
+        + "\n"
         "I 'controlli automatici' sono fatti rilevati da un analizzatore: se sono pertinenti al tuo focus correggili. "
         "Se trovi un problema concreto, correggilo con edit puntuali; altrimenti non modificare nulla. "
         "Non riscrivere parti estranee alla richiesta, ignora stile e rifiniture.\n"
-        "Rispondi SOLO con JSON valido, senza markdown:\n"
-        '{"edits": [{"search": "frammento ESATTO e unico del file", "replace": "frammento corretto"}], '
-        '"issues_found": ["problema risolto, in una frase", ...]}\n'
-        "edits e issues_found vuoti se non c'è nulla da correggere. Gli edit non devono sovrapporsi."
+        "Formato della risposta (niente codice dentro il JSON):\n"
+        'prima riga un JSON su una riga: {"issues_found": ["problema risolto, in una frase", ...]}\n'
+        "poi un blocco per ogni correzione:\n<<<<<<< SEARCH\nframmento ESATTO e unico del file\n=======\nframmento corretto\n>>>>>>> REPLACE\n"
+        "Se non c'è nulla da correggere: solo {\"issues_found\": []}. I blocchi non devono sovrapporsi."
     )
     user_msg = (
         f"Richiesta dello studente: {user_prompt}\n\n"
@@ -867,13 +927,10 @@ async def _notebook_review_edits(
     try:
         raw = await _generate_text_accumulated(
             [{"role": "user", "content": user_msg}], system_prompt, provider, model,
-            temperature=0.1, max_tokens=6000,
+            temperature=0.1, max_tokens=4000,
         )
-        parsed = _extract_json_object(raw)
-        edits = [
-            {"search": str(e.get("search", "")), "replace": str(e.get("replace", ""))}
-            for e in (parsed.get("edits") or []) if isinstance(e, dict)
-        ][:10]
+        parsed, edits, _full = _parse_writer_output(raw)
+        edits = edits[:10]
         issues = [str(i).strip() for i in (parsed.get("issues_found") or []) if str(i).strip()][:4]
         return edits, issues
     except Exception as exc:
@@ -934,6 +991,7 @@ async def _run_agent_pipeline_stream(
     reference_image: str | None = None,
     diff_base: str | None = None,
     active_libraries: list[str] | None = None,
+    repair_round: int = 0,
 ):
     """Versione streaming della pipeline: invece di restituire tutto alla fine, EMETTE ogni
     bolla di agente non appena lo stadio finisce, poi un frame finale con le proposte. È il
@@ -960,7 +1018,10 @@ async def _run_agent_pipeline_stream(
         )
     # Tutor p5js/python su DeepSeek per tutti (docenti e studenti). "deepseek-pro" è la
     # variante DeepSeek migliore per il codice; il resolver la mappa su provider/model reali.
-    provider, model = override or _resolve_coding_model("deepseek-pro", is_student=is_student)
+    # Fixed team (owner 2026-12-15, like Vibe Lab): architect plans big requests and takes the last repair round,
+    # a fast writer applies the edits, a reviewer checks only risky diffs, the browser run verifies everything.
+    escalate = repairing and repair_round >= 2
+    provider, model = override or (_notebook_architect() if escalate else _notebook_coder())
 
     yield ("stage", {
         "role": "assistant", "agent_name": "Prompt Analyst",
@@ -995,9 +1056,24 @@ async def _run_agent_pipeline_stream(
                 "metadata": {"kind": "agent_feedback"},
             })
 
+    checklist: list[str] = []
+    if not repairing and override is None and (not active_source.strip() or len(user_prompt) > PLAN_PROMPT_CHARS):
+        yield ("active", {"agent_name": "Architetto", "label": "Progetto la struttura e la checklist dei requisiti…"})
+        plan, checklist = await _architect_plan(project_type, active_source, user_prompt, context_note)
+        if plan:
+            yield ("stage", {
+                "role": "assistant", "agent_name": "Architetto",
+                "content": plan + ("\n\n" + "\n".join(f"- {c}" for c in checklist) if checklist else ""),
+                "metadata": {"kind": "agent_reasoning"},
+            })
+            user_prompt = (f"{user_prompt}\n\nPIANO DELL'ARCHITETTO (seguilo):\n{plan}"
+                           + ("\nCHECKLIST (ogni voce deve essere soddisfatta):\n" + "\n".join(f"- {c}" for c in checklist) if checklist else ""))
+
+    writer_name = "Architetto" if escalate else "Scrittore"
     yield ("active", {
-        "agent_name": "Architetto",
-        "label": "Studio la richiesta e preparo solo le modifiche puntuali…",
+        "agent_name": writer_name,
+        "label": ("Le correzioni precedenti non sono bastate: riprendo io il codice…" if escalate
+                  else "Scrivo solo le modifiche puntuali…"),
     })
     new_source = active_source
     reasoning = summary = ""
@@ -1005,10 +1081,13 @@ async def _run_agent_pipeline_stream(
     edit_failures: list[str] = []
     applied_edits = 0
     for attempt in range(2):
+        started = time.monotonic()
         reasoning, summary, edits, required_libraries, full_content = await _notebook_codegen_edits(
             project_type, active_source, last_output, user_prompt, provider, model,
             previous_failures="; ".join(edit_failures)[:600], context_note=context_note,
         )
+        logger.info("notebook codegen %s/%s attempt %d took %.1fs (%d edits, repair=%s)",
+                    provider, model, attempt + 1, time.monotonic() - started, len(edits), repairing)
         if full_content is not None and (not active_source.strip() or not edits):
             new_source = full_content
             applied_edits = 0
@@ -1025,7 +1104,7 @@ async def _run_agent_pipeline_stream(
         edit_failures = [f"«{edits[i]['search'][:60].strip()}»" for i in failed[:4]]
         if attempt == 0:
             yield ("active", {
-                "agent_name": "Architetto",
+                "agent_name": writer_name,
                 "label": f"{len(failed)} modifiche non combaciano col file: le rigenero con più contesto…",
             })
         elif len(failed) < len(edits):
@@ -1033,7 +1112,7 @@ async def _run_agent_pipeline_stream(
             new_source, applied_edits = candidate, len(edits) - len(failed)
     if reasoning:
         yield ("stage", {
-            "role": "assistant", "agent_name": "Architetto",
+            "role": "assistant", "agent_name": writer_name,
             "content": reasoning,
             "metadata": {"kind": "agent_reasoning"},
         })
@@ -1059,43 +1138,38 @@ async def _run_agent_pipeline_stream(
         ]},
     })
 
-    # Revisori in PARALLELO (errori | requisiti): ognuno risponde con soli edit puntuali, quindi sono
-    # chiamate brevi; il tempo totale è quello del più lento, non la somma.
+    # UN solo revisore (errori + richiesta + webcam) invece di 2-3 in parallelo: stessa copertura, una chiamata,
+    # e nessun edit in conflitto tra revisori diversi. Saltato quando la verifica nel browser basta.
     ok, err = _check_syntax(new_source, project_type)
-    focuses = ["bugs", "requirements"]
     findings: list[str] = []
+    uses_camera = False
     if project_type == "p5js":
         findings = _p5_static_findings(new_source, libraries + list(required_libraries or []))
-        if _p5_uses_camera(new_source):
-            focuses.append("camera")
-    diff_text = _format_hunks_for_review(hunks_after_edit)
-    yield ("active", {
-        "agent_name": "Reviewer",
-        "label": (
-            "Tre revisori in parallelo sul diff: errori, richiesta, webcam e schermo intero…" if len(focuses) == 3
-            else "Due revisori in parallelo sul diff: uno cerca errori, l'altro verifica che la richiesta sia soddisfatta…"
-        ),
-    })
-    review_results = await asyncio.gather(*[
-        _notebook_review_edits(
-            project_type, new_source, user_prompt, last_output, focus, provider, model,
-            "" if ok else err, diff_text=diff_text, findings=findings,
-        )
-        for focus in focuses
-    ])
+        uses_camera = _p5_uses_camera(new_source)
+    focuses = _review_focuses(project_type, repairing=repairing, syntax_ok=ok, findings=findings,
+                              uses_camera=uses_camera, changed_lines=_changed_lines(hunks_after_edit))
+    if checklist and not focuses:
+        focuses = ["bugs", "requirements"]
     issues: list[str] = []
-    for review_edits, review_issues in review_results:
-        issues.extend(review_issues)
-        if not review_edits:
-            continue
-        candidate, _failed = _apply_edits(new_source, review_edits)
-        if candidate.strip() == new_source.strip():
-            continue
-        candidate_ok, _ = _check_syntax(candidate, project_type)
-        # Un edit del revisore non deve mai peggiorare la sintassi.
-        if candidate_ok or not ok:
-            new_source = candidate
-            ok = candidate_ok or ok
+    if focuses:
+        yield ("active", {
+            "agent_name": "Reviewer",
+            "label": "Rivedo il diff: errori, richiesta" + (", webcam e schermo intero" if "camera" in focuses else "") + "…",
+        })
+        started = time.monotonic()
+        review_provider, review_model = override or _notebook_reviewer()
+        review_edits, issues = await _notebook_review_edits(
+            project_type, new_source, user_prompt, last_output, focuses, review_provider, review_model,
+            "" if ok else err, diff_text=_format_hunks_for_review(hunks_after_edit), findings=findings,
+        )
+        logger.info("notebook review %s took %.1fs", "+".join(focuses), time.monotonic() - started)
+        if review_edits:
+            candidate, _failed = _apply_edits(new_source, review_edits)
+            candidate_ok, _ = _check_syntax(candidate, project_type)
+            # Un edit del revisore non deve mai peggiorare la sintassi.
+            if candidate.strip() != new_source.strip() and (candidate_ok or not ok):
+                new_source = candidate
+                ok = candidate_ok or ok
 
     if not ok:
         yield ("active", {
@@ -1307,7 +1381,7 @@ def _notebook_agent_usage_estimate(
     override: tuple[str, str] | None = None,
 ) -> tuple[str, str, int, int]:
     if project_type in {"python", "p5js"}:
-        provider, model = _resolve_coding_model("deepseek-pro", is_student=False)
+        provider, model = _notebook_coder()
         # Codegen and review both read and emit the full file.
         prompt_tokens = _estimated_tokens(active_source, active_source, user_prompt, user_prompt, last_output)
         completion_tokens = max(800, _estimated_tokens(active_source, active_source))
@@ -1320,12 +1394,64 @@ def _notebook_agent_usage_estimate(
     return provider, model, prompt_tokens, completion_tokens
 
 
+def _role_or_deepseek(role: str) -> tuple[str, str]:
+    provider, model = model_roles.pair_for(role)
+    if not model_selection.provider_keys().get(provider):
+        return _resolve_coding_model("deepseek-pro", is_student=False)
+    return provider, model
+
+
+def _notebook_coder() -> tuple[str, str]:
+    """p5.js / Python notebook agent (architect) for teachers AND students: admin role «coding.notebook», default
+    GLM-5.3 (owner 2026-12-15). Not overridden by the tutor-menu model: a reasoning model picked there (e.g. MiniMax M3)
+    spent the whole budget thinking, returned nothing and fell back to a slow model, tripling the wait."""
+    return _role_or_deepseek("coding.notebook")
+
+
+def _notebook_architect() -> tuple[str, str]:
+    """Planner for new/large requests and escalation model for the last repair round: «coding.notebook.architect»."""
+    return _role_or_deepseek("coding.notebook.architect")
+
+
+# A plan pays off only when the writer has to build a lot: an empty file or a long, multi-part request.
+PLAN_PROMPT_CHARS = 280
+
+ARCHITECT_PLAN_SYSTEM = """Sei l'architetto di un agente che scrive codice {lang} per un notebook didattico. NON scrivi codice:
+prepari per lo scrittore un piano breve e preciso. Rispondi SOLO con JSON:
+{{"plan": "3-6 frasi in italiano: struttura (variabili globali, funzioni/classi, setup/draw o flusso), dati e stati, eventi, librerie",
+  "checklist": ["requisito verificabile della richiesta, uno per voce (max 8)"]}}
+Copri OGNI punto della richiesta; per p5.js pensa a schermo intero (windowResized), dati asincroni non ancora pronti e input."""
+
+
+async def _architect_plan(project_type: str, active_source: str, user_prompt: str, context_note: str) -> tuple[str, list[str]]:
+    """Short spec + acceptance checklist from the architect. Never raises: no plan = the writer works alone."""
+    provider, model = _notebook_architect()
+    lang = "p5.js (JavaScript nel browser)" if project_type == "p5js" else "Python"
+    user = (f"Richiesta: {user_prompt}\n\n" + (f"{context_note}\n\n" if context_note else "")
+            + (f"File attuale:\n```\n{active_source[:30000]}\n```" if active_source.strip() else "File attuale: (vuoto)"))
+    try:
+        started = time.monotonic()
+        raw = await _generate_text_accumulated([{"role": "user", "content": user}], ARCHITECT_PLAN_SYSTEM.format(lang=lang),
+                                               provider, model, temperature=0.2, max_tokens=1500)
+        data = _extract_json_object(raw)
+        logger.info("notebook architect plan %s took %.1fs", model, time.monotonic() - started)
+        plan = str(data.get("plan") or "").strip()[:1500]
+        checklist = [str(c).strip()[:200] for c in (data.get("checklist") or []) if str(c).strip()][:8]
+        return plan, checklist
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Notebook architect plan skipped (%s)", exc)
+        return "", []
+
+
+def _notebook_reviewer() -> tuple[str, str]:
+    """Reviewer of the agent's diff (only when `_review_focuses` asks for one): role «coding.notebook.review»."""
+    return _role_or_deepseek("coding.notebook.review")
+
+
 async def _notebook_model_choice(db: AsyncSession, request: dict) -> tuple[str, str] | None:
-    """Model picked in the notebook's tutor menu (Admin → Modelli → Coding Lab); None keeps the per-project routing."""
-    provider, model = request.get("llm_provider"), request.get("llm_model")
-    if not provider or not model:
-        return None
-    return await model_selection.resolve_scoped(db, "notebook", str(provider), str(model))
+    """Notebooks no longer have a per-user model menu (owner 2026-12-15): every agent uses its admin role.
+    Old clients may still send llm_provider/llm_model: ignored."""
+    return None
 
 
 async def _notebook_credit_scope(db: AsyncSession, actor: StudentOrTeacher) -> dict:
@@ -2104,7 +2230,7 @@ async def notebook_tutor_chat(
     relevant_context = _build_notebook_context(nb, message, current_cell, last_output)
 
     if project_type == "python":
-        language_label = "Python"
+        language_label = PYTHON_RUNTIME_LABEL
         code_fence = "python"
     elif project_type == "microbit":
         language_label = "micro:bit con MicroPython (codice caricato sulla scheda via WebUSB e monitor seriale)"
@@ -2272,6 +2398,8 @@ async def notebook_assist(
     if ml_context:
         user_prompt = f"{user_prompt}\n\n{ml_context}"
     override = await _notebook_model_choice(db, request)
+    if project_type in {"python", "p5js"}:
+        override = None  # the code agent uses the admin roles coding.notebook / coding.notebook.review
     provider, model, prompt_tokens, completion_tokens = _notebook_agent_usage_estimate(
         project_type, active_source, last_output, user_prompt, override
     )
@@ -2657,6 +2785,7 @@ async def notebook_assist_stream(
     repairing = project_type == "p5js" and isinstance(candidate_source, str) and bool(candidate_source.strip()) and bool(repair_errors)
     diff_base: str | None = None
     repair_stage: dict | None = None
+    repair_round = 0
     if repairing:
         diff_base = active_source
         active_source = candidate_source
@@ -2665,6 +2794,7 @@ async def notebook_assist_stream(
             lib for lib in (request.get("candidate_libraries") or []) if isinstance(lib, str) and lib in P5JS_LIBRARY_IDS
         ]))
         round_no = int(request.get("repair_round") or 1)
+        repair_round = round_no
         last_output = (
             "ERRORI DI ESECUZIONE della tua proposta precedente, emersi eseguendola davvero nel browser (anteprima "
             "con webcam simulata, prima in una finestra 640x480 poi ridimensionata a 1280x720 come lo schermo intero):\n"
@@ -2684,6 +2814,8 @@ async def notebook_assist_stream(
         user_prompt = f"{user_prompt}\n\n{ml_context}"
     is_student = actor.is_student
     override = await _notebook_model_choice(db, request)
+    if project_type in {"python", "p5js"}:
+        override = None  # the code agent uses the admin roles coding.notebook / coding.notebook.review
     provider, model, prompt_tokens, completion_tokens = _notebook_agent_usage_estimate(
         project_type, active_source, last_output, user_prompt, override
     )
@@ -2713,6 +2845,7 @@ async def notebook_assist_stream(
                     reference_image=reference_image,
                     diff_base=diff_base,
                     active_libraries=active_libraries,
+                    repair_round=repair_round,
                 ):
                     if kind == "stage":
                         staged.append(payload)
@@ -3274,10 +3407,11 @@ def _extract_json_object(raw_text: str) -> dict:
     if text.startswith("```"):
         text = re.sub(r"^```(?:json)?\s*", "", text)
         text = re.sub(r"\s*```$", "", text)
+    # strict=False: models often put raw newlines/tabs inside code strings; rejecting them cost a whole retry.
     try:
-        return json.loads(text)
+        return json.loads(text, strict=False)
     except json.JSONDecodeError:
         match = re.search(r"\{.*\}", text, re.DOTALL)
         if not match:
             raise
-        return json.loads(match.group(0))
+        return json.loads(match.group(0), strict=False)

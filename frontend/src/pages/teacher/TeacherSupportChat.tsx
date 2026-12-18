@@ -1,7 +1,7 @@
 import { dispensaPayloadToDocumentHtml, generatedDocAgentSource } from '@/lib/generatedDocConvert'
 import { PublishSessionPicker, defaultPublishSessionId } from '@/components/teacher/PublishSessionPicker'
 import { SectionHeading, SectionIllustration } from '@/design/primitives/SectionHeading'
-import { badgeVariants, Card, FrameFullscreenToggle, IconButton } from '@/design'
+import { badgeVariants, FrameFullscreenToggle, IconButton } from '@/design'
 import { SearchableSelect } from '@/components/ui/searchable-select'
 import TeacherbotLibraryDialog, { type TeacherbotChoice } from '@/components/teacher/TeacherbotLibraryDialog'
 import { TeacherbotGlyph, teacherbotHue } from '@/lib/teacherbotIcons'
@@ -18,7 +18,8 @@ import { TeachingProtocolPanel } from '@/components/chat/TeachingProtocolPanel'
 import { isProtocolRequest, protocolApi, type ProtocolMessage, type ProtocolState } from '@/lib/teachingProtocol'
 import { CalendarAgentCard } from '@/components/calendar/CalendarAgentCard'
 import { PlatformHandoffCard } from '@/components/chat/PlatformHandoffCard'
-import { HANDOFF_TARGETS, TEACHER_ONLY_TARGETS, isHandoffTarget, stashHandoff, type PlatformHandoff } from '@/lib/platformHandoff'
+import { HANDOFF_TARGETS, TEACHER_ONLY_TARGETS, isHandoffTarget, latestHandoff, stashHandoff, type PlatformHandoff } from '@/lib/platformHandoff'
+import { SUPPORT_EXAMPLE_PAGE_PROMPT, TOUR_ACTION_EVENT, type TourAction } from '@/lib/whatsNewTour'
 import { useNavigate } from 'react-router-dom'
 import { calendarApi, companionScenesApi, jobsApi, type CalendarAgentState, type CompanionScene } from '@/lib/api'
 import { openCalendarAt } from '@/components/calendar/calendarUtils'
@@ -27,7 +28,7 @@ import { isPodcastRequest, podcastApi, type PodcastState, type PodcastMessage } 
 import { isDeepResearchRequest } from '@/lib/research'
 import { extractHtmlPage, requestsCodeOnly } from '@/lib/supportChatArtifacts'
 import { consumeSupportChatStream as consumeSseStream } from '@/lib/supportChatStream'
-import { supportContextPayload, useSupportContext } from '@/lib/supportContext'
+import { extractSupportPrompt, supportContextPayload, useSupportContext } from '@/lib/supportContext'
 import { SupportViewStrip } from '@/components/teacher/SupportViewStrip'
 import { mediaKind } from '@/lib/media'
 import { attachmentsFromContentJson } from '@/lib/chatAttachments'
@@ -38,7 +39,7 @@ import { useFileDropHighlight } from '@/hooks/useFileDropHighlight'
 import { DropOverlay } from '@/components/ui/DropOverlay'
 import { getResponseLength, setResponseLength, type ResponseLength } from '@/lib/responseLength'
 import { DRIVE_ITEM_MIME, filesFromUniversalDrag } from '@/lib/dragFiles'
-import { lazy, memo, Suspense, useState, useRef, useEffect, useMemo, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react'
+import { lazy, memo, Suspense, useState, useRef, useEffect, useMemo, type CSSProperties } from 'react'
 import { usePromptHistory } from '@/hooks/usePromptHistory'
 import { useAutoGrow } from '@/hooks/useAutoGrow'
 import { ToolRoutingChip, type ToolRouting } from '@/components/chat/ToolRoutingChip'
@@ -47,7 +48,7 @@ import { useMobile } from '@/hooks/useMobile'
 import { Button } from '@/components/ui/button'
 import {
   Send, Paperclip, X, Trash2, Plus, File, Image as ImageIcon, Loader2,
-  Headphones, Database, Download, ChevronDown, ChevronRight, Edit3, Check, MessageCircle,
+  Headphones, Database, Download, ChevronDown, ChevronRight, Edit3, Check,
   FileText, CheckSquare, PencilLine, MessageSquare, Settings, BarChart2, Layout,
   Video, ScanText, Youtube, PanelRightClose, Square, History, Brain, Globe, Bot, Phone
 } from '@/components/icons'
@@ -90,7 +91,7 @@ import {
 import { PASTEL_SURFACES } from '@/design/themes/pastelSurfaces'
 import { useUiThemeStore } from '@/stores/uiTheme'
 import { useAuthStore } from '@/stores/auth'
-import { SidebarCollapseButton, SidebarRail } from '@/components/SidebarRail'
+import { ConversationHistoryList, ConversationHistorySidebar, type ConversationHistoryItem } from '@/components/chat/ConversationHistory'
 import { tl } from '@/i18n/tl'
 import { WritingTaskChatCard, type WritingTaskDraft } from '@/components/tasks/WritingTaskChatCard'
 import { authenticatedWritingApi } from '@/lib/authenticatedWriting'
@@ -532,115 +533,6 @@ function isWritingTaskRequest(text: string) {
   return /\b(?:crea\w*|prepar\w*|gener\w*|assegn\w*|fammi|fai|propon\w*|scrivi(?:mi)?|imposta)\s+(?:(?:un|una|il|nuovo|breve|altro|piccolo)\s+){0,2}tem[ai]\b(?!\s+(?:del|dell|della|dello|dei|degli|delle|di)\b)/.test(t)
 }
 
-const HISTORY_WIDTH_KEY = 'teacher-chat-history-width'
-const HISTORY_MIN_WIDTH = 240
-const HISTORY_MAX_WIDTH = 520
-const HISTORY_DEFAULT_WIDTH = 300
-
-/** Width of the conversation history column, dragged from its right edge and remembered per browser. */
-function useResizableHistoryWidth() {
-  const [width, setWidth] = useState(() => {
-    try {
-      const stored = Number(window.localStorage.getItem(HISTORY_WIDTH_KEY))
-      if (Number.isFinite(stored) && stored >= HISTORY_MIN_WIDTH) return Math.min(HISTORY_MAX_WIDTH, stored)
-    } catch { /* storage unavailable */ }
-    return HISTORY_DEFAULT_WIDTH
-  })
-  const [resizing, setResizing] = useState(false)
-  const clamp = (value: number) => Math.round(Math.min(HISTORY_MAX_WIDTH, Math.max(HISTORY_MIN_WIDTH, value)))
-  const commit = (value: number) => {
-    const next = clamp(value)
-    setWidth(next)
-    try { window.localStorage.setItem(HISTORY_WIDTH_KEY, String(next)) } catch { /* storage unavailable */ }
-  }
-  return { width, resizing, setResizing, setWidth: (value: number) => setWidth(clamp(value)), commit }
-}
-
-/** Drag grip on the history column's right edge (double click restores the default width, arrows step by 16px). */
-function HistoryResizeHandle({ history }: { history: ReturnType<typeof useResizableHistoryWidth> }) {
-  const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
-    event.preventDefault()
-    const startX = event.clientX
-    const startWidth = history.width
-    let latest = startWidth
-    history.setResizing(true)
-    document.body.style.cursor = 'col-resize'
-    document.body.style.userSelect = 'none'
-    const onMove = (move: PointerEvent) => { latest = startWidth + move.clientX - startX; history.setWidth(latest) }
-    const onUp = () => {
-      window.removeEventListener('pointermove', onMove)
-      window.removeEventListener('pointerup', onUp)
-      document.body.style.cursor = ''
-      document.body.style.userSelect = ''
-      history.setResizing(false)
-      history.commit(latest)
-    }
-    window.addEventListener('pointermove', onMove)
-    window.addEventListener('pointerup', onUp)
-  }
-  const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (event.key === 'ArrowLeft') { event.preventDefault(); history.commit(history.width - 16) }
-    if (event.key === 'ArrowRight') { event.preventDefault(); history.commit(history.width + 16) }
-  }
-  return (
-    <div role="separator" aria-orientation="vertical" aria-label={tl("Ridimensiona conversazioni")} aria-valuemin={HISTORY_MIN_WIDTH}
-      aria-valuemax={HISTORY_MAX_WIDTH} aria-valuenow={history.width} tabIndex={0} title={tl("Trascina per allargare o stringere")}
-      onPointerDown={onPointerDown} onKeyDown={onKeyDown} onDoubleClick={() => history.commit(HISTORY_DEFAULT_WIDTH)}
-      className="group absolute inset-y-0 right-0 z-20 flex w-2 cursor-col-resize justify-center outline-none">
-      <span className={`my-auto h-12 w-1 rounded-full transition-colors ${history.resizing ? 'bg-[var(--text-secondary)]' : 'bg-transparent group-hover:bg-[var(--text-muted)] group-focus-visible:bg-[var(--text-secondary)]'}`} />
-    </div>
-  )
-}
-
-function ConversationHistoryCard({ conversation, selected, hasDocument, locale, onOpen, onDelete }: {
-  conversation: Conversation
-  selected: boolean
-  hasDocument: boolean
-  locale: string
-  onOpen: () => void
-  onDelete?: () => void
-}) {
-  const { teacherbot: bot, lastActivityAt, title } = conversation
-  const hue = bot ? teacherbotHue(bot.color) : null
-  const hasActivityDate = Number.isFinite(lastActivityAt.getTime())
-
-  return (
-    <Card className="ds-board-card group relative transition-colors" style={selected ? { backgroundColor: 'var(--ds-selected)' } : undefined}>
-      <button type="button" onClick={onOpen} aria-current={selected || undefined}
-        className="block w-full rounded-[inherit] px-3.5 py-3 text-left focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2">
-        <span className={`flex items-start gap-1 text-[13px] font-semibold leading-snug text-[var(--text-primary)] ${onDelete ? 'pr-7' : ''}`}>
-          <span className="line-clamp-2 min-w-0 break-words" title={title}>{title}</span>
-          {hasDocument && <Layout className="mt-0.5 h-3 w-3 shrink-0 text-[var(--logo-pink)]" />}
-        </span>
-        <span className="mt-2.5 flex min-w-0 items-center justify-between gap-2 text-[11px] leading-4 text-[var(--text-secondary)]">
-          {bot && hue ? (
-            <span className="inline-flex min-w-0 items-center gap-1 rounded-full px-2 py-0.5 font-semibold"
-              style={{ backgroundColor: `color-mix(in srgb, ${hue} 15%, transparent)`, color: hue }} title={bot.name}>
-              <TeacherbotGlyph icon={bot.icon} className="h-2.5 w-2.5 shrink-0" />
-              <span className="truncate">{bot.name}</span>
-            </span>
-          ) : (
-            <span className="shrink-0 rounded-full bg-[var(--ds-well-tile)] px-2 py-0.5 font-semibold">{tl("Assistente")}</span>
-          )}
-          {hasActivityDate && (
-            <time className="shrink-0 whitespace-nowrap tabular-nums" dateTime={lastActivityAt.toISOString()}>
-              {lastActivityAt.toLocaleDateString(locale, { day: 'numeric', month: 'short' })}
-              {' · '}
-              {lastActivityAt.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' })}
-            </time>
-          )}
-        </span>
-      </button>
-      {onDelete && (
-        <IconButton type="button" size="sm" surface="ghost" tone="danger" onClick={onDelete} aria-label={tl("Elimina {0}", title)}
-          className="absolute right-1 top-1 opacity-0 transition-opacity focus-visible:opacity-100 group-hover:opacity-100">
-          <Trash2 />
-        </IconButton>
-      )}
-    </Card>
-  )
-}
-
 function TeacherSupportChatBase({ onMinimize, onClose, sidebarMode = false, dockArmed = false }: { onMinimize?: () => void; onClose?: () => void; sidebarMode?: boolean; dockArmed?: boolean }) {
   const { t, i18n } = useTranslation()
   const historyLocale = i18n.resolvedLanguage || i18n.language || 'it'
@@ -648,7 +540,7 @@ function TeacherSupportChatBase({ onMinimize, onClose, sidebarMode = false, dock
   const { toast } = useToast()
   // Stable handlers for the (memoised) message list and avatar: typing in the composer re-renders this
   // component on every key, and the messages (Markdown, KaTeX, whole HTML pages) must not be parsed again each time.
-  const latestRef = useRef<{ send: (text: string) => void; openVoice: () => void; configureAvatar: () => void }>({ send: () => {}, openVoice: () => {}, configureAvatar: () => {} })
+  const latestRef = useRef<{ send: (text: string) => void; openVoice: () => void; configureAvatar: () => void; startExample: (text: string) => void }>({ send: () => {}, openVoice: () => {}, configureAvatar: () => {}, startExample: () => {} })
   const messageHandlers = useMemo(() => ({
     onPublish: (type: PublishContentType, data: any) => { setPublishMode('published'); setPublishModal({ isOpen: true, type, data }) },
     onEdit: (type: EditableContentType, data: any) => setEditorModal({ isOpen: true, type, data }),
@@ -657,6 +549,16 @@ function TeacherSupportChatBase({ onMinimize, onClose, sidebarMode = false, dock
     configureAvatar: () => latestRef.current.configureAvatar(),
   // eslint-disable-next-line react-hooks/exhaustive-deps -- setters are stable, the rest goes through latestRef
   }), [])
+  // The «Novità» tour lets the teacher try the call with the mascot or a sample request right here.
+  useEffect(() => {
+    const onTourAction = (event: Event) => {
+      const action = (event as CustomEvent<TourAction>).detail
+      if (action === 'support-call') latestRef.current.openVoice()
+      else if (action === 'support-example-page') latestRef.current.startExample(SUPPORT_EXAMPLE_PAGE_PROMPT)
+    }
+    window.addEventListener(TOUR_ACTION_EVENT, onTourAction)
+    return () => window.removeEventListener(TOUR_ACTION_EVENT, onTourAction)
+  }, [])
   const navigate = useNavigate()
   const { isMobile } = useMobile()
   // True once "Apri in sidebar" has been clicked but the panel is still full-page (route hasn't
@@ -789,6 +691,9 @@ function TeacherSupportChatBase({ onMinimize, onClose, sidebarMode = false, dock
   // Opened from a report/observation view: the chat reads that view (sent as report_context with every request).
   const supportView = useSupportContext(state => state.active)
   const detachSupportView = useSupportContext(state => state.detach)
+  const promptTarget = sidebarMode ? supportView?.prompt : undefined
+  const latestSupportReply = promptTarget ? [...messages].reverse().find(message => message.role === 'assistant') : undefined
+  const proposedPrompt = promptTarget && latestSupportReply ? extractSupportPrompt(latestSupportReply.content, promptTarget) : ''
   const supportViewRef = useRef(supportView)
   supportViewRef.current = supportView
   useAutoGrow(composerRef, inputText)
@@ -808,7 +713,6 @@ function TeacherSupportChatBase({ onMinimize, onClose, sidebarMode = false, dock
   const [analysisTaskId, setAnalysisTaskId] = useState<string>('')
   const chatBg = ''
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(() => window.innerWidth < CHAT_HISTORY_COLLAPSE_BREAKPOINT)
-  const historyColumn = useResizableHistoryWidth()
   const [activeDoc, setActiveDoc] = useState<GeneratedDoc | null>(null)
   const [showCanvas, setShowCanvas] = useState(false)
   const [isGeneratingDoc, setIsGeneratingDoc] = useState(false)
@@ -2466,6 +2370,10 @@ function TeacherSupportChatBase({ onMinimize, onClose, sidebarMode = false, dock
       if (/\*\*Dispensa (generata|aggiornata)/.test(m.content)) push('dispensa', `${doc?.type === 'dispensa' ? `${doc.title} · ` : ''}${when}`)
       if (m.content.includes('```quiz')) push('quiz', when)
       if (m.writingTask) push('writing_task', `v${m.writingTask.version ?? 1} · ${m.writingTask.title} · ${when}`)
+      // Work handed to a platform section (document, spreadsheet, lab project...) is part of the chat too:
+      // without it «modificalo» after «fammi un documento» went to the page made earlier.
+      if (m.handoff) push(m.handoff.target, `${m.handoff.title || m.handoff.label} · ${when}`)
+      if (m.podcast) push('podcast', when)
     })
     return found
   }
@@ -2618,20 +2526,25 @@ function TeacherSupportChatBase({ onMinimize, onClose, sidebarMode = false, dock
     handoff.needs_session && !activeTeacherSessionId() ? tl("Seleziona prima una sessione dalla barra in alto, poi riapri.") : undefined
   const openHandoff = (handoff: PlatformHandoff) => {
     if (!handoff.route) return
+    if (handoff.draft_id) {
+      window.dispatchEvent(new Event('golinelli:documents-refresh'))
+      navigate({ pathname: handoff.route, search: new URLSearchParams({ open: handoff.draft_id }).toString() })
+      return
+    }
     stashHandoff(handoff)
     navigate(handoff.route)
   }
-  const startHandoff = async (target: string, prompt: string, request: ChatSubmission) => {
+  const startHandoff = async (target: string, prompt: string, request: ChatSubmission, previous?: PlatformHandoff) => {
     request.controller.signal.throwIfAborted()
     setIsLoading(true)
-    setStreamingStatus(tl('Preparo il passaggio alla sezione giusta…'))
+    setStreamingStatus(target === 'spreadsheet' ? tl('Preparo la tabella CSV…') : tl('Preparo il passaggio alla sezione giusta…'))
     try {
       const convId = await ensureConversation(prompt, request.controller.signal)
       if (!convId) throw new Error(tl('Non riesco ad aprire la conversazione. Riprova.'))
       // Attached documents travel as source material, and the last turns in full: that is where the real instructions are.
       const materials = await llmApi.handoffMaterials(attachedFiles.map(f => f.file), request.controller.signal).catch(() => [])
       const { data } = await llmApi.handoff(target, prompt, {
-        conversationId: convId, recent: messages.slice(-6).map(m => ({ role: m.role, content: m.content })), materials, signal: request.controller.signal,
+        conversationId: convId, recent: messages.slice(-6).map(m => ({ role: m.role, content: m.content })), materials, previous, signal: request.controller.signal,
       })
       request.controller.signal.throwIfAborted()
       const now = new Date()
@@ -2651,7 +2564,11 @@ function TeacherSupportChatBase({ onMinimize, onClose, sidebarMode = false, dock
     } catch (error: any) {
       if (request.controller.signal.aborted) return
       const detail = error?.response?.data?.detail
-      toast({ title: tl('Apertura sezione'), description: typeof detail === 'string' ? detail : tl('Non sono riuscito a preparare il passaggio. Riprova.'), variant: 'destructive' })
+      toast({
+        title: target === 'spreadsheet' ? tl('Creazione della tabella non riuscita') : tl('Apertura sezione'),
+        description: typeof detail === 'string' ? detail : tl('Non sono riuscito a preparare il passaggio. Riprova.'),
+        variant: 'destructive',
+      })
     } finally { if (submissionRef.current === request) { setIsLoading(false); setStreamingStatus(null) } }
   }
 
@@ -2695,6 +2612,7 @@ function TeacherSupportChatBase({ onMinimize, onClose, sidebarMode = false, dock
     const send = (mode: AgentMode, presentation = false, routing?: ToolRouting, intent?: 'create' | 'edit' | 'ask_about', artifact?: string) =>
       runSend(overrideInput, mode, presentation, routing, intent, artifact, request)
     try {
+      if (promptTarget) return await send('default')
       // «va bene», «ok procedi», the banner's «Approva»: the handout plan shown in this chat is approved, so the
       // dispensa is written now. Without this the reply went to the router and the chat wrote the text in the page.
       if (dispensaPlanActive && text && isPlanApproval(text)) {
@@ -2748,8 +2666,10 @@ function TeacherSupportChatBase({ onMinimize, onClose, sidebarMode = false, dock
           if (data.tool === 'calendar') return await startCalendarAgent(text, request)
           if (data.tool === 'writing_task' && data.action !== 'ask_about') return await startWritingTask(text, request)
           // New deck/document/lab project -> the section that does it. A deck built from attached files stays in the chat.
-          if (isHandoffTarget(data.tool) && data.action === 'create' && !(data.tool === 'presentation' && attachedFiles.length > 0)) {
-            return await startHandoff(data.tool, text, request)
+          // «Modificalo» on work handed to a section: a revised card built on the previous brief, never another artifact.
+          const revised = data.action === 'edit' && isHandoffTarget(data.tool) ? latestHandoff(messages, data.tool) : undefined
+          if (isHandoffTarget(data.tool) && (data.action === 'create' || revised) && !(data.tool === 'presentation' && attachedFiles.length > 0)) {
+            return await startHandoff(data.tool, text, request, revised)
           }
           if (data.tool === 'podcast' && data.action === 'create') return await startPodcast(text, request)
           if (data.tool === 'teaching_protocol' && data.action === 'create') return await startProtocol(text, request)
@@ -2818,7 +2738,7 @@ function TeacherSupportChatBase({ onMinimize, onClose, sidebarMode = false, dock
     }
 
     // When the Decisions router ran, its verdict replaces the keyword heuristics ("crea ... slide").
-    const presentationRequested = !companionReply && (routing?.routed ? routedPresentation : (routedPresentation || isPresentationCreationRequest(messageContent)))
+    const presentationRequested = !promptTarget && !companionReply && (routing?.routed ? routedPresentation : (routedPresentation || isPresentationCreationRequest(messageContent)))
     const targetsPreviousImage = !!routing?.routed && artifact === 'image' && (intent === 'edit' || intent === 'ask_about')
 
     const convId = await ensureConversation(messageContent, signal)
@@ -2872,7 +2792,7 @@ function TeacherSupportChatBase({ onMinimize, onClose, sidebarMode = false, dock
     const currentFiles = attachedFiles.filter(f => !mediaKind(f.file.name, f.file.type))
     // Follow-up edit of the image just generated ("togli lo sfondo"): re-attach it silently so img2img continues in line
     // When routing already ran, only re-attach the picture if the message really targets it.
-    if (currentFiles.length === 0 && agentMode === 'default' && !presentationRequested && (!routing?.routed || targetsPreviousImage)) {
+    if (!promptTarget && currentFiles.length === 0 && agentMode === 'default' && !presentationRequested && (!routing?.routed || targetsPreviousImage)) {
       const previous = await implicitEditImage(messages, userInput, targetsPreviousImage)
       if (previous) currentFiles.push({ file: previous, type: 'image' })
     }
@@ -3489,7 +3409,7 @@ REGOLE IMPORTANTI:
 
           // history already excludes the current user message — backend appends it via `content`
           const streamResult = await runStreamingRequest(llmContent, messages, {
-            sessionId: _sessionId,
+            sessionId: promptTarget ? undefined : _sessionId,
             signal,
             conversationId: convId,
             userMessage: userMessage.content,
@@ -3689,6 +3609,17 @@ REGOLE IMPORTANTI:
     send: (text) => { void handleSend(text) },
     openVoice: () => { void openAssistantVoice() },
     configureAvatar: () => setSupportSettingsTab('avatar'),
+    startExample: (text) => {
+      // A fresh chat, so the page that opens is the example's own.
+      handleNewChat()
+      setInputText(text)
+      requestAnimationFrame(() => {
+        const composer = composerRef.current
+        if (!composer) return
+        composer.focus()
+        composer.setSelectionRange(text.length, text.length)
+      })
+    },
   }
   const botCompanion = activeBot && activeBot.available !== false && visibleAvatar ? (
     <BotCompanion key={activeBot.id} name={activeBot.name} appearance={visibleAvatar}
@@ -3957,6 +3888,21 @@ REGOLE IMPORTANTI:
   }
 
 
+  const historyItems: ConversationHistoryItem[] = conversations.map(conv => ({
+    id: conv.id,
+    title: conv.title,
+    lastActivityAt: conv.lastActivityAt,
+    label: conv.teacherbot ? {
+      name: conv.teacherbot.name,
+      icon: <TeacherbotGlyph icon={conv.teacherbot.icon} />,
+      color: teacherbotHue(conv.teacherbot.color),
+    } : { name: tl('Assistente') },
+    selected: currentConversationId === conv.id,
+    hasDocument: convsWithDocs.has(conv.id),
+    onOpen: () => openConversation(conv),
+    onDelete: () => void handleDeleteConversation(conv.id),
+  }))
+
   return (
     <>
       {supportSettingsTab && <SupportAssistantSettingsDialog
@@ -4044,21 +3990,9 @@ REGOLE IMPORTANTI:
                   </Button>
                 </div>
               </div>
-              <div className="ds-board-col mx-2 mb-2 flex-1 space-y-2 overflow-y-auto rounded-2xl bg-[var(--ds-well-tile)] p-2">
-                {conversations.map(conv => (
-                  <ConversationHistoryCard
-                    key={conv.id}
-                    conversation={conv}
-                    selected={currentConversationId === conv.id}
-                    hasDocument={convsWithDocs.has(conv.id)}
-                    locale={historyLocale}
-                    onOpen={() => { openConversation(conv); setMobileHistoryOpen(false) }}
-                  />
-                ))}
-                {conversations.length === 0 && (
-                  <p className="py-8 text-center text-xs text-[var(--text-secondary)]">{tl("Nessuna conversazione")}</p>
-                )}
-              </div>
+              <ConversationHistoryList className="mx-2 mb-2" locale={historyLocale} items={historyItems.map(item => ({
+                ...item, onDelete: undefined, onOpen: () => { item.onOpen?.(); setMobileHistoryOpen(false) },
+              }))} />
             </div>
             <div className="flex-1 bg-black/30 backdrop-blur-sm" />
           </div>
@@ -4069,86 +4003,26 @@ REGOLE IMPORTANTI:
               <div className={`flex h-full ${sidebarMode ? 'w-full' : isMobile ? '' : 'ds-page-frame-cap max-w-[1800px] mx-auto w-full'}`}>
                 {/* Unified card: sidebar + chat together */}
                 <div className={`teacher-support-frame flex-1 flex h-full overflow-hidden ${sidebarMode ? 'ds-page-frame' : isMobile ? '' : 'ds-page-frame'}`}>
-                 {/* Sidebar — desktop only */}
-                 <aside className={`teacher-support-history relative ${isMobile || sidebarMode ? 'hidden' : ''} ${isSidebarCollapsed ? 'w-16' : ''} flex shrink-0 flex-col overflow-hidden ${historyColumn.resizing ? '' : 'transition-[width] duration-300'}`}
-                   style={isSidebarCollapsed ? undefined : { width: historyColumn.width }}>
-                  {!isSidebarCollapsed && <HistoryResizeHandle history={historyColumn} />}
-                  {isSidebarCollapsed ? (
-                    <SidebarRail
-                      bare
-                      expandLabel={tl("Espandi conversazioni")}
-                      onExpand={() => setIsSidebarCollapsed(false)}
-                      onCreate={handleNewChat}
-                      createLabel={tl("Nuova chat")}
-                      items={conversations.map(conv => ({
-                        id: conv.id,
-                        title: conv.title,
-                        icon: conv.teacherbot
-                          ? <span style={{ color: teacherbotHue(conv.teacherbot.color) }}><TeacherbotGlyph icon={conv.teacherbot.icon} /></span>
-                          : <MessageCircle className="h-4 w-4" />,
-                        selected: currentConversationId === conv.id,
-                        onClick: () => openConversation(conv),
-                      }))}
-                    />
-                  ) : (
-                    <>
-                      <div className="flex shrink-0 items-center gap-3 px-5 py-4 shadow-[var(--ds-shadow-1)]">
-                        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--logo-violet-10)] ring-1 ring-[var(--logo-violet-22)]">
-                          <MessageCircle className="h-[18px] w-[18px] text-[var(--logo-violet)]" />
-                        </span>
-                        <div className="min-w-0 flex-1">
-                          <p className="truncate text-sm font-semibold leading-tight text-[var(--text-primary)]">{tl("Chatbot docente")}</p>
-                          <p className="mt-0.5 truncate text-[11px] text-[var(--text-muted)]">{tl("Conversazioni e strumenti didattici")}</p>
-                        </div>
-                        <SidebarCollapseButton onClick={() => setIsSidebarCollapsed(true)} label={tl("Comprimi conversazioni")} />
-                      </div>
-
-                      <div className="shrink-0 space-y-2 px-4 pt-4">
-                        <button type="button" onClick={handleNewChat} className="flex min-h-[var(--selection-height)] w-full items-center justify-center gap-2 rounded-[var(--selection-radius)] border-0 bg-[image:var(--selection-active-bg)] px-3 text-xs font-semibold text-[var(--selection-active-text)] shadow-[var(--selection-shadow)] transition-colors hover:bg-[var(--ds-control-hover)]">
-                          <Plus className="h-3.5 w-3.5" /> {tl("Nuova chat")}
-                        </button>
-                        <button type="button" onClick={() => setBotLibraryOpen(true)} className="ds-control flex min-h-[var(--selection-height)] w-full items-center justify-center gap-2 rounded-[var(--selection-radius)] px-3 text-xs font-semibold text-[var(--text-primary)] transition-colors hover:bg-[var(--ds-control-hover)]">
-                          <Bot className="h-3.5 w-3.5" /> {tl("Teacherbot")}
-                        </button>
-                      </div>
-
-                      <div className="flex shrink-0 items-center justify-between px-5 pb-2 pt-5">
-                        <span className="text-[11px] font-semibold text-[var(--text-muted)]">{tl("Conversazioni")}</span>
-                        <span className="flex items-center gap-1.5">
-                          <span className="text-[11px] font-semibold text-[var(--text-muted)]" aria-live="polite">{conversations.length}</span>
-                          {conversations.length > 0 && (
-                            <button
-                              type="button"
-                              onClick={handleClearAllConversations}
-                              className="rounded-md p-1 text-[var(--text-muted)] transition-colors hover:bg-red-50 hover:text-red-500"
-                              title={tl("Pulisci cronologia")}
-                              aria-label={tl("Pulisci cronologia")}
-                            >
-                              <Trash2 className="h-3 w-3" />
-                            </button>
-                          )}
-                        </span>
-                      </div>
-
-                      <div className="ds-board-col mx-3 mb-3 flex-1 space-y-2.5 overflow-y-auto rounded-2xl bg-[var(--ds-well-tile)] p-2.5">
-                        {conversations.map(conv => (
-                          <ConversationHistoryCard
-                            key={conv.id}
-                            conversation={conv}
-                            selected={currentConversationId === conv.id}
-                            hasDocument={convsWithDocs.has(conv.id)}
-                            locale={historyLocale}
-                            onOpen={() => openConversation(conv)}
-                            onDelete={() => void handleDeleteConversation(conv.id)}
-                          />
-                        ))}
-                        {conversations.length === 0 && (
-                          <p className="px-3 py-3 text-center text-xs leading-5 text-[var(--text-muted)]">{tl("Nessuna conversazione.")}</p>
-                        )}
-                      </div>
-                    </>
-                  )}
-                </aside>
+                 {!isMobile && !sidebarMode && (
+                   <ConversationHistorySidebar
+                     title={tl('Chatbot docente')}
+                     subtitle={tl('Conversazioni e strumenti didattici')}
+                     items={historyItems}
+                     locale={historyLocale}
+                     collapsed={isSidebarCollapsed}
+                     onCollapse={setIsSidebarCollapsed}
+                     widthStorageKey="teacher-chat-history-width"
+                     onCreate={handleNewChat}
+                     actions={<button type="button" onClick={() => setBotLibraryOpen(true)} className="ds-control flex min-h-[var(--selection-height)] w-full items-center justify-center gap-2 rounded-[var(--selection-radius)] px-3 text-xs font-semibold text-[var(--text-primary)] transition-colors hover:bg-[var(--ds-control-hover)]">
+                       <Bot className="h-3.5 w-3.5" /> {tl('Teacherbot')}
+                     </button>}
+                     listAction={historyItems.length > 0 && (
+                       <IconButton type="button" size="sm" surface="ghost" tone="danger" onClick={handleClearAllConversations} aria-label={tl('Pulisci cronologia')} title={tl('Pulisci cronologia')}>
+                         <Trash2 />
+                       </IconButton>
+                     )}
+                   />
+                 )}
 
                  {/* Chat Main + Canvas split */}
                  <div className="flex-1 flex overflow-hidden min-w-0">
@@ -4659,10 +4533,13 @@ REGOLE IMPORTANTI:
                       {supportView && (
                         <SupportViewStrip
                           view={supportView}
-                          showSuggestions={messages.length < 2}
+                          showSuggestions={promptTarget ? !proposedPrompt : messages.length < 2}
                           disabled={isLoading}
                           onAsk={(prompt) => void handleSend(prompt)}
                           onDetach={detachSupportView}
+                          onApplyPrompt={promptTarget && proposedPrompt && proposedPrompt !== promptTarget.draft
+                            ? () => useSupportContext.getState().applyPrompt(promptTarget, proposedPrompt)
+                            : undefined}
                         />
                       )}
 
@@ -5161,6 +5038,7 @@ REGOLE IMPORTANTI:
                         )}
 
                         <textarea
+                          data-tour="support-composer"
                           ref={composerRef}
                           value={inputText}
                           onChange={(e) => setInputText(e.target.value)}
@@ -6002,6 +5880,7 @@ function MessageContent({ content: rawContent, onPublish, onEdit, onInput, toast
 
       {presentationDocument && (
         <div
+          data-tour="converted-doc-card"
           className="mt-3 cursor-pointer overflow-hidden rounded-xl border border-indigo-200 bg-white transition hover:border-indigo-300 hover:shadow-md"
           role="link"
           tabIndex={0}

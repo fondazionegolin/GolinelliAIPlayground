@@ -9,7 +9,7 @@ import { fitWindow, plotGeometry, type PlotArea, type PlotExtra, type PlotRieman
 import { explicitFunction, graphWindow } from './canvasMath'
 import type { Scene } from './motion/spec'
 import { canvasLabelColor, shapeStrokeFor } from './canvasColors'
-import { HAND_FONT } from './CanvasBoardTable'
+import { BOARD_COLORS, HAND_FONT } from './CanvasBoardTable'
 import { answerHash, defaultFigureSize, describeFigure, figureDataUrl, figureSvg, isEngine, type FigureSpec } from './canvasFigures'
 import { getSnapshot, sanitizeVega, snapshotKey } from './canvasFigureEngines'
 
@@ -19,7 +19,7 @@ type Anchor = 'top' | 'right' | 'bottom' | 'left'
 /** Mirror of the backend `CanvasOp` (snake_case on the wire). */
 export type AiOp = {
   kind: 'shape' | 'icon' | 'game' | 'text' | 'note' | 'frame' | 'arrow' | 'line' | 'plot' | 'curve' | 'formula' | 'animation' | 'cluster' | 'illustration' | 'figure'
-    | 'quiz' | 'flashcard' | 'check' | 'label_image' | 'callout' | 'connect' | 'update' | 'delete'
+    | 'board' | 'quiz' | 'flashcard' | 'check' | 'label_image' | 'callout' | 'connect' | 'update' | 'delete'
   /** game: the AI-written page (filled in by the client from the brief) and its title. */
   html?: string; title?: string
   /** game: passed the browser run + review, and the self-check tally. */
@@ -35,6 +35,8 @@ export type AiOp = {
   options?: string[]; correct?: number[]; explanation?: string; back?: string; expected?: string; hint?: string
   /** cluster: existing items regrouped under a theme (laid out here, not by the model); `target` = the theme section to reuse. */
   members?: string[]; summary?: string
+  board_columns?: Array<{ title: string; color?: string; cards?: string[] }>
+  board_cards?: Array<{ column_id: string; cards: string[] }>
   /** illustration: `brief` is the visual brief, `src` the generated image (filled in by the client), `text` the caption. */
   aspect?: 'landscape' | 'square' | 'portrait'; src?: string; bold?: boolean
   expr?: string; x_min?: number; x_max?: number; y_min?: number; y_max?: number
@@ -52,7 +54,7 @@ export type AiOp = {
   flip_x?: boolean; flip_y?: boolean; arrow?: boolean
 }
 
-export type SceneItem = { id: string; type: string; x?: number; y?: number; w?: number; h?: number; text: string; detail: string }
+export type SceneItem = { id: string; type: string; x?: number; y?: number; w?: number; h?: number; text: string; detail: string; board_columns?: Array<{ id: string; title: string }> }
 
 const PAD = 4
 
@@ -128,7 +130,7 @@ const TEXT_STYLE = (fontSize = 14, weight: 'normal' | '600' = 'normal') =>
 const HAND_STYLE = (fontSize = 16, weight: 'normal' | '600' = 'normal') =>
   ({ fontFamily: HAND_FONT, fontSize: fontSize + 2, fontWeight: weight, fontStyle: 'italic' as const })
 
-function buildItem(op: AiOp): CanvasItem | null {
+function buildItem(op: AiOp, newId: () => string): CanvasItem | null {
   const id = op.id as string
   const x = op.x ?? 0, y = op.y ?? 0
   switch (op.kind) {
@@ -150,6 +152,20 @@ function buildItem(op: AiOp): CanvasItem | null {
       return { id, ai: true, type: 'text', x, y, w: op.w ?? 280, h: Math.max(op.h ?? 0, textHeight(op.text || '', op.w ?? 280, op.font_size ?? 16, !!op.bold)), text: op.text || '', color: op.stroke || '#171717', textStyle: TEXT_STYLE(op.font_size ?? 16, op.bold ? '600' : 'normal') }
     case 'note':
       return { id, ai: true, type: 'postit', x, y, w: op.w ?? 180, h: op.h ?? 140, text: op.text || '', color: op.fill || '#fef9c3', textStyle: HAND_STYLE(op.font_size ?? 14, op.bold ? '600' : 'normal') }
+    case 'board': {
+      if (!op.board_columns?.length) return null
+      const specs = op.board_columns
+      const columns = specs.map((col, index) => ({
+        id: newId(), title: col.title,
+        color: col.color && /^#[0-9a-f]{6}$/i.test(col.color) ? col.color : BOARD_COLORS[index % BOARD_COLORS.length],
+      }))
+      const cards = specs.flatMap((col, index) => (col.cards || []).map(text => ({ id: newId(), col: columns[index].id, text })))
+      const w = Math.max(op.w ?? 0, columns.length * 220 + 24, 320)
+      const cardWidth = (w - 24) / columns.length - 32
+      const contentHeight = Math.max(...specs.map(col => (col.cards || []).reduce((height, text) => height + textHeight(text, cardWidth, 16, false), 0)))
+      const h = Math.max(op.h ?? 0, Math.min(780, contentHeight + 110), 300)
+      return { id, ai: true, type: 'board', x, y, w, h, title: CLEAN(op.text, 120), columns, cards }
+    }
     case 'frame':
       return { id, ai: true, type: 'frame', x, y, w: op.w ?? 480, h: op.h ?? 320, text: op.text || 'Sezione', color: op.stroke || '#3ea9f4',
         backgroundColor: op.fill ? `${op.fill}66` : '#ffffff99', borderWidth: 2, borderStyle: 'dashed', textStyle: TEXT_STYLE(op.font_size ?? 13, '600') }
@@ -249,13 +265,22 @@ function buildPlot(op: AiOp, id: string): CanvasItem | null {
 }
 
 /** Fields an `update` may touch, mapped onto whichever item type carries them. */
-function patchItem(item: CanvasItem, op: AiOp): CanvasItem {
+function patchItem(item: CanvasItem, op: AiOp, newId: () => string): CanvasItem {
   const next: Record<string, unknown> = { ...item }
   if (op.x !== undefined) next.x = op.x
   if (op.y !== undefined) next.y = op.y
   if (op.w !== undefined && 'w' in item) next.w = op.w
   if (op.h !== undefined && 'h' in item) next.h = op.h
   if (op.text !== undefined && 'text' in item) next.text = op.text
+  if (item.type === 'board') {
+    if (op.text !== undefined) next.title = CLEAN(op.text, 120)
+    if (op.board_cards?.length) {
+      const columnIds = new Set(item.columns.map(col => col.id))
+      const additions = op.board_cards.filter(batch => columnIds.has(batch.column_id))
+        .flatMap(batch => batch.cards.map(text => ({ id: newId(), col: batch.column_id, text })))
+      next.cards = [...item.cards, ...additions]
+    }
+  }
   if (item.type === 'animation' && op.scene) next.scene = op.scene
   if (item.type === 'game' && op.html) { next.html = op.html; next.verified = op.verified; next.checks = op.checks; if (op.title) next.title = op.title; if (op.brief) next.brief = op.brief }
   if (item.type === 'figure' && op.spec) { const spec = parseFigureSpec(op.spec); if (spec) next.spec = op.guided ? { ...spec, guided: true } : spec }
@@ -497,7 +522,7 @@ export function applyAiOps(doc: CanvasDoc, ops: AiOp[], newId: () => string = ()
       created.push(id)
     } else if (op.kind === 'update') {
       const targetId = resolve(op.target)
-      items = items.map((i) => (i.id === targetId ? patchItem(i, op) : i))
+      items = items.map((i) => (i.id === targetId ? patchItem(i, op, newId) : i))
     } else if (op.kind === 'delete') {
       const targetId = resolve(op.target)
       items = items.filter((i) => i.id !== targetId && !(i.type === 'connector' && (i.fromId === targetId || i.toId === targetId)))
@@ -515,10 +540,10 @@ export function applyAiOps(doc: CanvasDoc, ops: AiOp[], newId: () => string = ()
       items.push(makePath(id, smoothCurve(raw), op.stroke || '#dc2626', 3, { ai: true }))
       created.push(id)
     } else if (op.id) {
-      const item = buildItem({ ...relativeTo(items, op, resolve), id: newId() })
+      const item = buildItem({ ...relativeTo(items, op, resolve), id: newId() }, newId)
       if (!item) continue
       idMap[op.id] = item.id
-      items.push(item)
+      items.push(item.type === 'board' ? { ...item, ...findFreeRect({ ...doc, items }, null, item.w, item.h, 40, item) } : item)
       created.push(item.id)
     }
   }
@@ -541,11 +566,16 @@ function answersNote(answers?: Record<string, { ok: boolean }>): string {
 }
 
 /** Structured scene sent to the model, with short aliases (n1, n2…) instead of UUIDs. */
-export function describeDoc(doc: CanvasDoc): { items: SceneItem[]; toAlias: Record<string, string>; fromAlias: Record<string, string> } {
+export function describeDoc(doc: CanvasDoc, voiceSelection?: readonly string[]): { items: SceneItem[]; toAlias: Record<string, string>; fromAlias: Record<string, string> } {
   const toAlias: Record<string, string> = {}
   const fromAlias: Record<string, string> = {}
   doc.items.forEach((item, index) => { toAlias[item.id] = `n${index + 1}`; fromAlias[`n${index + 1}`] = item.id })
-  const items = doc.items.slice(0, 400).map((item): SceneItem => {
+  // Keep the original topics, the recent additions and the current selection on long live sessions.
+  const selected = new Set(voiceSelection?.slice(0, 60))
+  const scene = voiceSelection && doc.items.length > 400
+    ? [...new Set([...doc.items.slice(0, 50), ...doc.items.filter(item => selected.has(item.id)), ...doc.items.slice(-290)])]
+    : doc.items.slice(0, 400)
+  const items = scene.map((item): SceneItem => {
     const box = bounds(item)
     const base = { id: toAlias[item.id], type: item.type === 'postit' ? 'note' : item.type, ...(box ? { x: Math.round(box.x), y: Math.round(box.y), w: Math.round(box.w), h: Math.round(box.h) } : {}) }
     const parent = 'parentFrameId' in item && item.parentFrameId && toAlias[item.parentFrameId] ? `dentro ${toAlias[item.parentFrameId]}` : ''
@@ -556,7 +586,12 @@ export function describeDoc(doc: CanvasDoc): { items: SceneItem[]; toAlias: Reco
       case 'shape': return { ...base, text: CLEAN(item.text, 600), detail: [item.shape, parent].filter(Boolean).join(', ') }
       case 'connector': return { ...base, text: '', detail: `da ${toAlias[item.fromId] || '?'} a ${toAlias[item.toId] || '?'}` }
       case 'image': return { ...base, text: '', detail: 'immagine incollata' }
-      case 'board': return { ...base, text: CLEAN([item.title, ...item.columns.map((c) => `${c.title}: ${item.cards.filter((k) => k.col === c.id).map((k) => k.text).join(' / ')}`)].filter(Boolean).join(' | '), 600), detail: `tabella-board ${item.columns.length} colonne, ${item.cards.length} schede` }
+      case 'board': return {
+        ...base,
+        text: CLEAN([item.title, ...item.columns.map(c => `${c.title}: ${item.cards.filter(k => k.col === c.id).map(k => k.text).join(' / ')}`)].filter(Boolean).join(' | '), 600),
+        detail: `tabella-board ${item.columns.length} colonne, ${item.cards.length} schede`,
+        board_columns: item.columns.slice(0, 64).map(c => ({ id: c.id, title: CLEAN(c.title, 120) })),
+      }
       case 'figure': return { ...base, text: CLEAN(describeFigure(item.spec), 600), detail: 'figura generata da dati (modificabile con update e un nuovo spec)' }
       case 'fillin': {
         const mine = Object.values(item.answers || {})
@@ -953,9 +988,10 @@ type Box = { x: number; y: number; w: number; h: number }
 const allBoxes = (doc: CanvasDoc) => doc.items.map(bounds).filter((b): b is Box => !!b)
 
 /** A free w×h spot, preferring the sides of `near` (right, below, left, above), else past the right edge of everything. */
-export function findFreeRect(doc: CanvasDoc, near: Box | null, w: number, h: number, gap = 40): { x: number; y: number } {
+export function findFreeRect(doc: CanvasDoc, near: Box | null, w: number, h: number, gap = 40, preferred?: Pick<Box, 'x' | 'y'>): { x: number; y: number } {
   const boxes = allBoxes(doc)
   const free = (x: number, y: number) => !boxes.some((b) => x < b.x + b.w + gap / 2 && x + w > b.x - gap / 2 && y < b.y + b.h + gap / 2 && y + h > b.y - gap / 2)
+  if (preferred && free(preferred.x, preferred.y)) return { x: preferred.x, y: preferred.y }
   if (near) {
     for (const [x, y] of [[near.x + near.w + gap, near.y], [near.x, near.y + near.h + gap], [near.x - gap - w, near.y], [near.x, near.y - gap - h]]) if (free(x, y)) return { x, y }
   }

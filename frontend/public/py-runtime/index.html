@@ -1,0 +1,15 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<title>Python runtime</title>
+<!--
+  Golinelli Python runtime host. The notebook loads this page in an iframe with sandbox="allow-scripts" and nginx
+  adds "Content-Security-Policy: sandbox allow-scripts": the page has an opaque origin, so the student's code
+  cannot read the platform session (cookies, storage) nor call the platform API on the user's behalf.
+-->
+</head>
+<body>
+<script src="runtime.js?v=4"></script>
+</body>
+</html>

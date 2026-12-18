@@ -4,22 +4,7 @@ import { Sparkles, Wand2, Wrench, X } from '@/components/icons'
 import { platformApi } from '@/lib/api'
 import { Button } from '@/components/ui/button'
 import { tl } from '@/i18n/tl'
-
-interface ChangelogItem {
-  category: 'new' | 'improved' | 'fixed'
-  title: string
-  description: string
-}
-
-interface ChangelogRelease {
-  id: string
-  version_label: string
-  title: string
-  summary?: string | null
-  git_ref?: string | null
-  items: ChangelogItem[]
-  published_at?: string | null
-}
+import { START_TOUR_EVENT, tourSectionsOf, type ChangelogRelease } from '@/lib/whatsNewTour'
 
 const CATEGORY_META = {
   new: {
@@ -94,11 +79,24 @@ export default function WhatsNewModal({ onClose }: { onClose: () => void }) {
                       <h3 className="mt-3 text-xl font-semibold text-slate-900">{release.title}</h3>
                       {release.summary && <p className="mt-2 max-w-3xl text-sm leading-6 text-slate-600">{release.summary}</p>}
                     </div>
-                    {release.git_ref && (
-                      <span className="rounded-full border border-slate-200 bg-white px-3 py-1 font-mono text-[11px] text-slate-500">
-                        {release.git_ref}
-                      </span>
-                    )}
+                    <div className="flex flex-wrap items-center gap-2">
+                      {tourSectionsOf(release).length > 0 && (
+                        <Button
+                          type="button"
+                          onClick={() => {
+                            onClose()
+                            window.dispatchEvent(new CustomEvent(START_TOUR_EVENT, { detail: release }))
+                          }}
+                        >
+                          <Sparkles className="h-4 w-4" /> {tl("Guarda il tour")}
+                        </Button>
+                      )}
+                      {release.git_ref && (
+                        <span className="rounded-full border border-slate-200 bg-white px-3 py-1 font-mono text-[11px] text-slate-500">
+                          {release.git_ref}
+                        </span>
+                      )}
+                    </div>
                   </div>
 
                   <div className="mt-4 space-y-3">

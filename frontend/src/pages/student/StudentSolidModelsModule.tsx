@@ -6,6 +6,7 @@ import { useMobile } from '@/hooks/useMobile'
 import { solidModelerApi } from '@/lib/api'
 import type { SceneObject } from '@/components/solidModeler/types'
 import { tl } from '@/i18n/tl'
+import { LibraryCard, LibraryEmpty, LibraryGrid, LibraryHeader, LibraryLoading, LibraryPage } from '@/design/primitives/ProjectLibrary'
 
 const SolidModelViewer = lazy(() => import('@/components/solidModeler/SolidModelViewer'))
 const SolidModeler = lazy(() => import('@/components/solidModeler/SolidModeler'))
@@ -70,32 +71,24 @@ function SharedModelsGallery({ onBack }: { onBack?: () => void }) {
   }
 
   return (
-    <div className="h-full overflow-y-auto p-4 lg:p-6">
-      <div className="mx-auto max-w-5xl">
-        {onBack && (
-          <button type="button" onClick={onBack} className="mb-4 inline-flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100">
-            <ArrowLeft className="h-4 w-4" /> {tl("Torna al 3D Lab")}
-          </button>
-        )}
-        <p className="text-[11px] font-semibold text-slate-400">3D Lab</p>
-        <h2 className="mt-1 text-2xl font-semibold text-slate-950">{tl("Modelli 3D della classe")}</h2>
-        <p className="mt-1 text-sm text-slate-500">{tl("Modelli condivisi dal docente: ruotali, osservali da ogni lato e scarica l'STL per la stampa 3D.")}</p>
-        {list.isLoading && <div className="flex justify-center py-16"><Loader2 className="h-6 w-6 animate-spin text-slate-400" /></div>}
-        {list.data?.length === 0 && <p className="mt-10 text-center text-sm text-slate-400">{tl("Nessun modello condiviso per ora.")}</p>}
-        <div className="ds-well mt-5 grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-4">
-          {list.data?.map(m => (
-            <button key={m.id} type="button" onClick={() => setOpenId(m.id)} className="ds-well-tile group overflow-hidden rounded-2xl !border-0 text-left shadow-sm transition hover:-translate-y-0.5 hover:shadow-md">
-              <div className="aspect-[16/10] bg-slate-100">
-                {m.thumbnail ? <img src={m.thumbnail} alt="" className="h-full w-full object-cover" /> : <div className="flex h-full items-center justify-center"><Box className="h-8 w-8 text-slate-300" /></div>}
-              </div>
-              <div className="p-3">
-                <p className="truncate text-sm font-semibold text-slate-900">{m.name}</p>
-                <p className="text-[11px] text-slate-400">{m.object_count} {tl("parti ·")} {new Date(m.updated_at).toLocaleDateString('it-IT')}</p>
-              </div>
-            </button>
+    <LibraryPage>
+      <LibraryHeader section="/teacher/3d-lab" title={tl("Modelli 3D della classe")}
+        subtitle={tl("Modelli condivisi dal docente: ruotali, osservali da ogni lato e scarica l'STL per la stampa 3D.")}
+        actions={onBack && (
+          <Button type="button" onClick={onBack} tone="neutral" surface="soft" density="compact">
+            <ArrowLeft /> {tl("Torna al 3D Lab")}
+          </Button>
+        )} />
+      {list.isLoading && <LibraryLoading />}
+      {list.data?.length === 0 && <LibraryEmpty icon={<Box />} title={tl("Nessun modello condiviso per ora.")} />}
+      {!!list.data?.length && (
+        <LibraryGrid>
+          {list.data.map(m => (
+            <LibraryCard key={m.id} title={m.name} image={m.thumbnail} fallbackIcon={<Box />} onOpen={() => setOpenId(m.id)}
+              meta={`${m.object_count} ${tl("parti ·")} ${new Date(m.updated_at).toLocaleDateString('it-IT')}`} />
           ))}
-        </div>
-      </div>
-    </div>
+        </LibraryGrid>
+      )}
+    </LibraryPage>
   )
 }

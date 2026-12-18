@@ -347,6 +347,21 @@ const golinelliDev: any = golinelliDevice((op: string, payload: any, ms: number)
   saveData: ({ key, value }: any = {}) => callHost('saveData', { key, value }),
   loadData: ({ key }: any = {}) => callHost('loadData', { key }),
   deleteData: ({ key }: any = {}) => callHost('deleteData', { key }),
+  // Demo accounts kept on the server: registration/login survive reloads and later visits.
+  // While logged in, saveData/loadData/files are that account's own data.
+  auth: {
+    register: (args: any = {}) => callHost('authRegister', { username: args.username, password: args.password, name: args.name, profile: args.profile }),
+    login: (args: any = {}) => callHost('authLogin', { username: args.username, password: args.password }),
+    logout: () => callHost('authLogout', {}),
+    current: () => callHost('authCurrent', {}),
+    updateProfile: (args: any = {}) => callHost('authProfile', { name: args.name, profile: args.profile }),
+  },
+  // Files uploaded by the user, stored on the server: url goes straight into <img src> and stays valid.
+  files: {
+    upload: (file: any, options: any = {}) => callHost('filesUpload', { file, name: options.name }, 120000),
+    list: () => callHost('filesList', {}),
+    remove: (id: any) => callHost('filesRemove', { id: (id && id.id) || id }),
+  },
   // Streaming chat: onToken receives the growing text; resolves with the full response.
   chatStream: ({ content, history = [], system, onToken }: any = {}) => {
     let text = ''

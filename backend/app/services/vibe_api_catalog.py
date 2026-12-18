@@ -59,6 +59,14 @@ CATALOG: dict[str, Api] = {a.name: a for a in [
     Api("saveData", "saveData({key, value})", "Promise", "stato privato dell'utente per questa app (valore JSON ≤200 KB).", _ALL, "data"),
     Api("loadData", "loadData({key})", "Promise<{key, value}>", "value è null se non esiste.", _ALL, "data"),
     Api("deleteData", "deleteData({key})", "Promise", "", _ALL, "data"),
+    Api("auth.register", "auth.register({username, password, name?, profile?})", "Promise<user {id, username, name, profile}>", "account DEMO della pagina, salvato sul server: resta valido alle visite successive e su altri dispositivi. Dopo register/login l'utente è collegato e saveData/loadData/files diventano i SUOI dati. Errore 409 se il nome esiste già.", _DRAFT, "data"),
+    Api("auth.login", "auth.login({username, password})", "Promise<user>", "errore con messaggio in italiano se le credenziali sono sbagliate.", _DRAFT, "data"),
+    Api("auth.logout", "auth.logout()", "Promise<null>", "", _DRAFT, "data"),
+    Api("auth.current", "auth.current()", "Promise<user|null>", "chiamala all'avvio: se l'utente si era già collegato in passato lo ritrovi qui (niente nuovo login).", _DRAFT, "data"),
+    Api("auth.updateProfile", "auth.updateProfile({name?, profile?})", "Promise<user>", "profile = oggetto JSON ≤20 KB (unito al precedente).", _DRAFT, "data"),
+    Api("files.upload", "files.upload(fileOrDataUrl, {name?})", "Promise<{id, url, name, media_type, size_bytes}>", "carica sul server un File (input type=file), un Blob o un data URL: PNG/JPEG/WebP, PDF, txt/csv fino a 8 MB. `url` è permanente e va direttamente in <img src>: salvalo con saveData.", _DRAFT, "data"),
+    Api("files.list", "files.list()", "Promise<Array<{id, url, name, media_type, size_bytes}>>", "i file caricati da questo utente.", _DRAFT, "data"),
+    Api("files.remove", "files.remove(id)", "Promise", "", _DRAFT, "data"),
     Api("shared.get", "shared.get(key)", "valore|null", "stato condiviso da TUTTI gli utenti dell'app.", _DRAFT, "data"),
     Api("shared.set", "shared.set(key, value)", "valore", "", _DRAFT, "data"),
     Api("shared.append", "shared.append(key, item)", "lista", "aggiunge a una lista lato server senza sovrascritture.", _DRAFT, "data"),
@@ -95,7 +103,7 @@ CATALOG: dict[str, Api] = {a.name: a for a in [
     Api("ml.tracker", "ml.tracker(kind, options?)", "tracker", "", _DRAFT, "device"),
 ]}
 
-NAMESPACES = {"platform", "teacherbot", "canvas", "ml", "media", "shared", "geo", "sensors", "camera", "permissions"}
+NAMESPACES = {"platform", "teacherbot", "canvas", "ml", "media", "shared", "auth", "files", "geo", "sensors", "camera", "permissions"}
 TOP_LEVEL = {name.split(".")[0] for name in CATALOG}
 
 # What models reach for first: the real API that does the job.
@@ -108,6 +116,8 @@ ALIASES: dict[str, str] = {
     "geocode": "places", "search": "places", "maps": "map", "createMap": "map", "showMap": "map", "renderMap": "map", "location": "places", "searchPlaces": "places",
     "tts": "speak", "say": "speak", "textToSpeech": "speak", "stt": "listen", "transcribe": "listen", "speechToText": "listen", "dictate": "listen",
     "user": "me", "currentUser": "me", "whoami": "me", "getUser": "me",
+    "login": "auth.login", "signIn": "auth.login", "signin": "auth.login", "register": "auth.register", "signUp": "auth.register", "signup": "auth.register",
+    "logout": "auth.logout", "signOut": "auth.logout", "upload": "files.upload", "uploadFile": "files.upload", "uploadImage": "files.upload",
     "storage": "saveData", "save": "saveData", "load": "loadData", "get": "loadData", "set": "saveData", "setData": "saveData", "getData": "loadData",
     "gps": "geo.get", "position": "geo.get", "geolocation": "geo.get", "compass": "sensors.orientation", "gyro": "sensors.orientation", "microphone": "media.microphone", "face": "ml.face", "hands": "ml.hand", "pose": "ml.pose",
     "bot": "teacherbot.chat", "tutor": "teacherbot.chat",
@@ -241,7 +251,9 @@ def issues(files: list[dict], platform: bool = False) -> list[tuple[str, int, st
                        "ml": "il riconoscimento in tempo reale non è disponibile in una piattaforma pubblicata: per analizzare una foto usa GolinelliAI.vision({image, prompt})",
                        "listen": "la dettatura non è disponibile in una piattaforma pubblicata: usa un campo di testo",
                        "generateImage": "gli studenti non generano immagini: le genera il docente da Admin.tsx e le salva in un campo type image della raccolta (gli studenti leggono il record)",
-                       "canvas": "il Canvas si apre solo dalle piattaforme pubblicate"}.get(full.split(".")[0], "usa un'altra API dell'elenco")
+                       "canvas": "il Canvas si apre solo dalle piattaforme pubblicate",
+                       "auth": "nelle piattaforme l'identità c'è già: usa GolinelliAI.platform.me(), niente login proprio",
+                       "files": "nelle piattaforme carica con GolinelliAI.platform.upload(collection, file) in un campo type image/file"}.get(full.split(".")[0], "usa un'altra API dell'elenco")
                 found.append((path, line, f"`GolinelliAI.{full}` non è disponibile {where}: {alt}."))
 
         for m in _USE.finditer(masked):
@@ -294,7 +306,7 @@ def capabilities(platform: bool = False) -> str:
     """Short, non-technical list of what the platform can really do, for the interview and the spec (they must not promise more)."""
     base = ["generare immagini con l'AI" + (" (solo il docente dal pannello, gli studenti vedono il risultato)" if platform else ""),
             "analizzare/descrivere/leggere una foto caricata (visione AI)", "chatbot e assistenti AI (anche a flusso), risposte strutturate (quiz, schede, piani)",
-            "ricerca luoghi e mappe (OpenStreetMap)", "sintesi vocale", "salvare dati dell'utente"]
+            "ricerca luoghi e mappe (OpenStreetMap)", "sintesi vocale", "salvare dati dell'utente"] + ([] if platform else ["registrazione e login con account demo che restano validi alle visite successive", "caricare e conservare immagini e file dell'utente"])
     if platform:
         base += ["raccolte dati gestite dal docente, upload di file/immagini, teacherbot della libreria del docente, Canvas intelligente"]
         no = "NON disponibili: camera/microfono in diretta, riconoscimento viso/mani/posa in tempo reale, dettatura vocale, stato condiviso in tempo reale tra utenti (usa le raccolte), accesso a internet o API esterne."

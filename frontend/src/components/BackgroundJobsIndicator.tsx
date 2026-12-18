@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useNavigate } from 'react-router-dom'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { AlertTriangle, CheckCircle2, ExternalLink, Loader2, Square, X } from '@/components/icons'
 import { jobsApi, type BackgroundJob } from '@/lib/api'
 import { cancelJob, JOBS_CHANGED_EVENT, useTicker } from '@/lib/backgroundJobs'
@@ -9,6 +9,17 @@ import { ProgressPie } from '@/components/ui/ProgressGlyph'
 import { tl } from '@/i18n/tl'
 
 const QUERY_KEY = ['background-jobs']
+
+/** True when the page that shows the job's result is the one open: the answer is already on screen, no popup needed. */
+function isOnJobPage(route: string | null | undefined, pathname: string): boolean {
+  if (!route) return false
+  if (route.startsWith('module:')) {
+    if (!pathname.startsWith('/student')) return false
+    try { return window.sessionStorage.getItem('student_active_module') === route.slice('module:'.length) } catch { return false }
+  }
+  const path = route.split(/[?#]/)[0].replace(/\/+$/, '')
+  return !!path && (pathname === path || pathname.startsWith(`${path}/`))
+}
 
 function elapsedLabel(job: BackgroundJob) {
   const start = new Date(job.created_at).getTime()
@@ -40,6 +51,9 @@ export default function BackgroundJobsIndicator({ accentColor, student = false }
   const [open, setOpen] = useState(false)
   const panelRef = useRef<HTMLDivElement>(null)
   const navigate = useNavigate()
+  const { pathname } = useLocation()
+  const pathnameRef = useRef(pathname)
+  pathnameRef.current = pathname
   const { toast } = useToast()
   const queryClient = useQueryClient()
   const previousStatus = useRef<Map<string, BackgroundJob['status']>>(new Map())
@@ -69,7 +83,8 @@ export default function BackgroundJobsIndicator({ accentColor, student = false }
         if (job.status === 'succeeded' && job.kind === 'audio_lab_music') {
           for (const key of ['voice-lab-items', 'audio-files', 'drive', 'credit-balance']) void queryClient.invalidateQueries({ queryKey: [key] })
         }
-        if (job.kind !== 'teacherbot_chat' || job.status !== 'succeeded') {
+        const seenOnPage = job.status === 'succeeded' && (job.kind === 'teacherbot_chat' || isOnJobPage(job.route, pathnameRef.current))
+        if (!seenOnPage) {
           toast({
             title: job.status === 'succeeded' ? tl("Pronto: {0}", job.title) : `${STATUS_TEXT[job.status]}: ${job.title}`,
             description: job.status === 'succeeded' ? (job.progress_label || undefined) : (job.error || undefined),

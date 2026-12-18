@@ -467,7 +467,7 @@ export default function PresentationStudio({ onClose, onCreate, onBlank, initial
   ]
 
   return (
-    <div className="absolute inset-0 z-[40] flex flex-col overflow-hidden bg-slate-50" role="dialog" aria-label={tl("Presentation Studio")}>
+    <div data-tour="presentation-studio" className="absolute inset-0 z-[40] flex flex-col overflow-hidden bg-slate-50" role="dialog" aria-label={tl("Presentation Studio")}>
       <header className="flex items-center gap-3 border-b border-slate-200 bg-white px-4 py-3">
         <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-50 text-indigo-700"><MonitorPlay className="h-5 w-5" /></span>
         <div className="min-w-0">

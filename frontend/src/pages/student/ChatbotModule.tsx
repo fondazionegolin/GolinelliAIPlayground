@@ -19,7 +19,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { motion } from 'framer-motion'
 import { llmApi, studentApi, studentbotsApi, teacherbotsApi } from '@/lib/api'
 import DataFileCard, { type DataFilePreview } from '@/components/DataFileCard'
-import { Button, IconButton, SectionHeading, SectionIllustration, brandTokens, SegmentedControl } from '@/design'
+import { Button, Dialog, DialogContent, DialogTitle, IconButton, SectionHeading, SectionIllustration, brandTokens, SegmentedControl } from '@/design'
 import { ChatWelcome } from '@/components/student/ChatWelcome'
 import { buildAccentNavClusterStyle } from '@/lib/navbarGlass'
 import {
@@ -27,11 +27,11 @@ import {
   Lightbulb, ClipboardCheck, Sparkles,
   Paperclip, X, File, Database, Download, Loader2,
   Trash2, ChevronLeft, ChevronRight, Wand2, Home, Palette, ChevronDown, Check, ImageIcon,
-  FlaskConical, ScrollText, Languages, Landmark, Sigma, Microscope, BookText, Search, Mic, Phone, Youtube, Globe, Users, AtSign, PanelRightClose, PanelRightOpen, MessageSquare, Square, LayoutGrid, List, Settings, type LucideIcon
+  FlaskConical, ScrollText, Languages, Landmark, Sigma, Microscope, BookText, Search, Mic, Phone, Youtube, Globe, Users, AtSign, PanelLeftOpen, PanelRightClose, PanelRightOpen, MessageSquare, Square, LayoutGrid, List, Settings, type LucideIcon
 } from '@/components/icons'
 import ReactMarkdown from 'react-markdown'
 import { PlatformHandoffCard } from '@/components/chat/PlatformHandoffCard'
-import { HANDOFF_TARGETS, isHandoffTarget, stashHandoff, type PlatformHandoff } from '@/lib/platformHandoff'
+import { HANDOFF_TARGETS, isHandoffTarget, latestHandoff, stashHandoff, type PlatformHandoff } from '@/lib/platformHandoff'
 import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
 import rehypeKatex from 'rehype-katex'
@@ -55,17 +55,18 @@ import EscapeRoomTerminal, { type EscapeRoomState } from '@/components/teacherbo
 const StudentRagWorkspace = lazy(() => import('@/components/student/StudentRagWorkspace'))
 const RealtimeInterrogationPanel = lazy(() => import('@/components/student/RealtimeInterrogationPanel'))
 const TeacherbotForm = lazy(() => import('@/components/teacher/TeacherbotForm'))
-import type { VoiceSessionSource } from '@/components/student/RealtimeInterrogationPanel'
+import type { InlineVoiceState, VoiceSessionSource } from '@/components/student/RealtimeInterrogationPanel'
 import { BotCompanion } from '@/components/teacherbots/BotCompanion'
-import { visibleBotAvatar, type BotAvatarStyle } from '@/lib/botAvatar'
+import { MARINO_AVATAR, visibleBotAvatar, type BotAvatarStyle } from '@/lib/botAvatar'
 const ShareWithModal = lazy(() => import('@/components/student/ShareWithModal'))
 import type { SharedRoom } from '@/components/student/SharedChatPanel'
 import type { ShareTarget } from '@/components/student/ShareWithModal'
 import { collaborationApi } from '@/lib/api'
 import { guardAttachment } from '@/components/privacy/AttachmentPrivacyGuard'
-import { resolveTeacherbotIcon } from '@/lib/teacherbotIcons'
+import { resolveTeacherbotIcon, TeacherbotGlyph, teacherbotHue } from '@/lib/teacherbotIcons'
 import { useUiThemeStore } from '@/stores/uiTheme'
-import { SidebarCollapseButton, SidebarRail } from '@/components/SidebarRail'
+import { useSidebarCollapsed } from '@/components/SidebarRail'
+import { ConversationHistoryList, ConversationHistorySidebar, NewConversationButton, type ConversationHistoryItem } from '@/components/chat/ConversationHistory'
 import { tl } from '@/i18n/tl'
 
 // Deterministic colour per nickname so each collaborator is visually distinct.
@@ -576,7 +577,8 @@ export default function ChatbotModule({ sessionId, studentId, initialTeacherbotI
   const [input, setInput] = useState('')
   const [conversationId, setConversationId] = useState<string | null>(null)
   const loadingConvIdRef = useRef<string | null>(null)
-  const [showHistory, setShowHistory] = useState(false)
+  const [historyCollapsed, setHistoryCollapsed] = useSidebarCollapsed('student-chat-history')
+  const [mobileHistoryOpen, setMobileHistoryOpen] = useState(false)
   const [selectedProfile, setSelectedProfile] = useState<string | null>(null)
   const [selectedModel, setSelectedModel] = useState<LLMModel | null>(null)
   const [attachedFiles, setAttachedFiles] = useState<AttachedFile[]>([])
@@ -588,6 +590,7 @@ export default function ChatbotModule({ sessionId, studentId, initialTeacherbotI
   const [showActionMenu, setShowActionMenu] = useState(false)
   const [showVoiceInterrogation, setShowVoiceInterrogation] = useState(false)
   const [voiceSource, setVoiceSource] = useState<VoiceSessionSource | undefined>(undefined)
+  const [inlineVoice, setInlineVoice] = useState<InlineVoiceState | null>(null)
   const [showLinkPopover, setShowLinkPopover] = useState(false)
   const [showAttachMenu, setShowAttachMenu] = useState(false)
   const [showMathEditor, setShowMathEditor] = useState(false)
@@ -741,14 +744,6 @@ export default function ChatbotModule({ sessionId, studentId, initialTeacherbotI
     '--student-accent-soft-strong': accentTheme.softStrong,
     '--student-accent-border': accentTheme.border,
   }) as CSSProperties, [accentTheme])
-  const selectedSoftStyle = useMemo(() => ({
-    backgroundColor: 'transparent',
-    backgroundImage: 'var(--ds-choice-bg)',
-    color: 'var(--ds-choice-ink)',
-    borderColor: 'var(--ds-choice-border)',
-    backdropFilter: 'blur(8px)',
-    boxShadow: 'var(--ds-choice-shadow)',
-  }) as CSSProperties, [accentTheme])
   const isDarkColor = (color: string) => {
     const hex = color.replace('#', '')
     const bigint = parseInt(hex.length === 3 ? hex.split('').map((c) => c + c).join('') : hex, 16)
@@ -794,17 +789,6 @@ export default function ChatbotModule({ sessionId, studentId, initialTeacherbotI
       console.error('Failed to save chat background', e)
     }
   }, [chatBg, sessionId])
-
-  useEffect(() => {
-    const handleResize = () => {
-      if (window.innerWidth < 1200) {
-        setShowHistory(false)
-      }
-    }
-    handleResize()
-    window.addEventListener('resize', handleResize)
-    return () => window.removeEventListener('resize', handleResize)
-  }, [])
 
   const handleSetDefaultChatBg = (color: string) => {
     try {
@@ -856,6 +840,15 @@ export default function ChatbotModule({ sessionId, studentId, initialTeacherbotI
     }
   }, [selectedTeacherbot?.id, selectedTeacherbot?.enable_inquiry, selectedTeacherbot?.name, selectedTeacherbot?.avatar_style, sidebarMode])
   const [teacherbotConversationId, setTeacherbotConversationId] = useState<string | null>(null)
+  // Leaving the Tutor AI (another profile, a bot, a shared room) hangs up Marino's call.
+  useEffect(() => {
+    if (voiceSource?.kind !== 'tutor') return
+    if (selectedTeacherbot || activeSharedRoom || selectedProfile !== 'tutor') {
+      setShowVoiceInterrogation(false)
+      setVoiceSource(undefined)
+      setInlineVoice(null)
+    }
+  }, [voiceSource?.kind, selectedTeacherbot, activeSharedRoom, selectedProfile])
 
   // Save/restore last conversation — key is per-student to avoid cross-student bleed on shared devices
   const convStorageKey = studentId
@@ -946,7 +939,7 @@ export default function ChatbotModule({ sessionId, studentId, initialTeacherbotI
 
   // Fetch available teacherbots for this session
   const { data: teacherbotsData } = useQuery({
-    queryKey: ['student-teacherbots'],
+    queryKey: ['student-teacherbots', sessionId, studentId],
     queryFn: async () => {
       const res = await teacherbotsApi.listAvailable()
       return res.data as Teacherbot[]
@@ -957,7 +950,7 @@ export default function ChatbotModule({ sessionId, studentId, initialTeacherbotI
   })
 
   const { data: studentbotsData = [], isLoading: studentbotsLoading } = useQuery({
-    queryKey: ['studentbots'],
+    queryKey: ['studentbots', sessionId, studentId],
     queryFn: async () => {
       const res = await studentbotsApi.list()
       return res.data as StudentbotListItem[]
@@ -1949,13 +1942,13 @@ REGOLE IMPORTANTI:
     onOpenModule(handoff.module)
   }, [onOpenModule])
 
-  const startHandoff = useCallback(async (target: string, text: string) => {
+  const startHandoff = useCallback(async (target: string, text: string, previous?: PlatformHandoff) => {
     const userMessage: Message = { id: Date.now().toString(), role: 'user', content: text, timestamp: new Date(), routing: pendingRoutingRef.current }
     pendingRoutingRef.current = undefined
     setMessages(prev => [...prev, userMessage])
     setInput('')
     try {
-      const { data } = await llmApi.handoff(target, text, { recent: messages.slice(-6).map(m => ({ role: m.role, content: m.content })) })
+      const { data } = await llmApi.handoff(target, text, { recent: messages.slice(-6).map(m => ({ role: m.role, content: m.content })), previous })
       const reply: Message = { id: `handoff-${Date.now()}`, role: 'assistant', content: data.content, handoff: data.handoff, timestamp: new Date() }
       setMessages(prev => [...prev, reply])
     } catch (err) {
@@ -1974,9 +1967,10 @@ REGOLE IMPORTANTI:
     if (canRoute) {
       try {
         const artifacts: { type: string; detail?: string }[] = []
+        // Chronological: the last entry is what the student is working on now, so «modificalo» targets it.
         messages.forEach((m, idx) => {
           if (m.role !== 'assistant') return
-          const type = /!\[[^\]]*\]\(/.test(m.content) ? 'image' : m.content.includes('```quiz') ? 'quiz' : null
+          const type = m.handoff?.target ?? (/!\[[^\]]*\]\(/.test(m.content) ? 'image' : m.content.includes('```quiz') ? 'quiz' : null)
           if (!type) return
           const at = artifacts.findIndex(a => a.type === type)
           if (at >= 0) artifacts.splice(at, 1)
@@ -1993,8 +1987,9 @@ REGOLE IMPORTANTI:
         pendingRoutingRef.current = routing
         // Creating an image/quiz/dataset switches tool; editing or asking about the previous picture stays in chat
         // (the previous image is re-attached for img2img / vision). Editing a quiz or dataset is plain chat with history.
-        if (data.action === 'create' && isHandoffTarget(data.tool)) {
-          return await startHandoff(data.tool, text)
+        const revised = data.action === 'edit' && isHandoffTarget(data.tool) ? latestHandoff(messages, data.tool) : undefined
+        if ((data.action === 'create' || revised) && isHandoffTarget(data.tool)) {
+          return await startHandoff(data.tool, text, revised)
         }
         if (data.action === 'create' && (data.tool === 'image' || data.tool === 'quiz' || data.tool === 'dataset')) {
           return await runSend(content, files, data.tool)
@@ -2008,6 +2003,7 @@ REGOLE IMPORTANTI:
 
   const handleNewChat = useCallback(async () => {
     triggerHaptic('light')
+    loadingConvIdRef.current = null
     // In learning mode, go back to the learning list instead of full reset
     if (learningMode) {
       setMessages([])
@@ -2142,14 +2138,11 @@ REGOLE IMPORTANTI:
 
   const handleSelectProfile = useCallback(async (profileKey: string) => {
     triggerHaptic('selection')
+    loadingConvIdRef.current = null
 
     // End teacherbot conversation if switching from teacherbot to profile
     if (teacherbotConversationId) {
-      try {
-        await teacherbotsApi.endConversation(teacherbotConversationId)
-      } catch (err) {
-        console.error('Error ending teacherbot conversation:', err)
-      }
+      void teacherbotsApi.endConversation(teacherbotConversationId).catch(console.error)
     }
 
     setSelectedProfile(profileKey)
@@ -2187,6 +2180,7 @@ REGOLE IMPORTANTI:
 
   const handleStartNewConversation = useCallback(() => {
     triggerHaptic('light')
+    loadingConvIdRef.current = null
     if (mainTab === 'rag') {
       const nextSession = createRagSession()
       saveRagSession(nextSession)
@@ -2578,49 +2572,153 @@ REGOLE IMPORTANTI:
     void handleNewChat().then(() => setMainTab(mobileSection === 'studentbots' ? 'studentbots' : 'teacherbots'))
   }, [isMobile, sidebarMode, isTeacherPreview, mobileSection, initialTeacherbotId, oggiImparoContext, profilesData, profiles, handleSelectProfile, handleStartNewConversation, handleNewChat])
 
-  // Left drawer of the mobile tutor chat: new chat, history, assistants and the other two menus.
-  const renderMobileTutorDrawer = (close: () => void) => {
-    const currentKey = selectedTeacherbot ? `teacherbot-${selectedTeacherbot.id}` : (selectedProfile || 'tutor')
-    const history = conversations.filter((c) => c.profile_key === currentKey)
-    const itemClass = (active: boolean) => `flex min-h-12 w-full items-center gap-3 rounded-2xl px-3 py-2 text-left text-sm font-semibold transition active:scale-[0.98] ${active ? 'border border-transparent bg-[image:var(--selection-active-bg)] text-[var(--selection-active-text)]' : 'bg-[var(--ds-field-bg)] text-slate-700'}`
-    return (
-      <>
-        <div className="flex items-center justify-between px-4 pb-3 pt-[max(1rem,env(safe-area-inset-top))]">
-          <span className="text-base font-semibold text-slate-900">{tl("Tutor AI")}</span>
-          <button type="button" onClick={close} className="flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--ds-field-bg)] text-slate-700" aria-label={tl("Chiudi menu")}><X className="h-5 w-5" /></button>
-        </div>
-        <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-3 pb-4">
-          <button type="button" className={itemClass(false)} onClick={() => { close(); handleStartNewConversation() }}><Plus className="h-5 w-5 shrink-0" />{tl("Nuova chat")}</button>
-          <section className="space-y-1.5">
-            <p className="px-1 text-[11px] font-semibold text-slate-400">{tl("Assistenti")}</p>
-            {profiles.map((profile) => (
-              <button key={profile.key} type="button" className={itemClass(!selectedTeacherbot && selectedProfile === profile.key)} onClick={() => { close(); void handleSelectProfile(profile.key).then(() => handleStartNewConversation()) }}>
-                <span className="shrink-0">{PROFILE_ICONS[profile.key] || <Bot className="h-5 w-5" />}</span><span className="truncate">{profile.name}</span>
-              </button>
-            ))}
-          </section>
-          <section className="space-y-1.5">
-            <p className="px-1 text-[11px] font-semibold text-slate-400">{tl("Altri bot")}</p>
-            <button type="button" className={itemClass(false)} onClick={() => { close(); onOpenModule?.('chatbot_studentbots') }}><Sparkles className="h-5 w-5 shrink-0" />Studentbot</button>
-            <button type="button" className={itemClass(false)} onClick={() => { close(); onOpenModule?.('chatbot_teacherbots') }}><Wand2 className="h-5 w-5 shrink-0" />Teacherbot</button>
-          </section>
-          {history.length > 0 && (
-            <section className="space-y-1.5">
-              <p className="px-1 text-[11px] font-semibold text-slate-400">{tl("Conversazioni")}</p>
-              {history.map((conv) => (
-                <button key={conv.id} type="button" className={itemClass(conv.id === conversationId || conv.id === teacherbotConversationId)} onClick={() => { close(); void loadConversation(conv.id, conv.profile_key.startsWith('teacherbot-')) }}>
-                  <MessageSquare className="h-4 w-4 shrink-0 opacity-60" /><span className="truncate">{conv.title || tl("Nuova chat")}</span>
-                </button>
-              ))}
-            </section>
-          )}
-        </div>
-        <div className="border-t border-slate-100 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
-          <button type="button" className={itemClass(false)} onClick={() => { close(); onOpenModule?.(null) }}><Home className="h-5 w-5 shrink-0" />Home</button>
-        </div>
-      </>
-    )
+  const prepareHistoryNavigation = (nextConversationId?: string) => {
+    loadingConvIdRef.current = null
+    if (isGeneratingResponse) stopActiveGeneration()
+    if (teacherbotConversationId && teacherbotConversationId !== nextConversationId) {
+      void teacherbotsApi.endConversation(teacherbotConversationId).catch(console.error)
+    }
+    setShowVoiceInterrogation(false)
+    setInlineVoice(null)
+    setActiveSharedRoom(null)
+    setStudentbotEditorTarget(null)
+    setLearningMode(false)
+    setActiveLearningSession(null)
+    activeLearningSessionRef.current = null
+    setActiveMasterPrompt(null)
+    setIsMasterPromptApplied(false)
+    resetProfileInterview()
   }
+
+  const openRagSession = (session?: RagSession | null) => {
+    let nextSession = session ?? activeRagSession ?? ragSessions[0] ?? null
+    if (!nextSession) {
+      nextSession = createRagSession()
+      saveRagSession(nextSession)
+      setRagSessions(getRagSessions())
+    }
+    prepareHistoryNavigation()
+    setSelectedProfile(null)
+    setSelectedTeacherbot(null)
+    setTeacherbotConversationId(null)
+    setConversationId(null)
+    setMessages([])
+    setActiveRagSessionId(nextSession.id)
+    setMainTab('rag')
+    if (isMobile) setMobileView('profiles')
+  }
+
+  const createAndOpenRagSession = () => {
+    const nextSession = createRagSession()
+    saveRagSession(nextSession)
+    setRagSessions(getRagSessions())
+    openRagSession(nextSession)
+  }
+
+  const historyLocale = i18n.resolvedLanguage || i18n.language || 'it'
+  const historyItems: ConversationHistoryItem[] = [
+    ...conversations.map((conv): ConversationHistoryItem => {
+      const botId = conv.profile_key.startsWith('teacherbot-') ? conv.profile_key.slice('teacherbot-'.length) : null
+      const bot = botId ? allAvailableTeacherbots.find((item) => item.id === botId) : undefined
+      const ownedBot = botId ? studentbotsData.find((item) => item.id === botId) : undefined
+      const botType = bot?.is_studentbot || ownedBot ? 'Studentbot' : 'Teacherbot'
+      const profile = profiles.find((item) => item.key === conv.profile_key)
+      const label = botId ? {
+        name: bot || ownedBot ? `${botType} · ${bot?.name ?? ownedBot?.name}` : botType,
+        icon: bot ? <TeacherbotGlyph icon={bot.icon} /> : <Wand2 className="h-4 w-4" />,
+        color: bot ? teacherbotHue(bot.color) : undefined,
+      } : {
+        name: conv.profile_key === 'tutor' ? tl('Tutor AI') : profile?.name || tl('Assistente'),
+        icon: PROFILE_ICONS[conv.profile_key] || <MessageSquare className="h-4 w-4" />,
+      }
+      return {
+        id: conv.id,
+        title: conv.title || tl('Conversazione'),
+        label,
+        lastActivityAt: new Date(conv.updated_at),
+        selected: !activeSharedRoom && mainTab !== 'rag' && (conv.id === conversationId || conv.id === teacherbotConversationId),
+        onOpen: botId && !bot ? undefined : () => {
+          prepareHistoryNavigation(conv.id)
+          setMainTab(bot ? (bot.is_studentbot ? 'studentbots' : 'teacherbots') : 'assistants')
+          setSelectedProfile(bot ? null : conv.profile_key)
+          void loadConversation(conv.id, !!botId).catch(() => {
+            if (loadingConvIdRef.current === conv.id) setConversationId(null)
+          })
+        },
+        onDelete: () => { if (window.confirm(tl('Eliminare questa conversazione?'))) void handleDeleteConversation(conv.id) },
+      }
+    }),
+    ...ragSessions.map((session): ConversationHistoryItem => ({
+      id: session.id,
+      title: session.name,
+      label: { name: 'RAG', icon: <Database className="h-4 w-4" /> },
+      lastActivityAt: new Date(session.updatedAt),
+      selected: mainTab === 'rag' && session.id === activeRagSessionId,
+      onOpen: () => openRagSession(session),
+      onDelete: () => { if (window.confirm(tl('Eliminare questa sessione RAG?'))) handleDeleteRagSession(session.id) },
+    })),
+  ].sort((a, b) => b.lastActivityAt.getTime() - a.lastActivityAt.getTime())
+
+  const newRagFromHistory = mainTab === 'rag' || (!isMobile && !selectedProfile && !selectedTeacherbot && librarySection === 'rag')
+  const historyCreateLabel = newRagFromHistory ? tl('Nuova sessione RAG') : tl('Nuova chat')
+  const startHistoryConversation = () => {
+    if (newRagFromHistory) {
+      createAndOpenRagSession()
+      return
+    }
+    prepareHistoryNavigation()
+    handleStartNewConversation()
+    if (!selectedProfile && !selectedTeacherbot) {
+      setSelectedProfile((profiles.find((profile) => profile.key === 'tutor') ?? profiles[0])?.key ?? 'tutor')
+      setMainTab('assistants')
+    }
+  }
+  const openMobileHistory = () => setMobileHistoryOpen(true)
+  const mobileHistoryButton = <IconButton type="button" size="sm" tone="neutral" surface="ghost" onClick={openMobileHistory}
+    aria-label={tl('Cronologia chat')} title={tl('Cronologia chat')}><PanelLeftOpen /></IconButton>
+  const historyWithClose = (close: () => void) => historyItems.map(item => ({
+    ...item, onOpen: item.onOpen ? () => { close(); item.onOpen?.() } : undefined,
+  }))
+  const mobileHistoryDialog = (
+    <Dialog open={mobileHistoryOpen} onOpenChange={setMobileHistoryOpen}>
+      <DialogContent size="sm" aria-describedby={undefined} className="flex h-[min(76dvh,42rem)] flex-col gap-3 p-4">
+        <DialogTitle className="pr-10">{tl('Cronologia chat')}</DialogTitle>
+        <NewConversationButton label={historyCreateLabel} onClick={() => { setMobileHistoryOpen(false); startHistoryConversation() }} />
+        <ConversationHistoryList items={historyWithClose(() => setMobileHistoryOpen(false))} locale={historyLocale} />
+      </DialogContent>
+    </Dialog>
+  )
+  const openMobileBotLibrary = (section: 'teacherbots' | 'studentbots') => {
+    prepareHistoryNavigation()
+    setSelectedProfile(null)
+    setSelectedTeacherbot(null)
+    setConversationId(null)
+    setTeacherbotConversationId(null)
+    setMessages([])
+    setMainTab(section)
+    setMobileView('profiles')
+    onOpenModule?.(section === 'studentbots' ? 'chatbot_studentbots' : 'chatbot_teacherbots')
+  }
+
+  const renderMobileHistoryDrawer = (close: () => void) => (
+    <>
+      <div className="flex items-center justify-between gap-2 px-5 pb-3 pt-[max(1rem,env(safe-area-inset-top))]">
+        <span className="text-sm font-semibold text-[var(--text-primary)]">{tl('Cronologia chat')}</span>
+        <IconButton type="button" size="sm" surface="ghost" onClick={close} aria-label={tl('Chiudi cronologia')}><X /></IconButton>
+      </div>
+      <div className="mx-3 mb-3"><NewConversationButton onClick={() => { close(); startHistoryConversation() }} /></div>
+      <ConversationHistoryList items={historyWithClose(close)} locale={historyLocale} className="mx-3 mb-3" />
+      <div className="flex shrink-0 flex-wrap gap-2 px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+        <Button type="button" tone="neutral" surface="soft" density="compact" onClick={() => { close(); setMobileView('conversations') }}>{tl('Conversazioni del profilo')}</Button>
+        <Button type="button" tone="neutral" surface="soft" density="compact" onClick={() => { close(); setMainTab('assistants'); setMobileView('profiles') }}>{tl('Assistenti')}</Button>
+        {onOpenModule && <>
+          <Button type="button" tone="neutral" surface="soft" density="compact" onClick={() => { close(); openMobileBotLibrary('teacherbots') }}>Teacherbot</Button>
+          <Button type="button" tone="neutral" surface="soft" density="compact" onClick={() => { close(); openMobileBotLibrary('studentbots') }}>Studentbot</Button>
+          <Button type="button" tone="neutral" surface="soft" density="compact" onClick={() => { close(); onOpenModule(null) }}><Home className="h-4 w-4" />Home</Button>
+        </>}
+      </div>
+    </>
+  )
 
   // Mobile: Profile selection screen
   if (isMobile && mobileView === 'profiles') {
@@ -2663,7 +2761,8 @@ REGOLE IMPORTANTI:
         {mobileSection ? (
           <div className="flex shrink-0 items-center gap-2 border-b border-slate-200 bg-white px-4 py-3">
             {mobileSection === 'studentbots' ? <Sparkles className="h-5 w-5 text-slate-700" /> : <Wand2 className="h-5 w-5 text-slate-700" />}
-            <h2 className="text-base font-semibold text-slate-900">{mobileSection === 'studentbots' ? 'Studentbot' : 'Teacherbot'}</h2>
+            <h2 className="min-w-0 flex-1 text-base font-semibold text-slate-900">{mainTab === 'assistants' ? tl('Assistenti AI') : mainTab === 'rag' ? 'RAG' : mainTab === 'studentbots' ? 'Studentbot' : 'Teacherbot'}</h2>
+            {!isTeacherPreview && mobileHistoryButton}
           </div>
         ) : (
         <nav className="flex shrink-0 gap-2 overflow-x-auto border-b border-slate-200 bg-white px-3 py-2 scrollbar-none" aria-label={tl("Sezioni Tutor AI")}>
@@ -2685,8 +2784,10 @@ REGOLE IMPORTANTI:
               )}
             </button>
           ))}
+          {!isTeacherPreview && mobileHistoryButton}
         </nav>
         )}
+        {mobileHistoryDialog}
 
         <div className="flex-1 overflow-y-auto px-3 pb-20 pt-3">
           {/* Mobile: Assistenti AI — square tiles, same shape as Home/Documents cards */}
@@ -2890,7 +2991,9 @@ REGOLE IMPORTANTI:
     const mobileProfileIcon = selectedTeacherbot ? <Wand2 className="h-5 w-5" /> : (selectedProfile ? PROFILE_ICONS[selectedProfile] : undefined)
 
     return (
+      <>
       <ChatConversationList
+        onOpenHistory={isTeacherPreview ? undefined : openMobileHistory}
         profileKey={mobileProfileKey}
         profileName={mobileProfileName}
         profileIcon={mobileProfileIcon}
@@ -2904,10 +3007,37 @@ REGOLE IMPORTANTI:
           await refetchTeacherbotConversations()
         }}
       />
+      {mobileHistoryDialog}
+      </>
     )
   }
 
   const mascot = visibleBotAvatar(selectedTeacherbot?.avatar_style)
+  const isTutorChat = !selectedTeacherbot && !activeSharedRoom && selectedProfile === 'tutor'
+  const tutorCall = showVoiceInterrogation && voiceSource?.kind === 'tutor'
+  const openTutorVoice = () => {
+    setVoiceSource({ kind: 'tutor', botName: 'Marino', avatarStyle: MARINO_AVATAR, showAvatar: true })
+    setShowVoiceInterrogation(true)
+  }
+  /** A spoken turn of the Tutor AI goes through the real tutor chat, so it is saved in the conversation like a typed one. */
+  const answerTutorVoiceTurn = async (text: string, history: Array<{ role: 'user' | 'assistant'; content: string }>, signal: AbortSignal, options?: { opening: boolean }) => {
+    if (options?.opening) {
+      // The greeting is not a student turn: it is not saved.
+      const response = await llmApi.studentChat(text, history, 'tutor', effectiveSelectedModel?.provider, effectiveSelectedModel?.model, signal)
+      return String(response.data.response || '')
+    }
+    let convId = conversationId
+    if (!convId) {
+      const created = await llmApi.createConversation(sessionId, 'tutor', undefined,
+        effectiveSelectedModel?.provider || sessionData?.session?.default_llm_provider,
+        effectiveSelectedModel?.model || sessionData?.session?.default_llm_model, signal)
+      convId = created.data.id
+      setConversationId(convId)
+      if (activeLearningSessionRef.current && convId) updateLearningSessionConvId(activeLearningSessionRef.current, convId)
+    }
+    const response = await llmApi.sendMessage(convId!, text, undefined, undefined, undefined, signal)
+    return String(response.data.content || response.data.assistant_message || '')
+  }
   const openBotVoice = selectedTeacherbot?.enable_live_voice ? () => {
     setVoiceSource({
       kind: selectedTeacherbot.enable_inquiry ? 'inquiry' : 'teacherbot',
@@ -2930,6 +3060,20 @@ REGOLE IMPORTANTI:
   /> : openBotVoice ? (
     <IconButton type="button" size="sm" tone="neutral" surface="solid" onClick={openBotVoice}
       aria-label={tl('Avvia Voce live')} title={tl('Avvia Voce live')}><Phone /></IconButton>
+  ) : null) || (isTutorChat ? (
+    // The student's base Tutor AI speaks through Marino, the same 3D mascot and live call as the teacher's support chat.
+    <BotCompanion
+      key="student-tutor"
+      name="Marino"
+      appearance={MARINO_AVATAR}
+      working={isGeneratingResponse && !(isStreaming && messages.at(-1)?.role === 'assistant' && !!messages.at(-1)?.content)}
+      speaking={isStreaming && messages.at(-1)?.role === 'assistant' && !!messages.at(-1)?.content}
+      onVoice={isTeacherPreview ? undefined : openTutorVoice}
+      voiceDisabled={isGeneratingResponse || tutorCall}
+      voiceActive={tutorCall}
+      voice={tutorCall ? inlineVoice : null}
+      compact={isMobile}
+    />
   ) : null)
 
   const voiceLivePanel = showVoiceInterrogation && (
@@ -2948,7 +3092,19 @@ REGOLE IMPORTANTI:
           .filter(message => message.content?.trim() && (message.role === 'user' || message.role === 'assistant'))
           .map(message => ({ role: message.role, content: message.content }))}
         studentSpeech={!isTeacherPreview}
-        answerVoiceTurn={voiceSource?.kind !== 'teacherbot' || !selectedTeacherbot ? undefined : async (text, history, signal) => {
+        autoStart={tutorCall}
+        inline={tutorCall}
+        onVoiceState={setInlineVoice}
+        onTurnProgress={tutorCall ? (id, content) => {
+          const messageId = `voice-live-${id}`
+          setMessages(previous => {
+            if (!content) return previous.filter(message => message.id !== messageId)
+            const found = previous.some(message => message.id === messageId)
+            return found ? previous.map(message => message.id === messageId ? { ...message, content } : message)
+              : [...previous, { id: messageId, role: 'assistant', content, timestamp: new Date() }]
+          })
+        } : undefined}
+        answerVoiceTurn={voiceSource?.kind === 'tutor' ? answerTutorVoiceTurn : voiceSource?.kind !== 'teacherbot' || !selectedTeacherbot ? undefined : async (text, history, signal) => {
           if (isTeacherPreview) {
             const response = await teacherbotsApi.test(selectedTeacherbot.id, text, history, signal,
               effectiveSelectedModel ? { llm_provider: effectiveSelectedModel.provider, llm_model: effectiveSelectedModel.model } : undefined)
@@ -2965,13 +3121,18 @@ REGOLE IMPORTANTI:
         }}
         onClose={() => {
           setShowVoiceInterrogation(false)
+          setInlineVoice(null)
           if (voiceSource?.kind === 'inquiry' && !isTeacherPreview) setSelectedTeacherbot(null)
         }}
-        onTurn={(role, text) => {
-          setMessages((prev) => [
-            ...prev,
-            { id: `rt-${role}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, role, content: text, timestamp: new Date() },
-          ])
+        onTurn={(role, text, id) => {
+          const message: Message = { id: `rt-${role}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, role, content: text, timestamp: new Date() }
+          setMessages(prev => {
+            // The streamed partial reply of the inline call becomes the final message in place.
+            const partialId = `voice-live-${id}`
+            return tutorCall && id && prev.some(item => item.id === partialId)
+              ? prev.map(item => item.id === partialId ? message : item)
+              : [...prev, message]
+          })
         }}
       />
     </Suspense>
@@ -2998,6 +3159,7 @@ REGOLE IMPORTANTI:
         isLoading={isGeneratingResponse}
         suggestedPrompts={[]}
         isTeacherbot={true}
+        leftDrawer={isTeacherPreview ? undefined : renderMobileHistoryDrawer}
         onMinimize={(onMinimize || onClose) ? handleDockOrClose : undefined}
         hideComposer={Boolean(selectedTeacherbot.enable_escape_room && !isTeacherPreview)}
         footerContent={selectedTeacherbot.enable_escape_room && !isTeacherPreview ? (
@@ -3016,10 +3178,11 @@ REGOLE IMPORTANTI:
 
   // Mobile: Chat view
   if (isMobile && mobileView === 'chat' && selectedProfile) {
-    return (
+    return (<>
       <ChatConversationView
         conversationId={conversationId}
         profileKey={selectedProfile}
+        headerAvatar={botCompanion ?? undefined}
         profileName={currentProfile?.name || selectedProfile}
         profileIcon={PROFILE_ICONS[selectedProfile]}
         profileColor={PROFILE_ACCENT_CLASSES[selectedProfile] || 'bg-[var(--logo-violet)]'}
@@ -3033,8 +3196,10 @@ REGOLE IMPORTANTI:
         isLoading={isGeneratingResponse}
         suggestedPrompts={currentProfile?.suggested_prompts}
         onMinimize={(onMinimize || onClose) ? handleDockOrClose : undefined}
-        leftDrawer={mobileSection === 'tutor' ? renderMobileTutorDrawer : undefined}
+        leftDrawer={isTeacherPreview ? undefined : renderMobileHistoryDrawer}
       />
+      {voiceLivePanel}
+    </>
     )
   }
 
@@ -3115,38 +3280,12 @@ REGOLE IMPORTANTI:
     ? messages.filter((message) => message.content.toLowerCase().includes(normalizedChatbotSearch))
     : messages
 
-  const openRagSession = (session?: RagSession | null) => {
-    let nextSession = session ?? activeRagSession ?? ragSessions[0] ?? null
-    if (!nextSession) {
-      nextSession = createRagSession()
-      saveRagSession(nextSession)
-      setRagSessions(getRagSessions())
-    }
-    setSelectedProfile(null)
-    setSelectedTeacherbot(null)
-    setLearningMode(false)
-    setActiveLearningSession(null)
-    setActiveRagSessionId(nextSession.id)
-    setMainTab('rag')
-  }
-
-  const createAndOpenRagSession = () => {
-    const nextSession = createRagSession()
-    saveRagSession(nextSession)
-    setRagSessions(getRagSessions())
-    openRagSession(nextSession)
-  }
-
   const returnToChatbotLibrary = () => {
+    prepareHistoryNavigation()
     setSelectedProfile(null)
     setSelectedTeacherbot(null)
     setTeacherbotConversationId(null)
     setConversationId(null)
-    setLearningMode(false)
-    setActiveLearningSession(null)
-    setActiveMasterPrompt(null)
-    setIsMasterPromptApplied(false)
-    resetProfileInterview()
     setMessages([])
     setMainTab('assistants')
   }
@@ -3813,164 +3952,27 @@ REGOLE IMPORTANTI:
       </aside>
 
       <div className={`flex min-h-0 min-w-0 flex-1 overflow-hidden text-slate-900 ${sidebarMode ? 'rounded-none bg-white shadow-none' : 'ds-page-frame'}`}>
-        {!sidebarMode && (selectedProfile || selectedTeacherbot || mainTab === 'rag') && (
-	          <div className={`${showHistory ? 'w-64' : 'w-16'} ds-frame-sidebar hidden md:flex min-h-0 shrink-0 flex-col transition duration-200`}>
-            {showHistory ? (
-              <>
-	                <div className="border-b border-slate-200/70 bg-white/60 p-3 backdrop-blur-sm">
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <h4 className="font-semibold text-sm text-slate-700">{tl("Cronologia")}</h4>
-                      <p className="text-[11px] text-slate-400 mt-0.5">{tl("Conversazioni della vista attiva")}</p>
-                    </div>
-                    <SidebarCollapseButton onClick={() => setShowHistory(false)} label={tl("Comprimi cronologia")} />
-                  </div>
-                </div>
-                <div className="flex-1 overflow-y-auto p-2 space-y-1">
-                  <button
-                    onClick={handleStartNewConversation}
-                    className="flex w-full items-center gap-2 rounded-[var(--selection-radius)] border-0 bg-[image:var(--selection-active-bg)] px-3 py-2 text-left text-sm font-semibold text-[var(--selection-active-text)] shadow-[var(--selection-shadow)] transition-colors hover:bg-[var(--ds-control-hover)]"
-                  >
-                    <Sparkles className="h-4 w-4" />
-                    {tl("Nuova chat")}
-                  </button>
-                  {mainTab === 'rag' ? (
-                    ragSessions.map((ragSession) => (
-                      <div
-                        key={ragSession.id}
-                        onClick={() => {
-                          setActiveRagSessionId(ragSession.id)
-                          setMainTab('rag')
-                        }}
-                        className={`group relative cursor-pointer rounded-lg px-3 py-2 pr-8 text-sm transition-colors ${
-                          ragSession.id === activeRagSessionId ? 'bg-white shadow-sm' : 'hover:bg-white/70'
-                        }`}
-                      >
-                        <div className="truncate font-medium text-slate-800">{ragSession.name}</div>
-                        <div className="mt-0.5 truncate text-[11px] text-slate-400">
-                          {ragSession.messages.filter((message) => message.role === 'user').pop()?.content || tl("Sessione RAG")}
-                        </div>
-                        <button
-                          onClick={(e) => {
-                            e.stopPropagation()
-                            if (confirm(tl("Eliminare questa sessione RAG?"))) {
-                              handleDeleteRagSession(ragSession.id)
-                            }
-                          }}
-                          className="absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded hover:bg-red-100 opacity-0 group-hover:opacity-100 transition-opacity"
-                          title={tl("Elimina sessione RAG")}
-                        >
-                          <Trash2 className="h-3 w-3 text-red-500" />
-                        </button>
-                      </div>
-                    ))
-                  ) : conversations
-                    .filter(c => selectedTeacherbot
-                      ? c.profile_key === `teacherbot-${selectedTeacherbot.id}`
-                      : c.profile_key === selectedProfile)
-                    .map((conv) => (
-                      <div
-                        key={conv.id}
-                        className={`group relative w-full cursor-pointer rounded-lg border px-3 py-2 text-left text-sm transition-colors ${conversationId === conv.id ? '' : 'border-transparent text-slate-600 hover:bg-white/80'}`}
-                        style={conversationId === conv.id ? selectedSoftStyle : undefined}
-                        onClick={() => loadConversation(conv.id)}
-                      >
-                        {(() => {
-                          if (conv.profile_key.startsWith('teacherbot-')) {
-                            const tbId = conv.profile_key.replace('teacherbot-', '')
-                            const bot = allAvailableTeacherbots.find(b => b.id === tbId)
-                            return bot ? (
-                              <div className="text-[10px] font-semibold text-violet-600 mb-0.5 flex items-center gap-1">
-                                <Wand2 className="h-2.5 w-2.5" />
-                                {bot.name}
-                              </div>
-                            ) : null
-                          }
-                          const profile = profiles.find(p => p.key === conv.profile_key)
-                          return profile ? (
-                            <div className="text-[10px] font-semibold mb-0.5" style={{ color: accentTheme.text }}>
-                              {profile.name}
-                            </div>
-                          ) : null
-                        })()}
-                        <div className="truncate font-medium pr-6">{conv.title || tl("Conversazione")}</div>
-                        <div className="text-xs text-slate-400">
-                          {new Date(conv.updated_at).toLocaleDateString('it-IT', {
-                            day: 'numeric',
-                            month: 'short',
-                            hour: '2-digit',
-                            minute: '2-digit'
-                          })}
-                        </div>
-                        <button
-                          onClick={async (e) => {
-                            e.stopPropagation()
-                            if (confirm(tl("Eliminare questa conversazione?"))) {
-                              await handleDeleteConversation(conv.id)
-                            }
-                          }}
-                          className="absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded hover:bg-red-100 opacity-0 group-hover:opacity-100 transition-opacity"
-                          title={t('chatbot.delete_conversation')}
-                        >
-                          <Trash2 className="h-3 w-3 text-red-500" />
-                        </button>
-                      </div>
-                    ))}
-                  {(mainTab === 'rag' ? ragSessions.length === 0 : conversations.filter(c => selectedTeacherbot
-                    ? c.profile_key === `teacherbot-${selectedTeacherbot.id}`
-                    : c.profile_key === selectedProfile).length === 0) && (
-                      <p className="text-xs text-slate-400 text-center py-4">{tl("Nessuna conversazione precedente")}</p>
-                    )}
-                </div>
-                {conversations.filter(c => selectedTeacherbot
-                  ? c.profile_key === `teacherbot-${selectedTeacherbot.id}`
-                  : c.profile_key === selectedProfile).length > 0 && (
-                    <div className="border-t border-slate-200 bg-white/60 p-2">
-                      <button
-                        onClick={async () => {
-                          if (confirm(tl("Eliminare tutta la cronologia?"))) {
-                            await llmApi.deleteAllConversations(sessionId)
-                            refetchConversations()
-                            handleNewChat()
-                          }
-                        }}
-                        className="w-full text-left px-3 py-2 rounded-lg text-xs text-red-600 hover:bg-red-50 transition-colors flex items-center gap-2"
-                      >
-                        <Trash2 className="h-3 w-3" />
-                        {tl("Elimina tutta la cronologia")}
-                      </button>
-                    </div>
-                  )}
-              </>
-            ) : (
-              <SidebarRail
-                bare
-                expandLabel={tl("Espandi cronologia")}
-                onExpand={() => setShowHistory(true)}
-                onCreate={handleStartNewConversation}
-                createLabel={tl("Nuova chat")}
-                items={mainTab === 'rag'
-                  ? ragSessions.map((ragSession) => ({
-                    id: ragSession.id,
-                    title: ragSession.name,
-                    icon: <Database className="h-4 w-4" />,
-                    selected: ragSession.id === activeRagSessionId,
-                    onClick: () => { setActiveRagSessionId(ragSession.id); setMainTab('rag') },
-                  }))
-                  : conversations
-                    .filter(c => selectedTeacherbot
-                      ? c.profile_key === `teacherbot-${selectedTeacherbot.id}`
-                      : c.profile_key === selectedProfile)
-                    .map((conv) => ({
-                      id: conv.id,
-                      title: conv.title || tl("Conversazione"),
-                      icon: <MessageSquare className="h-4 w-4" />,
-                      selected: conversationId === conv.id,
-                      onClick: () => loadConversation(conv.id),
-                    }))}
-              />
+        {!sidebarMode && !isTeacherPreview && !isMobile && (
+          <ConversationHistorySidebar
+            title={tl('Chatbot studente')}
+            subtitle={tl('Cronologia di tutte le interazioni')}
+            items={historyItems}
+            locale={historyLocale}
+            collapsed={historyCollapsed}
+            onCollapse={setHistoryCollapsed}
+            widthStorageKey="student-chat-history-width"
+            onCreate={startHistoryConversation}
+            createLabel={historyCreateLabel}
+            listAction={!!conversationsData?.length && (
+              <IconButton type="button" size="sm" surface="ghost" tone="danger" aria-label={tl('Elimina cronologia degli assistenti')} title={tl('Elimina cronologia degli assistenti')}
+                onClick={async () => {
+                  if (!window.confirm(tl('Eliminare tutte le conversazioni degli assistenti?'))) return
+                  await llmApi.deleteAllConversations(sessionId)
+                  await refetchConversations()
+                  if (selectedProfile && !activeSharedRoom) startHistoryConversation()
+                }}><Trash2 /></IconButton>
             )}
-          </div>
+          />
         )}
 
         <div
@@ -4060,11 +4062,9 @@ REGOLE IMPORTANTI:
                 : selectedTeacherbot ? (selectedTeacherbot.is_studentbot ? 'studentbots' : 'teacherbots')
                   : isDesktopSelection ? (librarySection === 'studentbots' ? 'studentbots' : 'teacherbots')
                     : 'tutor'
-            const openLibrary = async (section: 'teacherbots' | 'studentbots' | 'rag') => {
+            const openLibrary = (section: 'teacherbots' | 'studentbots' | 'rag') => {
               if (topTab === section && (isDesktopSelection || mainTab === 'rag')) return
-              await handleNewChat()
-              setMainTab('assistants')
-              setStudentbotEditorTarget(null)
+              returnToChatbotLibrary()
               setLibrarySection(section)
             }
             const tabs = [

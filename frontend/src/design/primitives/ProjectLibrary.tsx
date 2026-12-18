@@ -51,7 +51,7 @@ export function LibraryHeader({ section, title, subtitle, actions, onNew, newLab
           {actions}
           <FrameFullscreenToggle />
           {onNew && (
-            <Button type="button" tone="accent" surface="solid" density="roomy" onClick={onNew} disabled={newDisabled || newBusy}>
+            <Button type="button" data-tour="library-new" tone="accent" surface="solid" density="roomy" onClick={onNew} disabled={newDisabled || newBusy}>
               {newBusy ? <Loader2 className="animate-spin" /> : <Plus />} {newLabel}
             </Button>
           )}

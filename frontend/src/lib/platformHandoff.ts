@@ -18,6 +18,9 @@ export interface PlatformHandoff {
   needs_session?: boolean
   title: string
   brief: string
+  /** Editable draft and original CSV created by the teacher support chat. */
+  draft_id?: string
+  source_file_id?: string
   /** Existing text carried over verbatim (the script the chat just wrote, attached documents). */
   source?: string
   hints: { variant?: string; mode?: string; classes?: string[]; name?: string; kind?: 'voice' | 'music' }
@@ -86,3 +89,19 @@ export const TEACHER_ONLY_TARGETS = ['video_studio', 'audio_lab', 'live_interact
 
 export const isHandoffTarget = (tool: string): boolean =>
   (HANDOFF_TARGETS as readonly string[]).includes(tool) || (TEACHER_ONLY_TARGETS as readonly string[]).includes(tool)
+
+/**
+ * The card a chat handed to ``target`` most recently, if the user is still working on it: a later in-chat deck
+ * replaces a handed-off presentation. Used to turn «modificalo» into a revision of that card, not a new task.
+ */
+export function latestHandoff(
+  messages: { role: string; content: string; handoff?: PlatformHandoff }[], target: string,
+): PlatformHandoff | undefined {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i]
+    if (message.role !== 'assistant') continue
+    if (message.handoff?.target === target) return message.handoff
+    if (target === 'presentation' && message.content.includes('```presentation_document')) return undefined
+  }
+  return undefined
+}

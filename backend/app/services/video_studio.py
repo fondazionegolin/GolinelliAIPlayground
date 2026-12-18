@@ -3,20 +3,17 @@
 Visual consistency strategy
   1. The LLM "director" writes a *style bible* and a cast of entities (characters, objects, settings),
      each with one locked, detailed visual description reused verbatim in every prompt.
-  2. Each entity gets a reference sheet image (GPT image). Every shot keyframe is generated with the
-     sheets of the entities in that shot plus the previous keyframe as reference images, so the same
-     character / object keeps its look across framings.
+  2. Recurring entities get reference images. Keyframes share those references and a style anchor,
+     so individual frames can be generated concurrently without propagating drift.
   3. Each shot becomes a 5 s clip (animatic: slow camera move + narration caption, ffmpeg) and the
-     clips are concatenated. Admins can also select OpenRouter image-to-video models for step 3.
+     clips are concatenated. OpenRouter animations are reviewed before they enter the timeline.
 """
 import asyncio
 import base64
 import copy
 import hashlib
-import io
 import json
 import logging
-import textwrap
 import os
 import subprocess
 import tempfile
@@ -25,12 +22,10 @@ import uuid
 import httpx
 from typing import Any, Optional
 
-from sqlalchemy import select
-
-from app.services.model_roles import openai_image_model
+from app.services.model_roles import is_overridden, model_for, pair_for
 from app.core.config import settings
 from app.core.database import AsyncSessionLocal
-from app.core.pricing import USD_TO_EUR
+from app.core.pricing import PRICING_CATALOG, USD_TO_EUR, calculate_cost
 from app.models.user import User
 from app.models.video_project import VideoProject
 from app.services import background_jobs, voice_lab, voice_lab_billing
@@ -39,12 +34,14 @@ from app.services.json_extract import extract_json
 from app.services.llm_service import llm_service
 from app.services.storage_service import storage_service
 from app.services import openrouter
+from app.services.visual_comprehension import image_part
 
 logger = logging.getLogger(__name__)
 
 SHOT_SECONDS = 5
 MAX_SHOTS = 12          # shots the director writes
 MAX_TIMELINE = 40       # clips on the timeline (generated + uploaded)
+IMAGE_CONCURRENCY = 3
 TRANSITIONS = {  # ffmpeg xfade name -> Italian label ("none" = hard cut)
     "none": "Taglio netto", "fade": "Dissolvenza", "fadeblack": "Dissolvenza da nero", "fadewhite": "Dissolvenza da bianco",
     "wipeleft": "Tendina a sinistra", "wiperight": "Tendina a destra", "slideleft": "Scorrimento a sinistra",
@@ -92,13 +89,19 @@ Return ONLY a JSON object:
   "shots": [
     {{"n": 1, "title": "...",
       "narration": "voice-over text in {language}, 1-2 short sentences that fit {seconds} seconds",
-      "visual": "English. The STILL composition at the first frame: framing, what is where, which entities are present. No text/labels in the image.",
+      "framing": "English. Shot size + camera angle, e.g. 'extreme wide establishing shot, eye level', 'close-up, low angle', 'macro detail', 'top-down overhead', 'cutaway cross-section'.",
+      "visual": "English. The STILL composition at the first frame: what is where, foreground/background, which entities are present. No text/labels in the image.",
       "motion": "English. What moves during {seconds} seconds and how the camera moves. One simple action, no cuts.",
       "entities": ["e1"]}}
   ]
 }}
 Rules: exactly {n_shots} shots; at most 5 entities; keep the same entity ids across shots; one simple continuous action per shot;
-never put readable text in images; scientifically accurate; level: {level}."""
+make every first frame clearly distinguishable from the others: consecutive shots never share the same framing, and each shot changes
+at least one of shot size, camera angle, location or main subject (alternate wide / medium / close-up / detail views, inside / outside, scale changes);
+give every recurring subject one entity id and list it in every shot where it appears, including recurring locations;
+lock clothing, proportions, markings and object geometry unless the story explicitly requires a change.
+Prefer motion a short clip can animate reliably: one slow action or camera move, minimal occlusion and overlapping limbs,
+no cuts, morphing or simultaneous complex movements. Never put readable text in images; scientifically accurate; level: {level}."""
 
 
 def new_id() -> str:
@@ -126,17 +129,26 @@ async def generate_script(project: VideoProject) -> dict:
         language=_LANG.get(project.language, project.language),
         level="clear for secondary-school students",
     )
-    user = f"SOURCE MATERIAL:\n{project.source_text[:12000]}"
+    user = f"SOURCE MATERIAL:\n{(project.source_text or '')[:12000]}"
     if project.brief:
         user = f"DIRECTOR'S BRIEF (what to convey and how):\n{project.brief}\n\n{user}"
+    provider, model = pair_for("video.script")
     resp = await llm_service.generate(
         [{"role": "user", "content": user}],
         system_prompt=system,
+        provider=provider,
+        model=model,
         temperature=0.6,
         max_tokens=6000,
         allow_web_search=False,
     )
     data = extract_json(resp.content)
+    entities = [
+        {"id": str(e["id"]), "name": str(e.get("name", "")), "kind": str(e.get("kind", "object")),
+         "description": str(e.get("description", ""))}
+        for e in (data.get("entities") or []) if e.get("id")
+    ][:5]
+    known = {e["id"] for e in entities}
     shots = []
     for i, s in enumerate(data.get("shots") or [], start=1):
         shots.append({
@@ -144,24 +156,20 @@ async def generate_script(project: VideoProject) -> dict:
             "id": new_id(),
             "title": str(s.get("title") or f"Shot {i}"),
             "narration": str(s.get("narration") or ""),
+            "framing": str(s.get("framing") or ""),
             "visual": str(s.get("visual") or ""),
             "motion": str(s.get("motion") or ""),
-            "entities": [str(e) for e in (s.get("entities") or [])],
+            "entities": list(dict.fromkeys(str(e) for e in (s.get("entities") or []) if str(e) in known)),
             "status": "pending",
         })
     if not shots:
         raise ValueError("Lo script generato non contiene shot")
-    entities = [
-        {"id": str(e.get("id")), "name": str(e.get("name", "")), "kind": str(e.get("kind", "object")),
-         "description": str(e.get("description", ""))}
-        for e in (data.get("entities") or []) if e.get("id")
-    ]
     return {
         "title": str(data.get("title") or project.title),
         "logline": str(data.get("logline") or ""),
         "style_bible": str(data.get("style_bible") or ""),
         "entities": entities,
-        "shots": shots[:MAX_SHOTS],
+        "shots": shots[:n_shots],
     }
 
 
@@ -171,6 +179,7 @@ Write that single shot so it fits the story: same tone, language, visual style a
 (either may be missing) and must flow naturally from one to the other without repeating them.
 Return ONLY a JSON object:
 {{"title": "...", "narration": "voice-over in {language}, 1-2 short sentences that fit {seconds} seconds (empty string if the user wants no voice)",
+ "framing": "English. Shot size + camera angle, different from the neighbouring shots.",
  "visual": "English. The STILL composition at the first frame: framing, what is where, which cast members are present. No text/labels in the image.",
  "motion": "English. What moves during {seconds} seconds and how the camera moves. One simple action, no cuts.",
  "entities": ["ids of the existing cast members that appear"]}}
@@ -185,7 +194,7 @@ async def draft_shot(project: VideoProject, script: dict, prompt: str, position:
     def brief(sh: Optional[dict]) -> str:
         if not sh:
             return "(none)"
-        return f"{sh.get('title', '')} | narration: {sh.get('narration', '')} | visual: {sh.get('visual', '')}"
+        return f"{sh.get('title', '')} | narration: {sh.get('narration', '')} | framing: {sh.get('framing', '')} | visual: {sh.get('visual', '')}"
 
     context = (
         f"VIDEO: {script.get('title', project.title)}\nLOGLINE: {script.get('logline', '')}\nSTYLE BIBLE: {script.get('style_bible', '')}\n"
@@ -196,7 +205,9 @@ async def draft_shot(project: VideoProject, script: dict, prompt: str, position:
     )
     system = INSERT_SYSTEM.format(seconds=SHOT_SECONDS, language=_LANG.get(project.language, project.language),
                                   ids=", ".join(e["id"] for e in entities) or "(none)")
+    provider, model = pair_for("video.script")
     resp = await llm_service.generate([{"role": "user", "content": context}], system_prompt=system,
+                                      provider=provider, model=model,
                                       temperature=0.6, max_tokens=1200, allow_web_search=False)
     data = extract_json(resp.content)
     known = {e["id"] for e in entities}
@@ -205,20 +216,15 @@ async def draft_shot(project: VideoProject, script: dict, prompt: str, position:
         raise ValueError("Non sono riuscito a scrivere la clip: riprova con una descrizione più precisa")
     return {
         "id": new_id(), "n": 0, "title": str(data.get("title") or "Nuova clip")[:120],
-        "narration": str(data.get("narration") or ""), "visual": visual, "motion": str(data.get("motion") or ""),
+        "narration": str(data.get("narration") or ""), "framing": str(data.get("framing") or ""), "visual": visual, "motion": str(data.get("motion") or ""),
         "entities": [str(e) for e in (data.get("entities") or []) if str(e) in known], "status": "pending",
     }
 
 
-async def run_insert_clip(project_id: uuid.UUID, shot_id: str) -> None:
-    """Image, clip and voice for ONE new shot, then the final cut. Other clips are left untouched."""
-    await run_storyboard(project_id, [shot_id])
-    async with AsyncSessionLocal() as db:
-        project = await db.get(VideoProject, project_id)
-        if not project or project.status == "failed" or project.error:
-            return
-    await _save(project_id, lambda p, s: setattr(p, "status", "rendering"))
-    await run_render(project_id, [shot_id])
+async def run_insert_clip(project_id: uuid.UUID, shot_id: str, *, with_clip: bool = False) -> None:
+    """Image (and, if asked, clip + voice) for ONE new shot. Other clips are left untouched."""
+    if await run_storyboard(project_id, [shot_id]) and with_clip:
+        await run_render(project_id, [shot_id], assemble=False)
 
 
 # ── background runs ──────────────────────────────────────────────────────────
@@ -243,9 +249,12 @@ async def launch(project_id: uuid.UUID, coro_factory, *, owner: User, title: str
             await coro_factory(project_id)
         except asyncio.CancelledError:
             def stop(p, s):
-                p.status = "storyboard_ready" if any(x.get("keyframe_key") for x in s.get("shots", [])) else "script_ready"
+                p.status = "storyboard_ready" if any(x.get("keyframe_key") for x in s.get("shots", [])) else ("script_ready" if s.get("shots") else "draft")
                 p.phase_label, p.error = None, "Operazione annullata"
             await asyncio.shield(_save(project_id, stop))
+            raise
+        except Exception as exc:
+            await _save(project_id, lambda p, s: _failed(p, str(exc)))
             raise
         finally:
             _job_ctx.pop(project_id, None)
@@ -289,7 +298,7 @@ def reconcile_stale(project: VideoProject) -> bool:
 async def _save(project_id: uuid.UUID, mutate) -> None:
     """Re-load the project, apply mutate(project, script) to a fresh copy of the script and commit."""
     async with AsyncSessionLocal() as db:
-        project = await db.get(VideoProject, project_id)
+        project = await db.get(VideoProject, project_id, with_for_update=True)
         if not project:
             return
         script = copy.deepcopy(project.script or {})
@@ -310,7 +319,7 @@ async def _charge(project_id: uuid.UUID, provider: str, model: str, usd: float, 
     if usd <= 0:
         return
     async with AsyncSessionLocal() as db:
-        project = await db.get(VideoProject, project_id)
+        project = await db.get(VideoProject, project_id, with_for_update=True)
         if not project:
             return
         project.cost_usd = (project.cost_usd or 0) + usd
@@ -332,135 +341,230 @@ async def _get(key: str) -> bytes:
     return await asyncio.to_thread(storage_service.download_file, key)
 
 
-def image_cost_usd() -> float:
-    return IMAGE_COST_BY_QUALITY.get(settings.VIDEO_STUDIO_IMAGE_QUALITY, IMAGE_COST_EST_USD)
+def image_cost_usd(quality: str | None = None, *, model: str | None = None) -> float:
+    estimate = IMAGE_COST_BY_QUALITY.get(quality or settings.VIDEO_STUDIO_IMAGE_QUALITY, IMAGE_COST_EST_USD)
+    if model is None:
+        model = model_for("video.storyboard")
+    price = PRICING_CATALOG.get(model)
+    if price and price.per_image and is_overridden("video.storyboard"):
+        return max(estimate, price.input_price / USD_TO_EUR)
+    return estimate
 
 
-async def _gpt_image(prompt: str, size: str, refs: list[bytes], quality: Optional[str] = None) -> bytes:
-    """One image via OpenAI gpt-image. With references it uses images.edit (multi-image input)."""
+def _image_size(aspect: str, model: str, *, sheet: bool = False) -> str:
+    dims = ASPECTS.get(aspect, ASPECTS["16:9"])
+    if sheet:
+        return "1024x1024"
+    if model.startswith("gpt-image-2"):
+        return f"{dims['w']}x{dims['h']}"
+    return dims["image"]
+
+
+async def _gpt_image(model: str, prompt: str, size: str, refs: list[bytes], quality: Optional[str] = None) -> bytes:
+    """Generate JPEG directly, using the edit endpoint for reference-guided frames."""
     client = llm_service.openai_client
     if client is None:
         raise RuntimeError("OPENAI_API_KEY non configurata")
-    model = openai_image_model()
-    quality = quality or settings.VIDEO_STUDIO_IMAGE_QUALITY
+    options = dict(model=model, prompt=prompt, n=1, size=size,
+                   quality=quality or settings.VIDEO_STUDIO_IMAGE_QUALITY, output_format="jpeg", output_compression=92)
     if refs:
         files = [(f"ref{i}.jpg", data, "image/jpeg") for i, data in enumerate(refs[:8])]
-        resp = await client.images.edit(model=model, image=files, prompt=prompt, n=1, size=size, quality=quality)
+        if options["model"] in {"gpt-image-1", "gpt-image-1.5"}:
+            options["input_fidelity"] = "high"
+        resp = await client.images.edit(image=files, **options)
     else:
-        resp = await client.images.generate(model=model, prompt=prompt, n=1, size=size, quality=quality)
+        resp = await client.images.generate(**options)
     b64 = resp.data[0].b64_json
     if not b64:
         raise RuntimeError("Il modello immagine non ha restituito dati")
     return base64.b64decode(b64)
 
 
-def _jpeg(png: bytes) -> bytes:
-    from PIL import Image
-    with Image.open(io.BytesIO(png)) as im:
-        out = io.BytesIO()
-        im.convert("RGB").save(out, format="JPEG", quality=92)
-        return out.getvalue()
-
-
 def sheet_entities(script: dict) -> set[str]:
     """Reference sheets only pay off for entities that recur: single-use ones live in the shot prompt."""
     counts: dict[str, int] = {}
     for shot in script.get("shots", []):
-        for e in shot.get("entities", []):
+        for e in set(shot.get("entities", [])):
             counts[e] = counts.get(e, 0) + 1
     return {e for e, n in counts.items() if n >= 2}
 
 
-async def run_storyboard(project_id: uuid.UUID, only_shots: Optional[list[str]] = None) -> None:
-    """Reference sheets for recurring entities, then one keyframe per shot (sequential: each uses the previous)."""
+def storyboard_cost(script: dict, targets: list[dict]) -> float:
+    needed = {eid for sh in targets for eid in sh.get("entities", [])} & sheet_entities(script)
+    sheets = sum(e["id"] in needed and not e.get("sheet_key") for e in script.get("entities", []))
+    return len(targets) * image_cost_usd() + sheets * image_cost_usd("low")
+
+
+def render_cost(script: dict, targets: list[dict], voice_targets: list[dict],
+                durations: list[int], price_per_second: float) -> float:
+    render = script.get("render_settings") or {}
+    seconds = sum(render.get("duration") or openrouter.pick_duration(durations, estimate_clip_seconds(s.get("narration", "")))
+                  for s in targets) if price_per_second else 0
+    voice = script.get("voice") or {}
+    chars = sum(len(text) for s in voice_targets if (text := (s.get("narration") or "").strip())
+                and (not s.get("audio_key") or s.get("audio_sig") != voice_signature(voice["voice_id"], text))) if voice.get("voice_id") else 0
+    return seconds * price_per_second + (voice_lab_billing.quote("tts", characters=chars, model=settings.VIDEO_STUDIO_TTS_MODEL)["usd"] if chars else 0.0)
+
+
+def _failed(project: VideoProject, message: str) -> None:
+    project.status, project.phase_label, project.error = "failed", None, message
+
+
+async def _check_budget(project_id: uuid.UUID, cost_usd: float) -> None:
+    if cost_usd <= 0:
+        return
+    async with AsyncSessionLocal() as db:
+        project = await db.get(VideoProject, project_id)
+        owner = await db.get(User, project.owner_id)
+        if owner and owner.tenant_id and not await credit_service.check_availability(
+                db, owner.tenant_id, cost_usd * USD_TO_EUR, teacher_id=owner.id):
+            raise ValueError("Crediti insufficienti per completare il video")
+
+
+async def run_storyboard(project_id: uuid.UUID, only_shots: Optional[list[str]] = None, *, complete: bool = False) -> bool:
+    """Build recurring subject references and parallel keyframes anchored to one stable image."""
     async with AsyncSessionLocal() as db:
         project = await db.get(VideoProject, project_id)
         script = ensure_ids(copy.deepcopy(project.script))
         prefix = build_style_prefix(project)
-        size = ASPECTS.get(project.aspect, ASPECTS["16:9"])["image"]
-        base = f"video-studio/{project_id}"
+        aspect = project.aspect
+    base = f"video-studio/{project_id}"
+    shots = [s for s in script["shots"] if s.get("source") != "upload"]
+    targets = [s for s in shots if (s["id"] in only_shots if only_shots else not s.get("keyframe_key"))]
+    if not targets:
+        return True
+    image_model = model_for("video.storyboard")
+    sheet_usd = image_cost_usd("low", model=image_model)
+    frame_usd = image_cost_usd(model=image_model)
     entities = {e["id"]: e for e in script.get("entities", [])}
     recurring = sheet_entities(script)
-    unit = image_cost_usd()
-    try:
-        for ent in entities.values():
-            if ent.get("sheet_key") or ent["id"] not in recurring:
-                continue
-            await _save(project_id, lambda p, s, ent=ent: setattr(p, "phase_label", f"Scheda: {ent['name']}"))
-            kind_hint = (
-                "environment concept art, wide establishing view" if ent.get("kind") == "setting"
-                else "single subject on a plain neutral background, centered, full view, character/object reference sheet"
-            )
-            # Sheets are only references for the keyframes: low quality is enough and ~4x cheaper.
-            png = await _gpt_image(f"{prefix}. {kind_hint}. {ent['name']}: {ent['description']}. No text, no labels.", size, [], "low")
-            key = f"{base}/sheet_{ent['id']}.jpg"
-            await _put(key, _jpeg(png), "image/jpeg")
-            await _charge(project_id, "openai", openai_image_model(), IMAGE_COST_BY_QUALITY["low"], {"step": "sheet"})
-            ver = int(time.time())
+    needed = {eid for sh in targets for eid in sh.get("entities", [])}
+    sheets = [e for eid, e in entities.items() if eid in recurring and eid in needed and not e.get("sheet_key")]
+    total = len(sheets) + len(targets)
+    completed = 0
+    slots = asyncio.Semaphore(IMAGE_CONCURRENCY)
+    phase_lock = asyncio.Lock()
 
-            def apply(p, s, ent=ent, key=key, ver=ver):
+    async def progress(label: str) -> None:
+        nonlocal completed
+        async with phase_lock:
+            completed += 1
+            ceiling = 0.55 if complete else 0.98
+            await _phase(project_id, f"{label} · {completed}/{total}", ceiling * completed / total)
+
+    async def generate_sheet(ent: dict) -> None:
+        async with slots:
+            hint = (
+                "environment concept art, wide establishing view" if ent.get("kind") == "setting" else
+                "one isolated subject, one full view on a plain neutral background"
+            )
+            image = await _gpt_image(image_model, f"{prefix}. {hint}. {ent['name']}: {ent['description']}. No text or labels.",
+                                     _image_size(aspect, image_model, sheet=True), [], "low")
+            key = f"{base}/sheet_{ent['id']}.jpg"
+            await _put(key, image, "image/jpeg")
+            await _charge(project_id, "openai", image_model, sheet_usd, {"step": "sheet"})
+            ent.update(sheet_key=key, sheet_ver=int(time.time()))
+
+            def apply(p, s):
                 for e in s.get("entities", []):
                     if e["id"] == ent["id"]:
-                        e["sheet_key"], e["sheet_ver"] = key, ver
+                        e.update(sheet_key=key, sheet_ver=ent["sheet_ver"])
             await _save(project_id, apply)
-            ent["sheet_key"] = key
+            await progress("Riferimenti visivi")
 
-        prev_key: Optional[str] = None
-        shots = [s for s in script.get("shots", [])]
-        total = len(shots)
-        for idx, shot in enumerate(shots, start=1):
-            sid = shot["id"]
-            if shot.get("source") == "upload":
-                prev_key = shot.get("keyframe_key") or prev_key
-                continue
-            if only_shots and sid not in only_shots:
-                prev_key = shot.get("keyframe_key") or prev_key
-                continue
-            if shot.get("keyframe_key") and not only_shots:
-                prev_key = shot["keyframe_key"]
-                continue
-            await _phase(project_id, f"Immagine {idx}/{total}", 0.1 + 0.88 * (idx - 1) / max(total, 1))
-            ref_keys = [entities[e]["sheet_key"] for e in shot.get("entities", []) if e in entities and entities[e].get("sheet_key")]
-            if prev_key:
-                ref_keys.append(prev_key)
-            refs = [await _get(k) for k in ref_keys]
-            cast = "; ".join(
-                f"{entities[e]['name']}: {entities[e]['description']}" for e in shot.get("entities", []) if e in entities
-            )
-            prompt = (
-                f"{prefix}. {shot['visual']}. Cast (keep their exact appearance from the reference images): {cast}. "
-                "Keep the same visual style, palette and character designs as the reference images. "
-                "Keep the key subject in the central area of the frame. No text or labels."
-            )
-            png = await _gpt_image(prompt, size, refs)
-            key = f"{base}/key_{sid}.jpg"
-            await _put(key, _jpeg(png), "image/jpeg")
-            await _charge(project_id, "openai", openai_image_model(), unit, {"step": "keyframe"})
-            prev_key = key
-            ver = int(time.time())
+    order = [s["id"] for s in shots]
 
-            def apply_shot(p, s, sid=sid, key=key, ver=ver):
-                for sh in s.get("shots", []):
-                    if sh["id"] == sid:
-                        sh.update(keyframe_key=key, keyframe_ver=ver, status="keyframe", error=None)
-                        for stale in ("video_key", "video_ver", "clip_dur", "trim_in", "trim_out"):
-                            sh.pop(stale, None)  # the clip is stale once the image changes
-            await _save(project_id, apply_shot)
+    def neighbours(shot: dict) -> str:
+        i = order.index(shot["id"])
+        near = [shots[j] for j in (i - 1, i + 1) if 0 <= j < len(shots)]
+        return "\n".join(f"- {(n.get('framing') or '').strip()} {n.get('visual', '')[:240]}".strip() for n in near)
 
-        def done(p, s):
-            p.status, p.phase_label, p.error = "storyboard_ready", None, None
-            p.final_key = None
-        await _save(project_id, done)
-    except Exception as exc:  # noqa: BLE001
+    async def generate_frame(shot: dict, anchor: Optional[bytes], references: dict[str, bytes]) -> bytes:
+        async with slots:
+            cast = [entities[e] for e in dict.fromkeys(shot.get("entities", [])) if e in entities]
+            referenced = [e for e in cast if e["id"] in references][:7]
+            refs = [references[e["id"]] for e in referenced]
+            subject_map = ", ".join(f"image {i}: {e['name']}" for i, e in enumerate(referenced, start=1))
+            descriptions = "\n".join(f"{e['name']}: {e['description']}" for e in cast)
+            framing = (shot.get("framing") or "").strip()
+            prompt = f"{prefix}\n"
+            if framing:
+                prompt += f"Camera framing (mandatory): {framing}\n"
+            prompt += f"Composition: {shot['visual']}\nLocked subject designs:\n{descriptions}"
+            if subject_map:
+                prompt += (f"\nReference identities ({subject_map}). Match exact faces, clothes, proportions, markings and materials, "
+                           "but pose and place them as this shot requires: the reference sheets are not a layout.")
+            if anchor:
+                refs.append(anchor)
+                prompt += (
+                    "\nThe last reference is ONLY a style sample (palette, line work, lighting, rendering). Do NOT copy its "
+                    "composition, camera distance, angle, background layout or subject placement."
+                )
+            near = neighbours(shot)
+            if near:
+                prompt += f"\nThis frame must look clearly different from the neighbouring shots:\n{near}"
+            prompt += "\nOne clean frame. Keep important details away from the edges. No text, labels, borders or duplicated subjects."
+            for attempt in range(2):
+                image = await _gpt_image(image_model, prompt, _image_size(aspect, image_model), refs)
+                await _charge(project_id, "openai", image_model, frame_usd, {"step": "keyframe"})
+                issue = await _review_visual(
+                    project_id, [image, *refs], "keyframe_review",
+                    "The first image is a new shot. Subsequent images are references for subject identity or film style. "
+                    "Flag only conspicuous defects: malformed anatomy or objects, unintended duplicates, garbled text, substantial "
+                    "changes in recurring subject identity or visual style, or a frame that nearly repeats the composition and "
+                    "camera distance of the last reference instead of the requested framing. Different composition or pose is intentional. "
+                    f"Expected framing: {shot.get('framing') or 'any'}. Expected scene: {shot['visual']}",
+                )
+                if not issue:
+                    break
+                if attempt:
+                    raise ValueError(f"Immagine «{shot['title']}» da rivedere: {issue}")
+                await _check_budget(project_id, image_cost_usd())
+                prompt += f"\nFix this specific visual defect spotted by the reviewer: {issue}"
+            key = f"{base}/key_{shot['id']}.jpg"
+            await _put(key, image, "image/jpeg")
+
+            def apply(p, s):
+                for sh in s["shots"]:
+                    if sh["id"] == shot["id"]:
+                        sh.update(keyframe_key=key, keyframe_ver=int(time.time()), status="keyframe", error=None)
+                        for stale in ("video_key", "video_ver", "clip_dur", "trim_in", "trim_out",
+                                      "openrouter_job_id", "review_note", "clip_engine"):
+                            sh.pop(stale, None)
+                p.final_key = None
+            await _save(project_id, apply)
+            await progress("Immagini")
+            return image
+
+    async def finish_batch(*coroutines) -> None:
+        # Keep successful siblings when one provider call fails, so a retry only fills the gaps.
+        results = await asyncio.gather(*coroutines, return_exceptions=True)
+        for result in results:
+            if isinstance(result, BaseException):
+                raise result
+
+    try:
+        if sheets:
+            await _phase(project_id, f"Riferimenti visivi · 0/{total}", 0.04 if complete else 0.01)
+            await finish_batch(*(generate_sheet(e) for e in sheets))
+        reference_entities = [e for eid, e in entities.items() if eid in needed and e.get("sheet_key")]
+        reference_data = await asyncio.gather(*(_get(e["sheet_key"]) for e in reference_entities))
+        references = {e["id"]: data for e, data in zip(reference_entities, reference_data)}
+        target_ids = {s["id"] for s in targets}
+        anchor_key = next((s["keyframe_key"] for s in shots if s["id"] not in target_ids and s.get("keyframe_key")), None)
+        if anchor_key:
+            anchor = await _get(anchor_key)
+        else:
+            await _phase(project_id, "Prima immagine", None)
+            anchor = await generate_frame(targets.pop(0), None, references)
+        await finish_batch(*(generate_frame(s, anchor, references) for s in targets))
+        next_status = "rendering" if complete else "storyboard_ready"
+        await _save(project_id, lambda p, s: (setattr(p, "status", next_status), setattr(p, "phase_label", None), setattr(p, "error", None)))
+        return True
+    except Exception as exc:
         logger.exception("video studio storyboard failed")
-        msg = str(exc) or exc.__class__.__name__
-
-        def fail(p, s):
-            p.status, p.phase_label, p.error = "failed", None, msg
-        await _save(project_id, fail)
-
-
-FONT_PATH = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+        await _save(project_id, lambda p, s: _failed(p, str(exc) or exc.__class__.__name__))
+        return False
 
 
 def _ffmpeg(cmd: list[str], timeout: int = 300) -> None:
@@ -485,23 +589,22 @@ def _probe(data: bytes) -> tuple[float, bool]:
     return duration, has_audio
 
 
-def _clip_from_image(image: bytes, caption: str, width: int, height: int, zoom_in: bool, seconds: int) -> bytes:
-    """Fallback clip: slow zoom (Ken Burns) on the keyframe plus the narration as a caption."""
-    frames = seconds * 25
+def _clip_from_image(image: bytes, width: int, height: int, zoom_in: bool, seconds: float) -> bytes:
+    """Render a slow, eased camera move at higher sampling resolution to reduce jitter."""
+    frames = max(2, round(seconds * 25))
     with tempfile.TemporaryDirectory() as tmp:
         img = os.path.join(tmp, "in.jpg")
         out = os.path.join(tmp, "out.mp4")
         with open(img, "wb") as fh:
             fh.write(image)
-        zoom = (
-            "min(zoom+0.0007,1.18)" if zoom_in else "if(eq(on,0),1.18,max(zoom-0.0007,1.0))"
-        )
+        direction = "-" if zoom_in else "+"
+        zoom = f"1.035{direction}0.035*cos(PI*on/{frames - 1})"
         vf = (
-            f"scale={width * 2}:{height * 2}:force_original_aspect_ratio=increase,crop={width * 2}:{height * 2},"
+            f"scale={width * 3}:{height * 3}:force_original_aspect_ratio=increase:flags=lanczos,crop={width * 3}:{height * 3},"
             f"zoompan=z='{zoom}':d={frames}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s={width}x{height}:fps=25"
         )
-        cmd = ["ffmpeg", "-y", "-loop", "1", "-i", img, "-vf", vf, "-t", str(seconds), "-r", "25",
-               "-c:v", "libx264", "-preset", "fast", "-crf", "21", "-pix_fmt", "yuv420p", "-an", out]
+        cmd = ["ffmpeg", "-y", "-i", img, "-vf", vf, "-frames:v", str(frames),
+               "-c:v", "libx264", "-preset", "fast", "-crf", "18", "-pix_fmt", "yuv420p", "-an", out]
         _ffmpeg(cmd)
         with open(out, "rb") as fh:
             return fh.read()
@@ -511,6 +614,67 @@ def estimate_clip_seconds(narration: str) -> float:
     return max(1.0, len((narration or "").strip()) / VOICE_CHARS_PER_SECOND + 0.6)
 
 
+def _review_frames(clip: bytes) -> list[bytes]:
+    """Decode the clip, taking four samples spread across its duration."""
+    length, _ = _probe(clip)
+    if not 0.3 <= length <= 65:
+        raise ValueError("Durata della clip non valida")
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "clip.mp4")
+        with open(path, "wb") as fh:
+            fh.write(clip)
+        _ffmpeg(["ffmpeg", "-v", "error", "-xerror", "-i", path, "-map", "0:v:0",
+                 "-vf", f"fps={4 / length:.6f},scale=512:512:force_original_aspect_ratio=decrease",
+                 "-an", os.path.join(tmp, "frame-%02d.jpg")], timeout=60)
+        frames = sorted(name for name in os.listdir(tmp) if name.startswith("frame-"))
+        if len(frames) < 3:
+            raise ValueError("Fotogrammi insufficienti per la revisione")
+        samples = []
+        for name in frames[:4]:
+            with open(os.path.join(tmp, name), "rb") as fh:
+                samples.append(fh.read())
+        return samples
+
+
+async def _review_visual(project_id: uuid.UUID, frames: list[bytes], step: str, prompt: str) -> Optional[str]:
+    provider, model = pair_for("video.review")
+    if provider == "anthropic" and not llm_service.anthropic_client:
+        provider, model = "openai", "gpt-4.1-mini"
+    content = [{"type": "text", "text": prompt}]
+    for frame in frames:
+        content.append(image_part(provider, f"data:image/jpeg;base64,{base64.b64encode(frame).decode()}"))
+    async with asyncio.timeout(45):
+        response = await llm_service.generate(
+            [{"role": "user", "content": content}], provider=provider, model=model,
+            system_prompt='Review visuals. Return JSON only: {"ok": true or false, "issue": "short reason in Italian when false"}.',
+            temperature=0, max_tokens=500, allow_web_search=False,
+        )
+    cost = calculate_cost(response.provider, response.model, response.prompt_tokens, response.completion_tokens)
+    await _charge(project_id, response.provider, response.model, cost / USD_TO_EUR, {"step": step})
+    verdict = extract_json(response.content)
+    if not isinstance(verdict.get("ok"), bool):
+        raise ValueError("Il revisore non ha restituito un esito valido.")
+    if verdict["ok"]:
+        return None
+    return str(verdict.get("issue") or "La revisione ha rilevato artefatti visivi.")[:250]
+
+
+async def review_clip(project_id: uuid.UUID, clip: bytes, image: bytes, shot: dict) -> Optional[str]:
+    """Return a review note for unusable motion or material deviations from the source image."""
+    try:
+        frames = await asyncio.to_thread(_review_frames, clip)
+    except (ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+        logger.info("Unreadable generated clip for %s: %s", project_id, exc)
+        return "La clip generata presenta problemi di riproduzione."
+    return await _review_visual(
+        project_id, [image, *frames], "clip_review",
+        "The first image is the approved source frame. The other images are successive frames of one clip. "
+        "Flag only material defects: warped anatomy or geometry, shape or identity drift, duplicated subjects, "
+        "abrupt changes in background or palette, stray text, severe blur, tearing or corrupted frames. "
+        "Intentional motion and camera angle changes are acceptable. Expected motion: " + str(shot.get("motion", ""))[:1000],
+    )
+
+
 async def _render_settings(project_id: uuid.UUID) -> tuple[dict, str, dict]:
     async with AsyncSessionLocal() as db:
         project = await db.get(VideoProject, project_id)
@@ -518,7 +682,7 @@ async def _render_settings(project_id: uuid.UUID) -> tuple[dict, str, dict]:
         return script.get("render_settings") or {"provider": "local"}, project.aspect, ensure_ids(copy.deepcopy(script))
 
 
-async def run_clips(project_id: uuid.UUID, only_ids: Optional[list[str]] = None) -> list[str]:
+async def run_clips(project_id: uuid.UUID, only_ids: Optional[list[str]] = None, *, complete: bool = False) -> list[str]:
     """One clip per generated shot from its keyframe. Returns the failure messages."""
     settings_, aspect, script = await _render_settings(project_id)
     dims = ASPECTS.get(aspect, ASPECTS["16:9"])
@@ -539,10 +703,13 @@ async def run_clips(project_id: uuid.UUID, only_ids: Optional[list[str]] = None)
     for k, shot in enumerate(shots):
         sid = shot["id"]
         pos = [s["id"] for s in script["shots"]].index(sid) + 1
-        await _phase(project_id, f"Clip {k + 1}/{len(shots)}", 0.03 + 0.67 * k / max(len(shots), 1))
+        label = f"Clip {k + 1}/{len(shots)}"
+        progress = (0.56 if complete else 0.03) + (0.14 if complete else 0.67) * k / len(shots)
+        await _phase(project_id, label, progress)
         try:
             image = await _get(shot["keyframe_key"])
             usd = 0.0
+            review_note = None
             if settings_["provider"] == "openrouter":
                 duration = settings_.get("duration") or openrouter.pick_duration(
                     model_info["supported_durations"], estimate_clip_seconds(shot.get("narration", "")))
@@ -551,7 +718,14 @@ async def run_clips(project_id: uuid.UUID, only_ids: Optional[list[str]] = None)
                     if not job_id:
                         job_id = await openrouter.submit_video(
                             client, model=settings_["model"],
-                            prompt=f"{script.get('style_bible', '')}\n{shot.get('visual', '')}\nMotion: {shot.get('motion', '')}",
+                            prompt=(
+                                f"{script.get('style_bible', '')}\n{shot.get('visual', '')}\n"
+                                f"Action and camera: {shot.get('motion', '') or 'gentle natural movement of the main subject'}\n"
+                                "Use the supplied image as the first frame and lock its character identities, anatomy, clothing, "
+                                "objects, palette and lighting. Animate the described action clearly and continuously for the whole "
+                                "clip: real subject motion, not a still image with a slight zoom. Avoid morphing, flickering, "
+                                "extra limbs, new subjects, added text and cuts."
+                            ),
                             image=image, duration=duration, aspect_ratio=aspect,
                             resolution=settings_.get("resolution"),
                             # Voice-over comes from ElevenLabs: do not pay for model-generated audio when optional.
@@ -559,20 +733,31 @@ async def run_clips(project_id: uuid.UUID, only_ids: Optional[list[str]] = None)
                         )
                         await _save(project_id, lambda p, s, sid=sid, job_id=job_id: _patch_shot(s, sid, openrouter_job_id=job_id))
                     clip, usd = await openrouter.wait_video(client, job_id)
+                await _phase(project_id, f"Revisione video · {label}", progress)
+                # The reviewer only flags: the user decides whether to keep, regenerate or switch model.
+                review_note = await review_clip(project_id, clip, image, shot)
+                engine = {"provider": "openrouter", "model": settings_["model"], "label": model_info.get("name") or settings_["model"],
+                          "duration": duration, "resolution": settings_.get("resolution")}
             else:
-                clip = await asyncio.to_thread(
-                    _clip_from_image, image, shot.get("narration", ""), dims["w"], dims["h"], pos % 2 == 1, SHOT_SECONDS)
+                seconds = max(SHOT_SECONDS, estimate_clip_seconds(shot.get("narration", ""))) if script.get("voice") else SHOT_SECONDS
+                clip = await asyncio.to_thread(_clip_from_image, image, dims["w"], dims["h"], pos % 2 == 1, seconds)
+                engine = {"provider": "local", "label": "Movimento di camera"}
             length, _ = await asyncio.to_thread(_probe, clip)
             key = f"{base}/shot_{sid}.mp4"
             await _put(key, clip, "video/mp4")
             await _charge(project_id, "openrouter" if usd else "local", settings_.get("model") or "animatic", usd, {"step": "clip"})
             ver = int(time.time())
 
-            def ok(p, s, sid=sid, key=key, ver=ver, length=round(length, 2)):
+            def ok(p, s, sid=sid, key=key, ver=ver, length=round(length, 2), review_note=review_note, engine=engine):
+                p.final_key = None
                 for sh in s.get("shots", []):
                     if sh["id"] == sid:
                         sh.update(video_key=key, video_ver=ver, status="video", error=None,
-                                  clip_dur=length, trim_in=0.0, trim_out=length)
+                                  clip_dur=length, trim_in=0.0, trim_out=length, clip_engine=engine)
+                        if review_note:
+                            sh["review_note"] = review_note
+                        else:
+                            sh.pop("review_note", None)
                         sh.pop("openrouter_job_id", None)
             await _save(project_id, ok)
         except Exception as exc:  # noqa: BLE001
@@ -589,14 +774,16 @@ async def run_clips(project_id: uuid.UUID, only_ids: Optional[list[str]] = None)
     return failures
 
 
-def voice_signature(voice_id: str, text: str) -> str:
-    return hashlib.sha1(f"{voice_id}|{settings.VIDEO_STUDIO_TTS_MODEL}|{text.strip()}".encode()).hexdigest()[:16]
+def voice_signature(voice_id: str, text: str, *, model: str | None = None) -> str:
+    return hashlib.sha1(f"{voice_id}|{model or settings.VIDEO_STUDIO_TTS_MODEL}|{text.strip()}".encode()).hexdigest()[:16]
 
 
-async def tts(text: str, voice_id: str, language: str) -> bytes:
-    body: dict[str, Any] = {"text": text.strip(), "model_id": settings.VIDEO_STUDIO_TTS_MODEL,
-                            "voice_settings": {"stability": 0.5, "similarity_boost": 0.75, "use_speaker_boost": True}}
-    if any(tag in settings.VIDEO_STUDIO_TTS_MODEL for tag in ("v2_5", "v3")):
+async def tts(text: str, voice_id: str, language: str, *, model: str) -> bytes:
+    body: dict[str, Any] = {"text": text.strip(), "model_id": model,
+                            "voice_settings": {"stability": 0.5, "similarity_boost": 0.75}}
+    if model != "eleven_v3":
+        body["voice_settings"]["use_speaker_boost"] = True
+    if any(tag in model for tag in ("v2_5", "v3")):
         body["language_code"] = language
     resp = await voice_lab.request("POST", f"/v1/text-to-speech/{voice_lab.identifier(voice_id)}",
                                    params={"output_format": "mp3_44100_128"}, json=body)
@@ -619,6 +806,7 @@ async def run_voice(project_id: uuid.UUID, only_ids: Optional[list[str]] = None)
             await _save(project_id, strip)
         return []
     failures: list[str] = []
+    model = settings.VIDEO_STUDIO_TTS_MODEL
     all_shots = script.get("shots", [])
     for i, shot in enumerate(all_shots, start=1):
         text = (shot.get("narration") or "").strip()
@@ -630,17 +818,17 @@ async def run_voice(project_id: uuid.UUID, only_ids: Optional[list[str]] = None)
                 await _save(project_id, lambda p, s, sid=sid: [sh.pop(k, None) for sh in s["shots"] if sh["id"] == sid
                                                               for k in ("audio_key", "audio_ver", "audio_dur", "audio_sig")])
             continue
-        sig = voice_signature(voice["voice_id"], text)
+        sig = voice_signature(voice["voice_id"], text, model=model)
         if shot.get("audio_key") and shot.get("audio_sig") == sig:
             continue
         await _phase(project_id, f"Voce {i}/{len(all_shots)}", 0.7 + 0.2 * (i - 1) / max(len(all_shots), 1))
         try:
-            audio = await tts(text, voice["voice_id"], language)
+            audio = await tts(text, voice["voice_id"], language, model=model)
             length, _ = await asyncio.to_thread(_probe, audio)
             key = f"video-studio/{project_id}/voice_{sid}.mp3"
             await _put(key, audio, "audio/mpeg")
-            quote = voice_lab_billing.quote("tts", characters=len(text), model=settings.VIDEO_STUDIO_TTS_MODEL)
-            await _charge(project_id, "elevenlabs", settings.VIDEO_STUDIO_TTS_MODEL, quote["usd"], {"step": "voice", "characters": len(text)})
+            quote = voice_lab_billing.quote("tts", characters=len(text), model=model)
+            await _charge(project_id, "elevenlabs", model, quote["usd"], {"step": "voice", "characters": len(text)})
             ver = int(time.time())
             await _save(project_id, lambda p, s, sid=sid, key=key, ver=ver, length=round(length, 2), sig=sig:
                         _patch_shot(s, sid, audio_key=key, audio_ver=ver, audio_dur=length, audio_sig=sig, audio_in=0.0, audio_out=length))
@@ -821,20 +1009,61 @@ async def run_assemble(project_id: uuid.UUID) -> None:
         await _save(project_id, fail)
 
 
-async def run_render(project_id: uuid.UUID, only_ids: Optional[list[str]] = None) -> None:
-    """Clips -> voice-over -> final cut. Stops before the cut if any clip or voice line failed."""
+async def run_render(project_id: uuid.UUID, only_ids: Optional[list[str]] = None, *, complete: bool = False,
+                     assemble: bool = True) -> None:
+    """Clips -> voice-over -> (optionally) final cut. Stops before the cut if any clip or voice line failed.
+
+    Clip-by-clip generation passes assemble=False: the user previews the clip on the timeline and exports later.
+    """
     failures: list[str] = []
     try:
-        failures += await run_clips(project_id, only_ids)
+        failures += await run_clips(project_id, only_ids, complete=complete)
         failures += await run_voice(project_id, only_ids)
     except Exception as exc:  # noqa: BLE001
         logger.exception("video studio render failed")
         failures.append(str(exc))
+    if failures or not assemble:
+        msg = "; ".join(failures)[:900] or None
+        await _save(project_id, lambda p, s: (setattr(p, "status", "storyboard_ready"), setattr(p, "error", msg), setattr(p, "phase_label", None)))
+        return
+    await run_assemble(project_id)
+
+
+async def run_export(project_id: uuid.UUID) -> None:
+    """Missing voice-over lines, then the final cut of the timeline as it is."""
+    failures = await run_voice(project_id)
     if failures:
         msg = "; ".join(failures)[:900]
         await _save(project_id, lambda p, s: (setattr(p, "status", "storyboard_ready"), setattr(p, "error", msg), setattr(p, "phase_label", None)))
         return
     await run_assemble(project_id)
+
+
+async def run_complete(project_id: uuid.UUID, *, screenplay_options: Optional[dict], durations: list[int], price_per_second: float) -> None:
+    """Write or resume the screenplay, then generate missing assets and export in the same job."""
+    if screenplay_options is not None:
+        await _phase(project_id, "Scrivo la sceneggiatura", 0.02)
+        async with AsyncSessionLocal() as db:
+            project = await db.get(VideoProject, project_id)
+        screenplay = await generate_script(project)
+
+        def apply(p, script):
+            script.clear()
+            script.update(screenplay, **screenplay_options)
+            if p.title in ("Nuovo video", ""):
+                p.title = screenplay["title"][:200]
+            p.status, p.final_key = "storyboarding", None
+        await _save(project_id, apply)
+    async with AsyncSessionLocal() as db:
+        project = await db.get(VideoProject, project_id)
+        script = project.script
+        shots = script["shots"]
+        missing_images = [s for s in shots if s.get("source") != "upload" and not s.get("keyframe_key")]
+        missing_clips = [s for s in shots if s.get("source") != "upload" and not s.get("video_key")]
+        cost = storyboard_cost(script, missing_images) + render_cost(script, missing_clips, shots, durations, price_per_second)
+    await _check_budget(project_id, cost)
+    if await run_storyboard(project_id, complete=True):
+        await run_render(project_id, complete=True)
 
 
 def normalise_upload(data: bytes) -> tuple[bytes, bytes, float]:

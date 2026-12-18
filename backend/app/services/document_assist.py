@@ -16,6 +16,8 @@ from typing import Any, Awaitable, Callable, Optional
 import nh3
 from bs4 import BeautifulSoup
 
+from app.services import check_exercises, python_exercises, workbook_plan
+
 logger = logging.getLogger(__name__)
 
 # Size of one chunk sent to the model (characters of HTML / text, after image protection).
@@ -32,7 +34,7 @@ _DOC_TAGS = {
     "table", "thead", "tbody", "tfoot", "tr", "th", "td", "colgroup", "col", "div",
 }
 _DOC_ATTRIBUTES = {
-    "*": {"style", "class", "data-type", "data-latex", "data-page-break", "data-callout"},
+    "*": {"style", "class", "data-type", "data-latex", "data-page-break", "data-callout", "data-part", "data-check"},
     "a": {"href", "title", "target"},
     "img": {"src", "alt", "title", "width", "height"},
     "td": {"colspan", "rowspan", "colwidth"},
@@ -437,6 +439,15 @@ def _context_block(context: dict) -> str:
     selection = str(context.get("selection") or "")[:6000]
     if selection.strip():
         parts.append(f"TESTO SELEZIONATO:\n{selection}")
+    kinds = context.get("exercises") if isinstance(context.get("exercises"), dict) else {}
+    python_count, checked_count = int(_num(kinds.get("python"), 0, 999) or 0), int(_num(kinds.get("checked"), 0, 999) or 0)
+    if python_count or checked_count:
+        parts.append(
+            f"ESERCIZI GIÀ NEL DOCUMENTO: {python_count} celle Python eseguibili, {checked_count} esercizi verificati in pagina "
+            "(nel testo sopra vedi solo le consegne). Ogni nuovo esercizio va scritto nello stesso modo: consegna nel box "
+            "«Esercizio N · …» SUBITO SEGUITA dal suo blocco (python-exercise o check-exercise), mai solo testo. "
+            "Continua la numerazione degli esercizi esistenti."
+        )
     return "\n\n".join(parts)
 
 
@@ -498,9 +509,13 @@ async def write_text(
         f"INTERPRETAZIONE CONFERMATA: {understanding}\n\n{brief}"
     )
 
-    async def call(prompt: str, max_words: int, system: str = WRITE_SYSTEM_PROMPT, temperature: float = 0.6) -> str:
-        # Rich markup (code, formulas, coloured spans, boxes) costs tokens that are not words.
-        max_tokens = min(16000, int(max_words * 3.2) + 800)
+    python_doc, workbook = exercise_mode(instruction, context)
+    exercise_rules = check_exercises.exercise_rules(f"{instruction}{' python' if python_doc else ''}") if workbook else ""
+    default_system = WRITE_SYSTEM_PROMPT + ("\n\n" + exercise_rules if exercise_rules else "")
+
+    async def call(prompt: str, max_words: int, system: str = default_system, temperature: float = 0.6) -> str:
+        # Rich markup (code, formulas, coloured spans, boxes) costs tokens that are not words; runnable exercises even more.
+        max_tokens = min(16000, int(max_words * (4.5 if workbook else 3.2)) + 800)
         response = await generate(
             messages=[{"role": "user", "content": prompt}],
             system_prompt=system,
@@ -573,6 +588,8 @@ async def write_text(
         result.steps.append("Scrivo la bozza usando titolo, struttura e testo circostante")
         html = await call(header, target)
 
+    if workbook:
+        html = await repair_written_exercises(generate, check_exercises.repair_specs(html), result, provider, model)
     words = plain_words(html)
     # Length check: an "expand"/"draft"/"continue" that came back far too short is extended once.
     if not previous_draft.strip() and spec["task"] in {"expand", "continue", "draft", "insert"} and words < target * 0.6 and 80 <= target <= 2500:
@@ -583,9 +600,54 @@ async def write_text(
             target,
         )
         words = plain_words(html)
+    if workbook:
+        html = check_exercises.repair_specs(html)
     result.html = html
     result.words = words
     return result
+
+
+# Asking for exercises, even with a typo («eservizi», «esrcizi»), or for a quiz / a check of what was learnt.
+_ASKS_EXERCISES = re.compile(r"\bes\w{0,3}[cs]?izi\w*|\bquiz\w*|\bexercis\w*|\bcruciverba\b|\bimpiccato\b|\bsudoku\b|\bscacch\w*", re.I)
+
+
+def exercise_mode(instruction: str, context: dict) -> tuple[bool, bool]:
+    """(python cells, checked exercises) for a Document Builder write.
+
+    The document already holding exercises (`context.exercises`, counted by the editor), a workbook title or a request that
+    asks for exercises all switch the exercise rules on: the writer then builds real checked blocks, never plain text."""
+    kinds = context.get("exercises") if isinstance(context.get("exercises"), dict) else {}
+    title = str(context.get("title") or "")
+    signal = f"{title}\n{instruction}"
+    context_text = json.dumps(context, ensure_ascii=False)
+    python_doc = (bool(kinds.get("python")) or "python-exercise" in context_text or python_exercises.is_python_workbook(signal)
+                  or (bool(_ASKS_EXERCISES.search(instruction)) and bool(re.search(r"\b(?:python|coding|programm\w*)\b", signal, re.I))))
+    checked_doc = (python_doc or bool(kinds.get("checked")) or "check-exercise" in context_text
+                   or check_exercises.is_workbook(signal) or bool(_ASKS_EXERCISES.search(instruction)))
+    return python_doc, checked_doc
+
+
+async def repair_written_exercises(generate: GenerateFn, html: str, result: "WriteResult", provider: Optional[str], model: Optional[str]) -> str:
+    """Keys the writer got wrong (chess lines, equations…) get one correction pass, like the workbook generation."""
+    broken = check_exercises.broken_specs(html)
+    if not broken:
+        return html
+    listing = "\n\n".join(f"ESERCIZIO {i}\nCONSEGNA: {task}\nJSON: {spec}\nPROBLEMI: {'; '.join(issues)}"
+                           for i, (task, spec, issues) in enumerate(broken, 1))
+    try:
+        response = await generate(
+            messages=[{"role": "user", "content": listing}], system_prompt=check_exercises.REPAIR_PROMPT,
+            provider=provider, model=model, temperature=0.2, max_tokens=4000, allow_web_search=False,
+        )
+        result.add(response)
+        result.steps.append(f"Controllo le soluzioni di {len(broken)} esercizi e le correggo")
+        raw = strip_code_fence(response.content or "")
+        fixed = json.loads(raw[raw.index("["): raw.rindex("]") + 1])
+        fixes = {spec: item for (_, spec, _), item in zip(broken, fixed) if isinstance(item, dict)}
+        return check_exercises.replace_specs(html, fixes)
+    except Exception:
+        logger.warning("Document Builder: exercise repair failed", exc_info=True)
+        return html
 
 
 # --- Analysis ------------------------------------------------------------------------------------
@@ -714,9 +776,27 @@ async def generate_document_stream(
     provider: Optional[str] = None,
     model: Optional[str] = None,
     usage: Optional[WriteResult] = None,
+    workbook: Optional[bool] = None,
+    plan: Optional[dict] = None,
+    lesson: str = "completa",
 ):
-    """Yield events: status · outline · section (in document order) · done. ``usage`` accumulates every call for billing."""
+    """Yield events: status · outline · section (in document order) · done. ``usage`` accumulates every call for billing.
+    ``workbook`` (default: detected from the brief) writes an «Eserciziario» in chapters: explanations, then exercises checked in
+    the page (answers, graphs, geometry, logic games, Python cells) and a «Verifica delle competenze» closing each chapter.
+    ``plan`` (from the guided studio, `workbook_plan`) is a structure the teacher approved: no outline call, each chapter is
+    written with exactly its planned exercises."""
     result = usage if usage is not None else WriteResult(html="", words=0)
+    if plan:
+        workbook = True
+        if workbook_plan.uses_python(plan):
+            brief = f"{brief}\nEsercizi di programmazione Python."
+    if workbook is None:
+        workbook = check_exercises.is_workbook(f"{title_hint}\n{brief}")
+    python_doc = workbook and python_exercises.is_python_workbook(f"{title_hint}\n{brief}")
+    outline_system = GENERATE_OUTLINE_PROMPT + (
+        "\n" + check_exercises.WORKBOOK_OUTLINE_RULES + ("\n" + python_exercises.PY_OUTLINE_RULES if python_doc else "") if workbook else "")
+    section_system = GENERATE_SECTION_PROMPT + (
+        "\n\n" + check_exercises.exercise_rules(f"{title_hint}\n{brief}") + "\n\n" + check_exercises.WORKBOOK_SECTION_RULES if workbook else "")
     reference = material_text(material)
     header = (
         f"Lingua: {language}\n\nRICHIESTA DEL DOCENTE:\n{brief.strip()[:4000]}\n"
@@ -724,30 +804,35 @@ async def generate_document_stream(
         + (f"\nMATERIALE DI RIFERIMENTO (da rielaborare, non da incollare):\n{reference}\n" if reference else "")
     )
 
-    yield {"type": "status", "text": "Progetto la struttura del documento…"}
-    response = await generate(
-        messages=[{"role": "user", "content": f"{header}\nProgetta ora il documento."}],
-        system_prompt=GENERATE_OUTLINE_PROMPT, provider=outline_provider or provider, model=outline_model or model,
-        temperature=0.3, max_tokens=3000, allow_web_search=False,
-    )
-    result.add(response)
-    raw = strip_code_fence(response.content or "")
-    try:
-        plan = json.loads(raw[raw.index("{"): raw.rindex("}") + 1])
-    except (ValueError, json.JSONDecodeError):
-        plan = {}
-    sections = [s for s in (plan.get("sections") or []) if isinstance(s, dict) and str(s.get("heading") or "").strip()][:12]
-    if len(sections) < 2:
-        sections = [{"heading": "Introduzione", "points": [], "words": 400}, {"heading": "Approfondimento", "points": [], "words": 700},
-                    {"heading": "Esercizi e verifica", "points": [], "words": 400, "elements": ["exercise"]}]
-    title = str(plan.get("title") or title_hint or "Documento").strip()[:140]
-    subtitle = str(plan.get("subtitle") or "").strip()[:200]
-    total = int(_num(plan.get("total_words"), 500, 7000) or 1800)
+    if plan:
+        sections = workbook_plan.plan_sections(plan, lesson)
+    else:
+        yield {"type": "status", "text": "Progetto la struttura del documento…"}
+        response = await generate(
+            messages=[{"role": "user", "content": f"{header}\nProgetta ora il documento."}],
+            system_prompt=outline_system, provider=outline_provider or provider, model=outline_model or model,
+            temperature=0.3, max_tokens=3000, allow_web_search=False,
+        )
+        result.add(response)
+        raw = strip_code_fence(response.content or "")
+        try:
+            outline = json.loads(raw[raw.index("{"): raw.rindex("}") + 1])
+        except (ValueError, json.JSONDecodeError):
+            outline = {}
+        sections = [s for s in (outline.get("sections") or []) if isinstance(s, dict) and str(s.get("heading") or "").strip()][:12]
+        if len(sections) < 2:
+            sections = [{"heading": "Introduzione", "points": [], "words": 400}, {"heading": "Approfondimento", "points": [], "words": 700},
+                        {"heading": "Esercizi e verifica", "points": [], "words": 400, "elements": ["exercise"]}]
+    source = plan or outline
+    title = str(source.get("title") or title_hint or "Documento").strip()[:140]
+    subtitle = str(source.get("subtitle") or "").strip()[:200]
+    total = int(_num(source.get("total_words"), 500, 7000) or sum(int(s.get("words") or 0) for s in sections) or 1800)
     outline_text = "\n".join(
         f"{n}. {str(s['heading'])[:100]} — " + "; ".join(str(p)[:120] for p in (s.get("points") or [])[:8])
         for n, s in enumerate(sections, 1)
     )
-    yield {"type": "outline", "title": title, "subtitle": subtitle, "sections": [str(s["heading"])[:100] for s in sections]}
+    yield {"type": "outline", "title": title, "subtitle": subtitle, "sections": [str(s["heading"])[:100] for s in sections],
+           **({"variant": "workbook"} if workbook else {})}
 
     gate = asyncio.Semaphore(SECTION_CONCURRENCY)
 
@@ -764,23 +849,49 @@ async def generate_document_stream(
             + (f" Sottosezioni <h3>: " + "; ".join(f"«{s}»" for s in subs) + "." if subs else "")
             + (f" Elementi attesi: {', '.join(elements)}." if elements else "")
             + " Gli altri punti della scaletta li scrivono altri autori."
+            + (f"\n\n{workbook_plan.chapter_instructions(item)}" if plan else "")
         )
-        max_tokens = min(16000, int(words * 3.2) + 800)
+        max_tokens = min(16000, int(words * (4.5 if workbook else 3.2)) + (2500 if workbook else 800)
+                         + 600 * (len(item.get("exercises") or []) + 2 * bool(item.get("check"))))
         for attempt in range(2):
             try:
                 async with gate:
                     response = await generate(
-                        messages=[{"role": "user", "content": prompt}], system_prompt=GENERATE_SECTION_PROMPT,
+                        messages=[{"role": "user", "content": prompt}], system_prompt=section_system,
                         provider=provider, model=model, temperature=0.6,
                         max_tokens=max_tokens if attempt == 0 else min(16000, int(max_tokens * 1.5)), allow_web_search=False,
                     )
                 result.add(response)
                 html = sanitize_document_html(strip_code_fence(response.content or ""))
+                if workbook:
+                    html = await repair_exercises(check_exercises.repair_specs(html))
                 if plain_words(html):
                     return html
             except Exception:
                 logger.warning("Document generation: section %s failed (attempt %s)", n, attempt + 1, exc_info=True)
         return f"<h2>{html_escape(str(item['heading']))}</h2><p><em>Questa sezione non è stata scritta: chiedila di nuovo all'Assistente.</em></p>"
+
+    async def repair_exercises(html: str) -> str:
+        """Generated keys are checked (chess lines, equations…); the broken ones get one correction pass."""
+        broken = check_exercises.broken_specs(html)
+        if not broken:
+            return html
+        listing = "\n\n".join(f"ESERCIZIO {i}\nCONSEGNA: {task}\nJSON: {spec}\nPROBLEMI: {'; '.join(issues)}"
+                               for i, (task, spec, issues) in enumerate(broken, 1))
+        try:
+            async with gate:
+                response = await generate(
+                    messages=[{"role": "user", "content": listing}], system_prompt=check_exercises.REPAIR_PROMPT,
+                    provider=provider, model=model, temperature=0.2, max_tokens=4000, allow_web_search=False,
+                )
+            result.add(response)
+            raw = strip_code_fence(response.content or "")
+            fixed = json.loads(raw[raw.index("["): raw.rindex("]") + 1])
+            fixes = {spec: item for (_, spec, _), item in zip(broken, fixed) if isinstance(item, dict)}
+            return check_exercises.replace_specs(html, fixes)
+        except Exception:
+            logger.warning("Workbook: exercise repair failed", exc_info=True)
+            return html
 
     tasks = [asyncio.create_task(write(n, item)) for n, item in enumerate(sections, 1)]
     try:
@@ -792,7 +903,7 @@ async def generate_document_stream(
     finally:
         for task in tasks:
             task.cancel()
-    yield {"type": "done", "words": result.words, "title": title}
+    yield {"type": "done", "words": result.words, "title": title, **({"variant": "workbook"} if workbook else {})}
 
 
 def html_escape(value: str) -> str:

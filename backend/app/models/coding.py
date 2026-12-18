@@ -227,6 +227,8 @@ class CodingProjectData(Base):
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     project_id = Column(UUID(as_uuid=True), ForeignKey("coding_projects.id", ondelete="CASCADE"), nullable=False, index=True)
+    # '' = owner's workspace (editor preview); 'student:<id>' | 'teacher:<id>' | 'guest:<hash>' | 'account:<id>' = visitors.
+    scope = Column(String(120), nullable=False, default="", server_default="")
     key = Column(String(200), nullable=False)
     value_json = Column(JSONB, nullable=False, default=dict, server_default="{}")
     size_bytes = Column(Integer, nullable=False, default=0, server_default="0")
@@ -234,8 +236,42 @@ class CodingProjectData(Base):
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
 
     __table_args__ = (
-        UniqueConstraint("project_id", "key", name="uq_coding_project_data_project_key"),
+        UniqueConstraint("project_id", "scope", "key", name="uq_coding_project_data_project_scope_key"),
     )
+
+
+class CodingSiteAccount(Base):
+    """Demo account created inside an ordinary Vibe Lab page (GolinelliAI.auth): lets a prototype keep its
+    registration/login across visits. Belongs to the project, never to the platform's real users."""
+
+    __tablename__ = "coding_site_accounts"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    project_id = Column(UUID(as_uuid=True), ForeignKey("coding_projects.id", ondelete="CASCADE"), nullable=False, index=True)
+    username = Column(String(80), nullable=False)
+    display_name = Column(String(120), nullable=False, default="", server_default="")
+    password_hash = Column(String(255), nullable=False)
+    profile_json = Column(JSONB, nullable=False, default=dict, server_default="{}")
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    last_login_at = Column(DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (
+        UniqueConstraint("project_id", "username", name="uq_coding_site_accounts_project_username"),
+    )
+
+
+class CodingSiteFile(Base):
+    """File uploaded by a visitor of an ordinary Vibe Lab page (GolinelliAI.files); bytes live in storage."""
+
+    __tablename__ = "coding_site_files"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    project_id = Column(UUID(as_uuid=True), ForeignKey("coding_projects.id", ondelete="CASCADE"), nullable=False)
+    scope = Column(String(120), nullable=False, default="", server_default="")
+    name = Column(String(255), nullable=False)
+    media_type = Column(String(100), nullable=False)
+    size_bytes = Column(Integer, nullable=False)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
 
 class CodingCollaborator(Base):

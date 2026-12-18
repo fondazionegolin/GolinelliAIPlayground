@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Database, FilePlus2, Save, Sparkles, Trash2 } from '@/components/icons'
 
@@ -372,7 +373,7 @@ export default function AdminBackendPage() {
                 {tl("Pubblica subito nel modal beta")}
               </label>
 
-              <div className="flex gap-2">
+              <div className="flex flex-wrap gap-2">
                 <Button tone="accent" surface="solid" onClick={saveReleaseDraft}>
                   <Save className="h-4 w-4" />
                   {tl("Salva release")}
@@ -381,6 +382,11 @@ export default function AdminBackendPage() {
                   <Button tone="danger" surface="outline" onClick={() => deleteRelease.mutate(selectedReleaseId)}>
                     <Trash2 className="h-4 w-4" />
                     {tl("Elimina")}
+                  </Button>
+                )}
+                {selectedReleaseId && releases?.find(release => release.id === selectedReleaseId)?.is_published && (
+                  <Button asChild tone="neutral" surface="soft">
+                    <Link to={`/admin/email?release=${selectedReleaseId}`}>{tl("Apri bozza email")}</Link>
                   </Button>
                 )}
               </div>

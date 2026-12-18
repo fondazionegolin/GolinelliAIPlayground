@@ -206,7 +206,7 @@ export function CalendarEventDialog({ open, onOpenChange, event, draft, canCreat
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent size="lg" className="max-h-[calc(100vh-2rem)] overflow-y-auto">
+      <DialogContent size="lg" data-tour="calendar-event-dialog" className="max-h-[calc(100vh-2rem)] overflow-y-auto">
         <DialogHeader>
           <DialogTitle className="text-xl">{event ? tl("Modifica evento") : tl("Nuovo evento")}</DialogTitle>
           <DialogDescription className="flex items-center gap-1.5">

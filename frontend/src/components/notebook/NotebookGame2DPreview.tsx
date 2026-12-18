@@ -350,7 +350,7 @@ export default function NotebookGame2DPreview({
           key={previewNonce}
           title={tl("Anteprima Game 2D")}
           srcDoc={buildPreviewDoc(source)}
-          sandbox="allow-scripts"
+          sandbox="allow-scripts allow-downloads"
           className="h-full w-full border-0 bg-slate-950"
           onLoad={(event) => {
             onRuntimeMessage(null)

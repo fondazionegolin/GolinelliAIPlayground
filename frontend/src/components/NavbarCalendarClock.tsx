@@ -145,7 +145,7 @@ export function NavbarCalendarClock({
   }
 
   return (
-    <div ref={ref} className="relative flex">
+    <div ref={ref} data-tour="navbar-calendar" className="relative flex">
       <button
         onClick={() => {
           if (!open) {
@@ -191,7 +191,7 @@ export function NavbarCalendarClock({
       </button>
 
       {open && (
-        <div className="ds-popover nav-cluster-unroll absolute right-0 top-full z-50 mt-2 w-80 overflow-hidden rounded-[var(--ds-radius-panel)] max-md:fixed max-md:right-3 max-md:top-[calc(4.25rem+env(safe-area-inset-top))] max-md:mt-0 max-md:max-w-[calc(100vw-1.5rem)]">
+        <div data-tour="calendar-popover" className="ds-popover nav-cluster-unroll absolute right-0 top-full z-50 mt-2 w-80 overflow-hidden rounded-[var(--ds-radius-panel)] max-md:fixed max-md:right-3 max-md:top-[calc(4.25rem+env(safe-area-inset-top))] max-md:mt-0 max-md:max-w-[calc(100vw-1.5rem)]">
           {/* Month nav + enlarge */}
           <div className="flex items-center gap-1 px-3 pt-3 pb-2">
             <button
@@ -222,7 +222,7 @@ export function NavbarCalendarClock({
               <Video className="h-4 w-4 text-slate-500" />
             </button>
             {canCreate && (
-              <button onClick={() => createOn(selectedDay ? new Date(`${selectedDay}T00:00:00`) : now)} className="p-1 rounded-lg hover:bg-slate-100 transition-colors" title={tl("Nuovo evento")} aria-label={tl("Nuovo evento")}>
+              <button data-tour="calendar-new-event" onClick={() => createOn(selectedDay ? new Date(`${selectedDay}T00:00:00`) : now)} className="p-1 rounded-lg hover:bg-slate-100 transition-colors" title={tl("Nuovo evento")} aria-label={tl("Nuovo evento")}>
                 <Plus className="h-4 w-4" style={{ color: accentColor }} />
               </button>
             )}

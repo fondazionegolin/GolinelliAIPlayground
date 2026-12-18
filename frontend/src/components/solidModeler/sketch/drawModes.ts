@@ -5,13 +5,29 @@ import {
   type P, type SketchEntity,
 } from './geom2d'
 
-export type DrawTool = 'line' | 'arc' | 'rect' | 'circle' | 'ellipse' | 'polygon' | 'curve'
-export type ModeTool = 'rect' | 'circle' | 'arc' | 'curve'
+export type DrawTool = 'slot' | 'line' | 'arc' | 'rect' | 'circle' | 'ellipse' | 'polygon' | 'curve'
+export type ModeTool = Exclude<DrawTool, 'line'>
 
-export interface DrawModes { rect: string; circle: string; arc: string; curve: string }
-export const DEFAULT_MODES: DrawModes = { rect: 'corner', circle: 'center', arc: 'ends', curve: 'bezier3' }
+export type DrawModes = Record<ModeTool, string>
+export const DEFAULT_MODES: DrawModes = { ellipse: 'box', slot: 'centers', polygon: 'vertex', rect: 'corner', circle: 'center', arc: 'ends', curve: 'bezier3' }
 
 export const MODE_OPTIONS: Record<ModeTool, { id: string; label: string; hint: string }[]> = {
+  slot: [
+    { id: 'centers', label: tl("Tra due centri"), hint: tl("Indica i centri dei due archi, poi la larghezza") },
+    { id: 'overall', label: tl("Lunghezza totale"), hint: tl("Indica i due estremi, poi una larghezza minore della lunghezza") },
+    { id: 'middle', label: tl("Dal centro"), hint: tl("Indica il centro dell’asola, il centro di un arco e la larghezza") },
+    { id: 'arcCenter', label: tl("Arco dal centro"), hint: tl("Indica centro, inizio e fine dell’arco in senso antiorario, poi la larghezza") },
+    { id: 'arcThree', label: tl("Arco per tre punti"), hint: tl("Indica inizio, punto intermedio e fine dell’arco, poi la larghezza") },
+  ],
+  ellipse: [
+    { id: 'box', label: tl("Assi orizzontale e verticale"), hint: tl("Indica il centro, poi i due semiassi") },
+    { id: 'rotated', label: tl("Inclinata"), hint: tl("Indica il centro, l’estremo del primo semiasse e la misura del secondo") },
+  ],
+  polygon: [
+    { id: 'vertex', label: tl("Inscritto"), hint: tl("Indica il centro, poi un vertice") },
+    { id: 'side', label: tl("Circoscritto"), hint: tl("Indica il centro, poi il punto medio di un lato") },
+    { id: 'edge', label: tl("Da un lato"), hint: tl("Indica due vertici consecutivi in senso antiorario") },
+  ],
   rect: [
     { id: 'corner', label: tl("Due angoli opposti"), hint: tl("Primo angolo, poi l'angolo opposto") },
     { id: 'center', label: tl("Dal centro"), hint: tl("Centro, poi un angolo") },
@@ -40,6 +56,8 @@ export function drawNeed(tool: DrawTool, modes: DrawModes): number | 'chain' {
     case 'line': return 'chain'
     case 'rect': return modes.rect === 'three' ? 3 : 2
     case 'circle': return modes.circle === 'three' ? 3 : 2
+    case 'ellipse': return modes.ellipse === 'rotated' ? 3 : 2
+    case 'slot': return modes.slot === 'arcCenter' || modes.slot === 'arcThree' ? 4 : 3
     case 'arc': return 3
     case 'curve': return modes.curve === 'spline' ? 'chain' : modes.curve === 'bezier3' ? 4 : 3
     default: return 2
@@ -76,6 +94,50 @@ export function drawPreview(tool: DrawTool, modes: DrawModes, draft: P[], cur: P
   switch (tool) {
     case 'line':
       return lineLike(tl("Lunghezza"))
+
+    case 'slot': {
+      if (modes.slot === 'arcCenter' || modes.slot === 'arcThree') {
+        const arcMode = modes.slot === 'arcCenter' ? 'center' : 'through'
+        const guideArc = drawPreview('arc', { ...modes, arc: arcMode }, draft.slice(0, 2), draft[2] ?? cur, k < 3 ? locked : [], sides)
+        if (!guideArc || k === 1) return guideArc
+        const arc = guideArc.ents[0]
+        if (arc?.type !== 'arc') return { ...guideArc, ents: [], guides: [[draft[0], cur]] }
+        const { c, r: radius, a0, a1 } = arc
+        const start = polar(c, radius, a0), end = polar(c, radius, a1)
+        if (dist(start, end) < 1e-4) return { ...guideArc, ents: [] }
+        if (k === 2) return { ...guideArc, end: arcMode === 'center' ? end : cur }
+        const r = locked[0] != null ? Math.abs(locked[0]) / 2 : Math.abs(dist(cur, c) - radius)
+        // The caps of a major arc must leave a gap between the ends.
+        const valid = r > 1e-3 && radius - r > 1e-3 && (arcSweep(a0, a1) <= Math.PI || dist(start, end) > 2 * r)
+        return {
+          ents: valid ? [
+            { ...arc, id: 'outer', r: radius + r },
+            { type: 'arc', id: 'end', c: end, r, a0: a1, a1: a1 + Math.PI },
+            { ...arc, id: 'inner', r: radius - r },
+            { type: 'arc', id: 'start', c: start, r, a0: a0 + Math.PI, a1: a0 + 2 * Math.PI },
+          ] : [],
+          values: [2 * r], labels: [tl("Larghezza")], units: ['mm'], guides: [[c, start], [c, end]],
+        }
+      }
+      if (k === 1) return lineLike(modes.slot === 'overall' ? tl("Lunghezza") : modes.slot === 'middle' ? tl("Metà interasse") : tl("Interasse"))
+      const [start, end] = draft
+      const u = norm(sub(end, start)), n: P = [-u[1], u[0]]
+      const r = locked[0] != null ? Math.abs(locked[0]) / 2 : Math.abs(dot(sub(cur, start), n))
+      const p = modes.slot === 'middle' ? sub(mul(start, 2), end) : modes.slot === 'overall' ? add(start, mul(u, r)) : start
+      const q = modes.slot === 'overall' ? sub(end, mul(u, r)) : end
+      const angle = Math.atan2(n[1], n[0])
+      const offset = mul(n, r)
+      const valid = r > 1e-3 && dot(sub(q, p), u) > 1e-4
+      return {
+        ents: valid ? [
+          { id: 'top', type: 'line', a: add(p, offset), b: add(q, offset) },
+          { id: 'right', type: 'arc', c: q, r, a0: angle - Math.PI, a1: angle },
+          { id: 'bottom', type: 'line', a: sub(q, offset), b: sub(p, offset) },
+          { id: 'left', type: 'arc', c: p, r, a0: angle, a1: angle + Math.PI },
+        ] : [],
+        values: [2 * r], labels: [tl("Larghezza")], units: ['mm'], guides: [[start, end]],
+      }
+    }
 
     case 'rect': {
       if (modes.rect === 'center') {
@@ -118,6 +180,16 @@ export function drawPreview(tool: DrawTool, modes: DrawModes, draft: P[], cur: P
     }
 
     case 'ellipse': {
+      if (modes.ellipse === 'rotated') {
+        if (k === 1) return lineLike(tl("Primo semiasse"))
+        const [c, end] = draft
+        const d = sub(end, c), u = norm(d)
+        const ry = locked[0] != null ? Math.abs(locked[0]) : Math.abs(dot(sub(cur, c), [-u[1], u[0]]))
+        return {
+          ents: [{ id: 'preview', type: 'ellipse', c, rx: len(d), ry, rot: Math.atan2(d[1], d[0]) }],
+          values: [ry], labels: [tl("Secondo semiasse")], units: ['mm'], guides: [[c, end]],
+        }
+      }
       const d = sub(cur, draft[0])
       const rx = locked[0] != null ? Math.abs(locked[0]) : Math.abs(d[0])
       const ry = locked[1] != null ? Math.abs(locked[1]) : Math.abs(d[1])
@@ -125,9 +197,20 @@ export function drawPreview(tool: DrawTool, modes: DrawModes, draft: P[], cur: P
     }
 
     case 'polygon': {
+      if (modes.polygon === 'edge') {
+        const side = lineLike(tl("Lato"))
+        const b = side.end!
+        const [x, y] = sub(b, a)
+        const c = add(mul(add(a, b), 0.5), mul([-y, x], 0.5 / Math.tan(Math.PI / sides)))
+        const rot = Math.atan2(a[1] - c[1], a[0] - c[0])
+        return { ...side, ents: [{ id: 'preview', type: 'polygon', c, r: dist(c, a), n: sides, rot }] }
+      }
       const d = sub(cur, draft[0])
       const r = locked[0] != null ? Math.abs(locked[0]) : len(d)
       const rot = len(d) > 1e-9 ? Math.atan2(d[1], d[0]) : Math.PI / 2
+      if (modes.polygon === 'side') {
+        return { ents: [{ id: 'preview', type: 'polygon', c: draft[0], r: r / Math.cos(Math.PI / sides), n: sides, rot: rot - Math.PI / sides }], values: [r], labels: [tl("Apotema")], units: ['mm'] }
+      }
       return { ents: [{ id: 'preview', type: 'polygon', c: draft[0], r, n: sides, rot }], values: [r], labels: [tl("Raggio")], units: ['mm'] }
     }
 
@@ -145,7 +228,7 @@ export function drawPreview(tool: DrawTool, modes: DrawModes, draft: P[], cur: P
         if (k === 1) return { ents: [{ id: 'preview', type: 'line', a, b: cur }], values: [dist(a, cur)], labels: [], units: [] }
         const arc = arcThrough('preview', draft[0], cur, draft[1])
         if (!arc) return { ents: [{ id: 'preview', type: 'line', a: draft[0], b: cur }], values: [], labels: [], units: [] }
-        return { ents: [arc], values: [arc.r], labels: [tl("Raggio")], units: ['mm'] }
+        return { ents: [arc], values: [], labels: [], units: [] }
       }
       if (k === 1) return lineLike(tl("Corda"))
       const [p0, p1] = draft

@@ -7,13 +7,16 @@ teacher only: students and co-teachers of the session never see it. A student's 
 and for the session's teachers.
 """
 import asyncio
+import json
 import logging
+import secrets
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+import redis.asyncio as redis
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -29,8 +32,9 @@ from app.models.session import Class, Session, SessionModule, SessionStudent
 from app.models.session_canvas import SessionCanvas
 from app.models.smart_canvas import SmartCanvas
 from app.models.user import User
+from app.models.voice_call import VoiceCallRecording
 from app.realtime.gateway import sio
-from app.services import model_selection, motion
+from app.services import canvas_live_voice, model_selection, motion
 from app.services import smart_canvas as ai
 from app.services.canvas_model_labels import annotated_model
 from app.services.credit_service import credit_service
@@ -214,7 +218,7 @@ class ChatBody(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
     request_id: uuid.UUID
     content: str = Field(min_length=1, max_length=4000)
-    overview: str = Field(min_length=30, max_length=11_200_000, description="PNG della lavagna intera renderizzata dal browser")
+    overview: str | None = Field(default=None, min_length=30, max_length=11_200_000, description="PNG della lavagna intera renderizzata dal browser")
     images: list[str] = Field(default_factory=list, max_length=3)
     images_meta: list[ai.ImageMeta] = Field(default_factory=list, max_length=3)
     items: list[ai.SceneItem] = Field(default_factory=list, max_length=400)
@@ -224,6 +228,10 @@ class ChatBody(BaseModel):
     socratic: bool = Field(default=False, description="Tutor socratico (sempre attivo per gli studenti; i docenti lo scelgono)")
     llm_provider: str | None = Field(default=None, max_length=20)  # model picked in the canvas menu (Admin → Modelli → Canvas)
     llm_model: str | None = Field(default=None, max_length=120)
+    voice_mode: Literal["live", "command", "recording"] | None = None
+    voice_context: str = Field(default="", max_length=10_000)
+    voice_intents: list[ai.VoiceIntent] = Field(default_factory=list, max_length=8)
+    recording_id: uuid.UUID | None = None
 
     @field_validator("changes")
     @classmethod
@@ -393,6 +401,105 @@ async def tracker(actor: StudentOrTeacher):
                                    {"type": "smart_canvas", "stage": stage, "prompt_tokens": response.prompt_tokens,
                                     "completion_tokens": response.completion_tokens}, **scope)
     return track
+
+
+async def require_voice_access(db: AsyncSession, canvas_id: uuid.UUID, actor: StudentOrTeacher) -> SmartCanvas:
+    row = await load(db, canvas_id, actor)
+    live = await session_canvas(db, row)
+    if not assistant_allowed(row, live, actor) or not (can_edit(row, actor) or (live and actor.is_teacher)):
+        raise HTTPException(status_code=403, detail=ASSISTANT_DENIED)
+    return row
+
+
+class VoiceIntentBody(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+    transcript: str = Field(min_length=1, max_length=4000)
+    context: str = Field(default="", max_length=6000)
+    commands_only: bool = False
+
+
+@router.post("/{canvas_id}/voice-intent", response_model=ai.VoiceRoute)
+async def canvas_voice_intent(canvas_id: uuid.UUID, body: VoiceIntentBody, actor: Actor, db: Db):
+    await require_voice_access(db, canvas_id, actor)
+    track = await tracker(actor)
+    try:
+        return await ai.route_voice(body.transcript, body.context, body.commands_only, track)
+    except Exception as exc:
+        logger.exception("Smart canvas voice intent failed")
+        raise HTTPException(status_code=422, detail="Non riesco a riconoscere la richiesta vocale. Riprova.") from exc
+
+
+@router.post("/{canvas_id}/voice-session")
+async def start_canvas_voice(canvas_id: uuid.UUID, actor: Actor, db: Db, x_app_language: Annotated[str | None, Header()] = None):
+    await require_voice_access(db, canvas_id, actor)
+    if not settings.OPENAI_API_KEY:
+        raise HTTPException(status_code=503, detail="La trascrizione in diretta non è configurata.")
+    scope = credit_scope(actor)
+    tenant = tenant_id(actor)
+    if not await credit_service.check_availability(db, tenant, estimated_cost=canvas_live_voice.PRICE_PER_MINUTE, **scope):
+        raise HTTPException(status_code=402, detail="Crediti AI esauriti.")
+    await db.commit()
+    ticket = secrets.token_urlsafe(32)
+    language = "en" if (x_app_language or "").lower().startswith("en") else "it"
+    async with redis.from_url(settings.REDIS_URL, socket_timeout=3) as cache:
+        payload = json.dumps({"language": language, "tenant_id": str(tenant), **{key: str(value) for key, value in scope.items()}})
+        await cache.set(f"canvas-voice:{canvas_id}:{ticket}", payload, ex=45)
+    return {"ticket": ticket}
+
+
+@router.websocket("/{canvas_id}/voice")
+async def canvas_voice(websocket: WebSocket, canvas_id: uuid.UUID):
+    await websocket.accept()
+    try:
+        ticket = await asyncio.wait_for(websocket.receive_text(), 5)
+        if len(ticket) != 43 or not ticket.isascii():
+            return
+        async with redis.from_url(settings.REDIS_URL, socket_timeout=3) as cache:
+            data = await cache.getdel(f"canvas-voice:{canvas_id}:{ticket}")
+        if not data:
+            await websocket.send_json({"type": "error", "message": "Sessione vocale scaduta. Riprova."})
+            return
+        values = json.loads(data)
+        language = values.pop("language", "it")
+        scope = {key: uuid.UUID(value) for key, value in values.items()}
+        tenant = scope.pop("tenant_id")
+        actor_id = str(scope.get("student_id") or scope["teacher_id"])
+
+        async def charge(seconds: float) -> bool:
+            try:
+                async with AsyncSessionLocal() as db:
+                    await credit_service.track_usage(db, tenant, "openai", canvas_live_voice.MODEL,
+                                                     seconds / 60 * canvas_live_voice.PRICE_PER_MINUTE,
+                                                     {"type": "smart_canvas", "stage": "live_transcription", "audio_seconds": seconds}, **scope)
+                    return await credit_service.check_availability(db, tenant, estimated_cost=canvas_live_voice.PRICE_PER_MINUTE, **scope)
+            except Exception:
+                logger.exception("Smart canvas voice credit accounting failed")
+                return False
+
+        await canvas_live_voice.relay(websocket, actor_id, language, charge)
+    except (TimeoutError, WebSocketDisconnect):
+        pass
+    finally:
+        try:
+            await websocket.close()
+        except (RuntimeError, WebSocketDisconnect):
+            pass
+
+
+@router.get("/{canvas_id}/voice-recordings")
+async def canvas_voice_recordings(canvas_id: uuid.UUID, actor: Actor, db: Db, session_id: uuid.UUID | None = None):
+    await require_voice_access(db, canvas_id, actor)
+    if not actor.is_teacher:
+        raise HTTPException(status_code=403, detail="Le registrazioni sono disponibili nell’area docente.")
+    if session_id and not await teacher_can_access_session(db, actor.teacher, session_id):
+        raise HTTPException(status_code=403, detail="Sessione non accessibile.")
+    source = VoiceCallRecording.session_id == session_id if session_id else VoiceCallRecording.started_by_teacher_id == actor.teacher.id
+    rows = (await db.execute(
+        select(VoiceCallRecording.id, VoiceCallRecording.title, VoiceCallRecording.started_at)
+        .where(source, VoiceCallRecording.status == "ready")
+        .order_by(VoiceCallRecording.started_at.desc()).limit(200)
+    )).all()
+    return [{"id": str(row.id), "title": row.title, "started_at": row.started_at} for row in rows]
 
 
 class RefineBody(BaseModel):
@@ -809,13 +916,34 @@ async def chat(canvas_id: uuid.UUID, body: ChatBody, actor: Actor, db: Db):
     live = await session_canvas(db, row)
     if not assistant_allowed(row, live, actor):
         raise HTTPException(status_code=403, detail=ASSISTANT_DENIED)
+    if body.voice_mode and not (can_edit(row, actor) or (live and actor.is_teacher)):
+        raise HTTPException(status_code=403, detail=ASSISTANT_DENIED)
+    if not body.voice_mode and body.overview is None:
+        raise HTTPException(status_code=422, detail="Manca l’immagine della lavagna.")
+    voice_context = body.voice_context
+    content = body.content
+    if body.voice_mode == "recording":
+        if not body.recording_id:
+            raise HTTPException(status_code=422, detail="Seleziona una registrazione.")
+        from app.api.v1.endpoints.voice_calls import _recording_for_teacher
+        from app.services.call_recordings import transcript_text
+
+        recording, _ = await _recording_for_teacher(db, actor, body.recording_id)
+        if recording.status != "ready" or not recording.transcript:
+            raise HTTPException(status_code=422, detail="La registrazione non ha ancora una trascrizione disponibile.")
+        voice_context = transcript_text(recording)
+        content = f"Registrazione «{(recording.title or 'Audio')[:200]}» · {body.content}"
+    elif body.voice_mode == "live":
+        if not voice_context:
+            raise HTTPException(status_code=422, detail="Il passaggio trascritto è vuoto.")
+        content = "Aggiorna la lavagna con le nuove idee della trascrizione."
     history = list(row.messages or [])
     author = actor_name(actor)
     replay = next((m for m in history if m.get("request_id") == str(body.request_id) and m.get("role") == "assistant"), None)
     if replay:  # a lost response retried: same answer, no second charge
         return {"message": replay, "duplicate": True}
     try:
-        overview = await asyncio.to_thread(normalize_image, body.overview)
+        overview = await asyncio.to_thread(normalize_image, body.overview) if body.overview else None
         extras = [await asyncio.to_thread(normalize_image, image) for image in body.images]
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -823,8 +951,11 @@ async def chat(canvas_id: uuid.UUID, body: ChatBody, actor: Actor, db: Db):
     track = await tracker(actor)
     try:
         async with asyncio.timeout(170):
-            who = f"[{author}] {body.content}" if is_shared(row) else body.content  # on a shared board the model must tell people apart
-            reply = await ai.converse(overview, extras, body.items, body.changes, body.selected, history, who, track, near=body.near, images_meta=body.images_meta[:len(extras)], pair=pair, socratic=actor.is_student or body.socratic)
+            who = f"[{author}] {content}" if is_shared(row) else content
+            reply = await ai.converse(overview, extras, body.items, body.changes, body.selected, history, who, track,
+                                      near=body.near, images_meta=body.images_meta[:len(extras)], pair=pair,
+                                      socratic=actor.is_student or body.socratic, voice_mode=body.voice_mode, voice_context=voice_context,
+                                      voice_intents=body.voice_intents)
     except HTTPException:
         raise
     except Exception as exc:
@@ -832,10 +963,12 @@ async def chat(canvas_id: uuid.UUID, body: ChatBody, actor: Actor, db: Db):
         raise HTTPException(status_code=422,
                             detail="L'assistente non ha completato la risposta. Riprova.") from exc
     now = datetime.now(timezone.utc).isoformat()
-    user_message = {"id": str(uuid.uuid4()), "request_id": str(body.request_id), "role": "user", "content": body.content,
+    user_message = {"id": str(uuid.uuid4()), "request_id": str(body.request_id), "role": "user", "content": content,
                     "author": author, "created_at": now}
     assistant = {"id": str(uuid.uuid4()), "request_id": str(body.request_id), "role": "assistant", "content": reply.message,
                  "ops": [op.model_dump(exclude_none=True, by_alias=True) for op in reply.ops], "focus": reply.focus, "created_at": now}
+    if body.voice_mode == "live" and not reply.ops:
+        return {"message": assistant, "user_message": user_message}
     async with AsyncSessionLocal() as db2:
         stored = (await db2.execute(select(SmartCanvas).where(SmartCanvas.id == canvas_id).with_for_update())).scalar_one()
         stored.messages = [*(stored.messages or []), user_message, assistant][-200:]

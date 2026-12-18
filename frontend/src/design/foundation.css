@@ -12,6 +12,9 @@
     radial-gradient(ellipse 38vmax 30vmax at 48% 40%, rgba(255,255,255,0.9) 0%, transparent 72%);
   --ds-surface: rgba(255, 255, 255, 0.88);
   --ds-navbar: #ffffff;
+  --ds-navbar-role-teacher: #c62828;
+  --ds-navbar-role-student: #1d4ed8;
+  --ds-navbar-role-admin: #000000;
   --ds-surface-raised: rgba(255, 255, 255, 0.96);
   --ds-popover-solid: #ffffff;
   --ds-shadow-popover: var(--ds-shadow-3);
@@ -834,6 +837,39 @@
   --ds-field-focus-ink: #616161;
   --canvas-dot: #d6d6d6;
 }
+/* Controls placed ON the paper (Python exercise cells, …) keep the light material too: wells, selection, buttons.
+   Variables that reference others are re-declared with literal values: they are resolved where declared (:root). */
+.dark .theme-keep {
+  --ds-control: rgba(248, 250, 255, 0.96);
+  --ds-control-hover: rgba(255, 255, 255, 0.99);
+  --ds-well: #e4e8ed;
+  --ds-well-tile: #ffffff;
+  --ds-well-tile-hover: #f5f6f8;
+  --ds-choice-tone: #737373;
+  --ds-choice-surface: #eceef2;
+  --ds-choice-ink: #111827;
+  --ds-choice-border: rgba(23, 23, 23, 0.09);
+  --ds-choice-ring: 0 0 0 1px rgba(23, 23, 23, 0.09);
+  --ds-choice-ring-strong: 0 0 0 0 transparent;
+  --ds-choice-bg: linear-gradient(#eceef2, #eceef2);
+  --ds-choice-bg-hover: linear-gradient(#e4e7ec, #e4e7ec);
+  --ds-choice-shadow: 0 0 0 0 transparent;
+  --ds-choice-shadow-hover: 0 0 0 0 transparent;
+  --ds-selected: #eceef2;
+  --ds-button-bg: linear-gradient(#ffffff, #ffffff);
+  --ds-button-bg-hover: linear-gradient(#f6f7f9, #f6f7f9);
+  --button-chrome-bg: linear-gradient(#eceef2, #eceef2);
+  --button-chrome-bg-hover: linear-gradient(#e4e7ec, #e4e7ec);
+  --button-chrome-shadow: 0 0 0 0 transparent;
+  --button-chrome-shadow-hover: 0 0 0 0 transparent;
+  --button-accent-bg: linear-gradient(#eceef2, #eceef2);
+  --selection-active-bg: linear-gradient(#eceef2, #eceef2);
+  --selection-active-text: #111827;
+  --selection-active-bg-hover: linear-gradient(#e4e7ec, #e4e7ec);
+  --selection-shadow: 0 0 0 0 transparent;
+  --ds-hl-bg: rgba(109, 76, 230, 0.14);
+  --ds-hl-ink: #5b3fd1;
+}
 
 /* Platform fullscreen: navbars collapse off-screen and slide back in over the page while peeking. */
 :root { --shell-nav-h: 4rem; }
@@ -939,6 +975,8 @@ nav.shell-nav > div { padding-right: 3rem; }
 .ds-toolbar-well .ds-selected { background-color: var(--ds-well-tile) !important; }
 .ds-toolbar-well > button:not(.ds-selected) { background-color: transparent !important; }
 .ds-well-surface { background-color: var(--ds-well); }
+/* A chip that is chosen (multi-select chips: kinds, audience…) takes the product highlight over its well. */
+.ds-chip.ds-accent-selected, .ds-chip.ds-accent-selected:hover:not(:disabled) { background-color: var(--ds-hl-bg) !important; color: var(--ds-hl-ink) !important; }
 /* One height for every bar control (owner request 2026-12-02): a switch / tool group is exactly as tall as a plain bar button
    (--button-height-default). The well keeps its 0.25rem padding and the buttons inside shrink by it; square icon buttons
    shrink in width too, whatever density or IconButton size they were given. */

@@ -140,6 +140,53 @@ const BRIDGE = `
     saveData: function (a) { rec('saveData'); store[a.key] = a.value; return Promise.resolve({ key: a.key, value: a.value }); },
     loadData: function (a) { rec('loadData'); return Promise.resolve({ key: a.key, value: a.key in store ? store[a.key] : null }); },
     deleteData: function (a) { delete store[a.key]; return Promise.resolve({}); },
+    auth: (function () {
+      var users = {}, current = null;
+      var view = function (u) { return u ? { id: u.id, username: u.username, name: u.name, profile: u.profile } : null; };
+      return {
+        register: function (a) {
+          rec('auth.register'); a = a || {};
+          var name = String(a.username || '').trim().toLowerCase();
+          if (name.length < 2) return Promise.reject(new Error('Nome utente: da 2 a 80 caratteri, senza spazi'));
+          if (String(a.password || '').length < 4) return Promise.reject(new Error('La password deve avere almeno 4 caratteri'));
+          if (users[name]) return Promise.reject(new Error('Nome utente già registrato: scegline un altro o accedi'));
+          users[name] = { id: 'acc-' + name, username: name, name: a.name || name, profile: a.profile || {}, password: String(a.password) };
+          current = users[name]; return Promise.resolve(view(current));
+        },
+        login: function (a) {
+          rec('auth.login'); a = a || {};
+          var u = users[String(a.username || '').trim().toLowerCase()];
+          if (!u || u.password !== String(a.password || '')) return Promise.reject(new Error('Nome utente o password non corretti'));
+          current = u; return Promise.resolve(view(u));
+        },
+        logout: function () { current = null; return Promise.resolve(null); },
+        current: function () { return Promise.resolve(view(current)); },
+        updateProfile: function (a) {
+          if (!current) return Promise.reject(new Error('Nessun utente collegato: chiama prima auth.login'));
+          a = a || {}; if (a.name) current.name = a.name; if (a.profile) current.profile = Object.assign({}, current.profile, a.profile);
+          return Promise.resolve(view(current));
+        },
+      };
+    })(),
+    files: (function () {
+      var files = [];
+      return {
+        upload: function (f, o) {
+          rec('files.upload');
+          var done = function (url) {
+            var item = { id: 'file-' + (files.length + 1), url: url, name: (o && o.name) || (f && f.name) || 'file', media_type: (f && f.type) || 'image/png', size_bytes: (f && f.size) || 0 };
+            files.push(item); return item;
+          };
+          if (typeof f === 'string') return Promise.resolve(done(f));
+          return new Promise(function (resolve) {
+            try { var r = new FileReader(); r.onload = function () { resolve(done(String(r.result))); }; r.onerror = function () { resolve(done('data:image/png;base64,')); }; r.readAsDataURL(f); }
+            catch (e) { resolve(done('data:image/png;base64,')); }
+          });
+        },
+        list: function () { return Promise.resolve(files.slice()); },
+        remove: function (id) { var k = (id && id.id) || id; files = files.filter(function (x) { return x.id !== k; }); return Promise.resolve({}); },
+      };
+    })(),
     shared: { get: function () { return Promise.resolve(null); }, set: function (k, v) { return Promise.resolve(v); }, append: function (k, v) { return Promise.resolve([v]); }, subscribe: function () { return function () {}; } },
     media: {
       camera: function () { rec('camera'); return Promise.reject(new Error('Camera non disponibile nel test automatico')); },

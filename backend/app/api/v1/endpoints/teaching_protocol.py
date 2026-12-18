@@ -74,9 +74,10 @@ async def persist(db, message, state):
 async def text_generation(db, teacher, system, prompt, max_tokens=8000):
     if not await credit_service.check_availability(db, teacher.tenant_id, 0.01, teacher.id):
         raise HTTPException(402, "Crediti insufficienti.")
+    provider, model = model_roles.pair_for("teacher.protocol")
     response = await llm_service.generate(
         messages=[{"role": "user", "content": prompt}], system_prompt=system,
-        provider=model_roles.provider_for("chat.default"), model=model_roles.model_for("chat.default"),
+        provider=provider, model=model,
         max_tokens=max_tokens, allow_web_search=False,
     )
     await record_usage(db, teacher, response.provider, response.model, response.prompt_tokens, response.completion_tokens)

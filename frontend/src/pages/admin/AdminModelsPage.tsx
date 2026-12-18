@@ -4,6 +4,7 @@ import { AlertTriangle, Check, ChevronDown, ChevronRight, ExternalLink, Folder, 
 import { adminApi, type ModelScope } from '@/lib/api'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { Select } from '@/design'
 import { useToast } from '@/components/ui/use-toast'
 import ModelRolesPanel, { imageStrength, priceLabel } from '@/components/admin/ModelRolesPanel'
 import { tl } from '@/i18n/tl'
@@ -11,7 +12,7 @@ import { creditsToUsd, priceInCredits, usdToCredits } from '@/lib/credits'
 import { AdminBadge, AdminEmpty, AdminNotice, AdminPageHeader, AdminSection, AdminStat, AdminStatGrid, AdminTabs } from '@/components/admin/AdminUI'
 
 type Provider = 'openai' | 'anthropic' | 'deepseek' | 'openrouter' | 'gemini' | 'ollama' | 'elevenlabs' | 'runware'
-type Kind = 'text' | 'image' | 'realtime' | 'transcribe' | 'video'
+type Kind = 'text' | 'image' | 'tts' | 'music' | 'realtime' | 'transcribe' | 'video'
 interface AiModel {
   id: string; kind: Kind; offered: boolean; scopes: ModelScope[]; price_note: string | null; provider: Provider; model_id: string; display_name: string; status: 'active' | 'available' | 'deprecated'
   input_usd: number | null; output_usd: number | null; cached_input_usd: number | null; context_window: number | null
@@ -19,8 +20,10 @@ interface AiModel {
   blended_usd: number | null; value_score: number | null
   proposed_input_usd: number | null; proposed_output_usd: number | null; proposed_at: string | null
   price_checked_at: string | null; seen_in_api: boolean | null; is_new: boolean
+  video_compatible: boolean
+  video_alias?: boolean
 }
-interface ScopeMeta { id: ModelScope; label: string; group: string; hint: string; providers: Provider[]; default: { provider: string; model_id: string } }
+interface ScopeMeta { id: ModelScope; label: string; group: string; hint: string; kind: 'text' | 'video'; providers: Provider[]; default: { provider: string; model_id: string } | null }
 interface ScanSummary {
   new_models: Array<{ provider: string; model_id: string; name: string }>
   price_changes: Array<{ provider: string; model_id: string; old: Array<number | null>; new: number[] }>
@@ -33,6 +36,7 @@ interface ModelsResponse {
   models: AiModel[]; usd_to_eur: number; scopes: ScopeMeta[]
   last_scan: { ran_at: string; trigger: string; summary: ScanSummary } | null
   provider_keys: Record<Provider, boolean>; pricing_urls: Record<Provider, string>
+  video_error: string | null
 }
 
 const PROVIDERS: Record<Provider, { label: string; color: string }> = {
@@ -51,11 +55,11 @@ const providerMeta = (provider: string) => PROVIDERS[provider as Provider] ?? { 
 const KINDS = [
   { id: 'text', label: tl("Testo e chat") },
   { id: 'image', label: tl("Immagini") },
-  { id: 'voice', label: tl("Voce e trascrizione") },
-  { id: 'video', label: 'Video' },
+  { id: 'voice', label: tl("Voce, musica e trascrizione") },
+  { id: 'video', label: tl("Video") },
 ] as const
 type KindGroup = typeof KINDS[number]['id']
-const kindGroupOf = (kind: Kind): KindGroup => (kind === 'realtime' || kind === 'transcribe' ? 'voice' : kind)
+const kindGroupOf = (kind: Kind): KindGroup => kind === 'text' || kind === 'image' || kind === 'video' ? kind : 'voice'
 
 // OpenRouter resells hundreds of models: they are filed under the company that makes them.
 const VENDOR_LABEL: Record<string, string> = {
@@ -110,6 +114,7 @@ export default function AdminModelsPage() {
   const refresh = () => {
     void qc.invalidateQueries({ queryKey: ['admin', 'ai-models'] })
     void qc.invalidateQueries({ queryKey: ['scoped-models'] })
+    void qc.invalidateQueries({ queryKey: ['vs', 'video-models'] })
   }
   const fail = (title: string) => (err: any) => toast({ variant: 'destructive', title, description: err?.response?.data?.detail || tl("Riprova tra poco.") })
 
@@ -143,7 +148,7 @@ export default function AdminModelsPage() {
     onSuccess: (response) => {
       refresh()
       const skipped = (response.data?.skipped ?? []) as string[]
-      if (skipped.length) toast({ title: tl("Alcuni modelli non sono stati abilitati"), description: tl("{0}: serve un listino, il modello non deve essere dismesso e il provider deve essere adatto alla sezione.", skipped.join(', ')) })
+      if (skipped.length) toast({ title: tl("Alcuni modelli non sono stati abilitati"), description: skipped.join(', ') })
     },
     onError: fail(tl("Operazione non riuscita")),
   })
@@ -186,19 +191,27 @@ export default function AdminModelsPage() {
   const bestValue = ranking[0]?.value_score ?? 1
   const summary = data?.last_scan?.summary
 
-  const eligible = (m: AiModel) => m.kind === 'text' && m.status !== 'deprecated' && priced(m) && (!scopeMeta?.providers.length || scopeMeta.providers.includes(m.provider))
+  const scopeKind = scopeMeta?.kind ?? 'text'
+  const matchesScope = (m: AiModel) => m.kind === scopeKind && (!scopeMeta?.providers.length || scopeMeta.providers.includes(m.provider))
+  const eligible = (m: AiModel) => matchesScope(m) && m.status !== 'deprecated' && (m.kind === 'video' ? m.video_compatible : priced(m))
   const listedEligible = listed.filter(eligible)
-  const listedOn = listedEligible.filter((m) => m.scopes.includes(scope))
-  const needsPrice = (m: AiModel) => m.kind === 'text' && m.status !== 'deprecated' && !priced(m)
-  const hasTextRows = listed.some((m) => m.kind === 'text')
+  const listedOn = listed.filter((m) => m.scopes.includes(scope))
+  const needsPrice = (m: AiModel) => scopeKind === 'text' && matchesScope(m) && m.status !== 'deprecated' && !priced(m)
+  const hasMenuRows = listed.some((m) => m.kind === 'text' || m.kind === 'video') || folder === 'video'
   const counts = { all: listed.length, on: listedOn.length, selectable: listedEligible.length, noprice: listed.filter(needsPrice).length }
-  const rows = listed.filter((m) => show === 'all' ? true : show === 'on' ? m.scopes.includes(scope) && m.kind === 'text' : show === 'selectable' ? eligible(m) : needsPrice(m))
-  const sectionCount = (id: string) => all.filter((m) => m.scopes.includes(id as ModelScope)).length
+  const rows = listed.filter((m) => show === 'all' ? true : show === 'on' ? m.scopes.includes(scope) : show === 'selectable' ? eligible(m) : needsPrice(m))
+  const sectionCount = (id: ModelScope) => all.filter((m) => m.scopes.includes(id)).length
   const toggleFolder = (key: string) => setOpen((current) => { const next = new Set(current); if (next.has(key)) next.delete(key); else next.add(key); return next })
   const pick = (key: string, expand = false) => {
     setFolder(key)
     setSearch('')
+    setShow('all')
     if (expand) setOpen((current) => new Set(current).add(key))
+  }
+  const pickFolder = (key: string, expand = false) => {
+    if (key.split('/')[0] === 'video') setScope('video_studio')
+    if (key.split('/')[0] === 'text' && scope === 'video_studio') setScope('chat')
+    pick(key, expand)
   }
 
   const startEdit = (m: AiModel) => {
@@ -291,11 +304,11 @@ export default function AdminModelsPage() {
             <div className="my-2 border-t border-[var(--admin-line)]" />
             {KINDS.map((group) => {
               const groupCount = tree.counts.get(group.id) ?? 0
-              if (!groupCount) return null
+              if (!groupCount && group.id !== 'video') return null
               return (
                 <div key={group.id}>
                   <FolderRow label={group.label} count={groupCount} depth={0} strong expandable expanded={open.has(group.id)}
-                    active={!searching && folder === group.id} onToggle={() => toggleFolder(group.id)} onClick={() => pick(group.id, true)} />
+                    active={!searching && folder === group.id} onToggle={() => toggleFolder(group.id)} onClick={() => pickFolder(group.id, true)} />
                   {open.has(group.id) && PROVIDER_ORDER.map((provider) => {
                     const key = `${group.id}/${provider}`
                     const count = tree.counts.get(key) ?? 0
@@ -305,10 +318,10 @@ export default function AdminModelsPage() {
                       <Fragment key={key}>
                         <FolderRow label={providerMeta(provider).label} count={count} depth={1} dot={providerMeta(provider).color}
                           expandable={vendors.length > 0} expanded={open.has(key)} onToggle={() => toggleFolder(key)}
-                          active={!searching && folder === key} onClick={() => pick(key, vendors.length > 0)} />
+                          active={!searching && folder === key} onClick={() => pickFolder(key, vendors.length > 0)} />
                         {open.has(key) && vendors.map((vendor) => (
                           <FolderRow key={vendor} label={vendor === OTHER_VENDORS ? tl("Altri produttori") : vendor} count={tree.counts.get(`${key}/${vendor}`) ?? 0} depth={2}
-                            active={!searching && folder === `${key}/${vendor}`} onClick={() => pick(`${key}/${vendor}`)} />
+                            active={!searching && folder === `${key}/${vendor}`} onClick={() => pickFolder(`${key}/${vendor}`)} />
                         ))}
                       </Fragment>
                     )
@@ -333,32 +346,34 @@ export default function AdminModelsPage() {
               </div>
             </div>
 
-            {hasTextRows ? (
+            {hasMenuRows ? (
               <div className="space-y-3 border-b border-[var(--admin-line)] px-4 py-4 text-[13px]">
-                <ol className="flex flex-wrap gap-x-6 gap-y-1 text-[var(--admin-ink-2)]">
-                  <li><b className="text-[var(--admin-accent)]">1</b> {tl("Scegli la sezione")}</li>
-                  <li><b className="text-[var(--admin-accent)]">2</b> {tl("Spunta i modelli che può offrire")}</li>
-                  <li><b className="text-[var(--admin-accent)]">3</b> {tl("Se manca il prezzo, impostalo con la matita: il modello diventa subito selezionabile")}</li>
-                </ol>
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
                   <label className="flex items-center gap-2 font-semibold text-slate-800">{tl("Sezione")}
-                    <select value={scope} onChange={(e) => setScope(e.target.value as ModelScope)} className="h-9 rounded-lg px-3 font-semibold text-[var(--admin-accent)]">
+                    <Select density="compact" value={scope} onChange={(e) => {
+                      const next = e.target.value as ModelScope
+                      setScope(next)
+                      if (next === 'video_studio') pick('video', true)
+                      else if (folder.split('/')[0] === 'video') pick('text', true)
+                    }}>
                       {scopes.map((s) => <option key={s.id} value={s.id}>{s.label} ({sectionCount(s.id)})</option>)}
-                    </select>
+                    </Select>
                   </label>
                   {scopeMeta?.hint && <span className="text-[var(--admin-ink-2)]">{scopeMeta.hint}</span>}
                 </div>
+                {scopeKind === 'video' && (data?.video_error || data?.provider_keys.openrouter === false) && (
+                  <p role="status" className="text-[var(--admin-ink-2)]">{data?.video_error || tl("Chiave API OpenRouter non configurata.")}</p>
+                )}
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
                   <div className="admin-tabs" role="group" aria-label={tl("Filtra i modelli")}>
-                    {([['all', tl("Tutti")], ['on', tl("Abilitati qui")], ['selectable', tl("Selezionabili")], ['noprice', tl("Senza prezzo")]] as const).map(([id, label]) => (
+                    {([['all', tl("Tutti")], ['on', tl("Abilitati qui")], ['selectable', tl("Selezionabili")], ['noprice', tl("Senza prezzo")]] as const).filter(([id]) => id !== 'noprice' || scopeKind === 'text').map(([id, label]) => (
                       <button key={id} type="button" aria-pressed={show === id} aria-selected={show === id} onClick={() => setShow(id)} className="admin-tab">
                         {label} <span className="ml-1 tabular-nums text-[var(--admin-ink-3)]">{counts[id]}</span>
                       </button>
                     ))}
                   </div>
                   <span className="ml-auto flex flex-wrap items-center gap-2">
-                    <Button tone="neutral" surface="outline" density="compact" disabled={enable.isPending || listedOn.length === listedEligible.length}
-                      title={tl("Agisce sui modelli selezionabili di questa cartella (con prezzo e provider adatto)")}
+                    <Button tone="neutral" surface="outline" density="compact" disabled={enable.isPending || !listedEligible.some((m) => !m.scopes.includes(scope))}
                       onClick={() => enable.mutate({ ids: listedEligible.filter((m) => !m.scopes.includes(scope)).map((m) => m.id), scope, enabled: true })}>{tl("Abilita tutti")}</Button>
                     <Button tone="neutral" surface="outline" density="compact" disabled={enable.isPending || listedOn.length === 0}
                       onClick={() => enable.mutate({ ids: listedOn.map((m) => m.id), scope, enabled: false })}>{tl("Disabilita tutti")}</Button>
@@ -370,7 +385,7 @@ export default function AdminModelsPage() {
               </div>
             ) : (
               <p className="border-b border-[var(--admin-line)] px-4 py-3.5 text-[13px] text-[var(--admin-ink-2)]">
-                {tl("Voci di sola consultazione: questi modelli (immagini, voce, video) non compaiono nei menu e non si selezionano. Servono per il listino prezzi che calcola i crediti.")}
+                {tl("Per assegnare questi modelli, apri «Funzioni della piattaforma».")}
               </p>
             )}
 
@@ -381,28 +396,29 @@ export default function AdminModelsPage() {
                   <table className="w-full min-w-[56rem] text-left text-xs">
                     <thead>
                       <tr>
-                        {hasTextRows && <th className="w-32">{tl("Abilita in")}<span className="block text-[11px] font-normal normal-case tracking-normal text-[var(--admin-accent)]">{scopeMeta?.label}</span></th>}
+                        {hasMenuRows && <th className="w-32">{tl("Abilita in")}<span className="block text-[11px] font-normal normal-case tracking-normal text-[var(--admin-accent)]">{scopeMeta?.label}</span></th>}
                         <th>{tl("Modello")}</th><th className="text-right">{tl("Input cr./1M")}</th><th className="text-right">{tl("Output cr./1M")}</th>
-                        <th className="text-right">{tl("Qualità")}</th><th className="text-right">{tl("Qualità/$")}</th><th>{tl("Stato")}</th>{hasTextRows && <th>{tl("Abilitato in")}</th>}<th />
+                        <th className="text-right">{tl("Qualità")}</th><th className="text-right">{tl("Qualità/$")}</th><th>{tl("Stato")}</th>{hasMenuRows && <th>{tl("Abilitato in")}</th>}<th />
                       </tr>
                     </thead>
                     <tbody>
                       {rows.map((m) => {
-                        const isEditing = editing === m.id && draft
+                        const isEditing = !m.video_alias && editing === m.id && draft
                         const can = eligible(m)
                         const on = m.scopes.includes(scope)
-                        const why = m.kind !== 'text' ? tl("Solo i modelli di testo compaiono nei menu") : m.status === 'deprecated' ? tl("Modello dismesso") : !priced(m) ? tl("Imposta prima il listino") : tl("Provider non adatto a questa sezione")
+                        const why = m.status === 'deprecated' ? tl("Dismesso") : m.kind === 'video' && matchesScope(m)
+                          ? tl("Modello assente dal catalogo video compatibile") : tl("Non disponibile per questa sezione")
                         return (
-                          <Fragment key={m.id}>
+                          <Fragment key={`${m.kind}:${m.id}`}>
                             <tr>
-                              {hasTextRows && <td>
+                              {hasMenuRows && <td>
                                 {can || on ? (
                                   <input type="checkbox" className="h-4 w-4 accent-[var(--admin-accent)]" checked={on} disabled={enable.isPending}
                                     onChange={(e) => enable.mutate({ ids: [m.id], scope, enabled: e.target.checked })}
                                     aria-label={tl("Abilita {0} in {1}", m.display_name, scopeMeta?.label ?? scope)} />
                                 ) : needsPrice(m) ? (
                                   <button type="button" onClick={() => startEdit(m)} className="admin-badge admin-badge-warning cursor-pointer hover:brightness-95" title={tl("Per usarlo serve il prezzo: clicca per impostarlo")}>{tl("Imposta prezzo")}</button>
-                                ) : <span className="text-xs text-[var(--admin-ink-3)]" title={why}>{m.kind !== 'text' ? tl("Solo listino") : m.status === 'deprecated' ? tl("Dismesso") : tl("Non per questa sezione")}</span>}
+                                ) : <span className="text-xs text-[var(--admin-ink-3)]">{why}</span>}
                               </td>}
                               <td>
                                 <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px] font-semibold text-slate-900"><span className="min-w-0 break-words">{wide ? m.display_name : shortName(m)}</span>
@@ -413,13 +429,15 @@ export default function AdminModelsPage() {
                               </td>
                               {isEditing ? (
                                 <>
-                                  <td className="text-right"><Input value={draft.input_usd} onChange={(e) => setDraft({ ...draft, input_usd: e.target.value })} className="ml-auto h-8 w-20 text-right text-xs" inputMode="decimal" /></td>
-                                  <td className="text-right"><Input value={draft.output_usd} onChange={(e) => setDraft({ ...draft, output_usd: e.target.value })} className="ml-auto h-8 w-20 text-right text-xs" inputMode="decimal" /></td>
+                                  {m.kind === 'video' ? <td colSpan={2} className="text-slate-500">{priceLabel(m)}</td> : <>
+                                    <td className="text-right"><Input value={draft.input_usd} onChange={(e) => setDraft({ ...draft, input_usd: e.target.value })} className="ml-auto h-8 w-20 text-right text-xs" inputMode="decimal" /></td>
+                                    <td className="text-right"><Input value={draft.output_usd} onChange={(e) => setDraft({ ...draft, output_usd: e.target.value })} className="ml-auto h-8 w-20 text-right text-xs" inputMode="decimal" /></td>
+                                  </>}
                                   <td className="text-right"><Input value={draft.quality_score} onChange={(e) => setDraft({ ...draft, quality_score: e.target.value })} className="ml-auto h-8 w-16 text-right text-xs" inputMode="decimal" placeholder="0-100" /></td>
                                   <td className="text-right text-slate-400">—</td>
                                   <td><select value={draft.status} onChange={(e) => setDraft({ ...draft, status: e.target.value as AiModel['status'] })} className="h-8 rounded-md border border-[var(--admin-line-strong)] bg-white px-1.5 text-xs">
                                     {Object.entries(STATUS_LABEL).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></td>
-                                  {hasTextRows && <td />}
+                                  {hasMenuRows && <td />}
                                   <td className="whitespace-nowrap text-right">
                                     <button onClick={() => commit(m)} disabled={save.isPending} className="rounded-md p-1.5 text-[var(--admin-accent)] hover:bg-[var(--admin-accent-soft)]" aria-label={tl("Salva")}><Check className="h-4 w-4" /></button>
                                     <button onClick={() => { setEditing(null); setDraft(null) }} className="rounded-md p-1.5 text-slate-400 hover:bg-slate-100" aria-label={tl("Annulla")}><X className="h-4 w-4" /></button>
@@ -436,11 +454,11 @@ export default function AdminModelsPage() {
                                     </>
                                   ) : <td colSpan={4} className="text-slate-500" title={m.quality_source ?? undefined}>{priceLabel(m)}{imageStrength(m) ? <> · <span className="font-semibold text-slate-700">{imageStrength(m)}</span></> : null}</td>}
                                   <td><AdminBadge tone={m.status === 'active' ? 'success' : 'neutral'}>{STATUS_LABEL[m.status]}</AdminBadge></td>
-                                  {hasTextRows && <td className="max-w-[16rem]">
+                                  {hasMenuRows && <td className="max-w-[16rem]">
                                     {m.scopes.length ? <span className="flex flex-wrap gap-1">{m.scopes.map((s) => <AdminBadge key={s} tone={s === scope ? 'accent' : 'neutral'}>{scopeLabel(s)}</AdminBadge>)}</span> : <span className="text-slate-400">—</span>}
                                   </td>}
                                   <td className="whitespace-nowrap text-right">
-                                    <button onClick={() => startEdit(m)} className="rounded-md p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700" aria-label={tl("Modifica")} title={tl("Modifica listino, qualità e stato")}><Pencil className="h-3.5 w-3.5" /></button>
+                                    {!m.video_alias && <button onClick={() => startEdit(m)} className="rounded-md p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700" aria-label={tl("Modifica")} title={tl("Modifica listino, qualità e stato")}><Pencil className="h-3.5 w-3.5" /></button>}
                                   </td>
                                 </>
                               )}
@@ -469,23 +487,23 @@ export default function AdminModelsPage() {
         <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
           {scopes.map((s) => {
             const enabled = all.filter((m) => m.scopes.includes(s.id)).sort((a, b) => a.provider.localeCompare(b.provider) || a.display_name.localeCompare(b.display_name))
-            const fallback = all.find((m) => m.provider === s.default.provider && m.model_id === s.default.model_id)
+            const fallback = all.find((m) => m.provider === s.default?.provider && m.model_id === s.default?.model_id)
             return (
               <AdminSection key={s.id} title={s.label} description={s.hint || undefined}
-                actions={<Button tone="neutral" surface="outline" density="compact" onClick={() => { setScope(s.id); pick('text', true); setView('catalog') }}>{tl("Aggiungi")}</Button>}>
-                <p className="mb-2 text-[11px] text-slate-500">{tl("Predefinito:")} <b className="text-slate-800">{fallback?.display_name ?? s.default.model_id}</b> <span className="text-slate-400">{tl("(si cambia in Funzioni della piattaforma)")}</span></p>
+                actions={<Button tone="neutral" surface="outline" density="compact" onClick={() => { setScope(s.id); pick(s.kind, true); setView('catalog') }}>{tl("Gestisci")}</Button>}>
+                {s.default && <p className="mb-2 text-[11px] text-slate-500">{tl("Predefinito")} <b className="text-slate-800">{fallback?.display_name ?? s.default.model_id}</b> <span className="text-slate-400">{tl("(si cambia in Funzioni della piattaforma)")}</span></p>}
                 {enabled.length ? (
                   <ul className="divide-y divide-[var(--admin-line)] rounded-md border border-[var(--admin-line)]">
                     {enabled.map((m) => (
                       <li key={m.id} className="flex items-center gap-2 px-3 py-1.5 text-xs">
                         <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: providerMeta(m.provider).color }} title={providerMeta(m.provider).label} />
                         <span className="min-w-0 flex-1 truncate font-medium text-slate-800" title={m.model_id}>{m.display_name}</span>
-                        <span className="tabular-nums text-slate-500">{cr(m.input_usd)}/{cr(m.output_usd)}</span>
+                        <span className="tabular-nums text-slate-500">{priceLabel(m)}</span>
                         <button type="button" onClick={() => enable.mutate({ ids: [m.id], scope: s.id, enabled: false })} disabled={enable.isPending} className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700" aria-label={tl("Togli {0}", m.display_name)}><X className="h-3.5 w-3.5" /></button>
                       </li>
                     ))}
                   </ul>
-                ) : <p className="rounded-md border border-dashed border-[var(--admin-line-strong)] px-3 py-4 text-center text-xs text-slate-500">{tl("Nessun modello abilitato: gli utenti usano solo il predefinito e il menu resta nascosto.")}</p>}
+                ) : <p className="rounded-md px-3 py-4 text-center text-xs text-slate-500">{s.default ? tl("Gli utenti usano il modello predefinito.") : tl("Nessun modello video abilitato.")}</p>}
               </AdminSection>
             )
           })}

@@ -11,8 +11,8 @@ const rot = (p: P, c: P, a: number): P => {
 }
 
 /** Copy of `e` turned by `a` radians (counter-clockwise) about `c`, with a fresh id. */
-export function rotateEntity(e: SketchEntity, c: P, a: number): SketchEntity {
-  const id = uid('e')
+export function rotateEntity(e: SketchEntity, c: P, a: number, id = uid('e')): SketchEntity {
+  if (e.construction) return { ...rotateEntity({ ...e, construction: false }, c, a, id), construction: true }
   const pt = (p: P) => rot(p, c, a)
   switch (e.type) {
     case 'line': return { id, type: 'line', a: pt(e.a), b: pt(e.b) }

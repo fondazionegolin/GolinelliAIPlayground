@@ -103,10 +103,11 @@ export type { CanvasItem, CanvasDoc }
 /** What the smart-canvas page can do to a mounted board. */
 export interface CanvasHandle {
   /** Everything the model needs to read the board: pixels, structured scene, selection, pasted originals. */
-  snapshot(): Promise<{ overview: string; images: string[]; imagesMeta: Array<{ id: string; width: number; height: number }>; items: SceneItem[]; selected: string[]; doc: CanvasDoc; fromAlias: Record<string, string> }>
+  snapshot(options?: { includeImages?: boolean; voice?: boolean; selection?: string[] }): Promise<{ overview?: string; images: string[]; imagesMeta: Array<{ id: string; width: number; height: number }>; items: SceneItem[]; selected: string[]; doc: CanvasDoc; fromAlias: Record<string, string> }>
   applyOps(ops: AiOp[]): { created: string[]; idMap: Record<string, string> }
   focusItems(ids: string[]): void
   getDoc(): CanvasDoc
+  getSelection(): string[]
   /** Lays the built-in tutorial out on the board (beside existing content) and zooms to its first station. */
   insertTutorial(): void
   /** Local background removal on an image item. `confident` is false when the background was not plain enough. */
@@ -1104,6 +1105,7 @@ export const CollaborativeCanvas = forwardRef<CanvasHandle, CollaborativeCanvasP
 
   useImperativeHandle(handleRef, () => ({
     getDoc: () => parseCanvasDoc(latestSerializedRef.current),
+    getSelection: () => selectedIds.slice(),
     focusItems,
     insertTutorial: () => insertTutorialRef.current(),
     cutoutImage: (id: string) => cutoutRef.current(id),
@@ -1115,11 +1117,13 @@ export const CollaborativeCanvas = forwardRef<CanvasHandle, CollaborativeCanvasP
       setCanvasDoc(result.doc)
       return { created: result.created, idMap: result.idMap }
     },
-    snapshot: async () => {
+    snapshot: async ({ includeImages = true, voice = false, selection = selectedIds } = {}) => {
       const doc = parseCanvasDoc(latestSerializedRef.current)
-      const { items, toAlias, fromAlias } = describeDoc(doc)
-      const [overview, sent] = await Promise.all([renderDocToPng(doc, toAlias), collectImages(doc, selectedIds, toAlias)])
-      return { overview, images: sent.map((i) => i.src), imagesMeta: sent.map((i) => i.meta), items, selected: selectedIds.map((id) => toAlias[id]).filter(Boolean), doc, fromAlias }
+      const { items, toAlias, fromAlias } = describeDoc(doc, voice ? selection : undefined)
+      const selected = selection.map(id => toAlias[id]).filter(Boolean)
+      if (!includeImages) return { images: [], imagesMeta: [], items, selected, doc, fromAlias }
+      const [overview, sent] = await Promise.all([renderDocToPng(doc, toAlias), collectImages(doc, selection, toAlias)])
+      return { overview, images: sent.map((i) => i.src), imagesMeta: sent.map((i) => i.meta), items, selected, doc, fromAlias }
     },
   }), [focusItems, selectedIds])
 
@@ -3315,9 +3319,9 @@ export const CollaborativeCanvas = forwardRef<CanvasHandle, CollaborativeCanvasP
                     )
                   })()}
 
-                  {item.type === 'image' && <img src={item.src} alt="" className="h-full w-full rounded-md object-cover shadow-sm" draggable={false} />}
+                  {item.type === 'image' && <img data-tour="canvas-image" src={item.src} alt="" className="h-full w-full rounded-md object-cover shadow-sm" draggable={false} />}
                   {item.type === 'image' && canEdit && selectedIdSet.has(item.id) && !draggingRef.current && (
-                    <div className="absolute left-1/2 top-full z-10 flex gap-1.5 pt-2" style={{ transform: `translateX(-50%) scale(${1 / zoom})`, transformOrigin: 'top center' }}>
+                    <div data-tour="canvas-image-actions" className="absolute left-1/2 top-full z-10 flex gap-1.5 pt-2" style={{ transform: `translateX(-50%) scale(${1 / zoom})`, transformOrigin: 'top center' }}>
                       {!item.src.startsWith('data:image/svg') && <button type="button" disabled={cutting.has(item.id)} onPointerDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); if (item.origSrc) restoreOriginal(item.id); else void cutoutRef.current(item.id) }}
                         className="flex items-center gap-1.5 whitespace-nowrap rounded-full bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white shadow-lg hover:brightness-110 disabled:opacity-60">
                         {cutting.has(item.id) ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Scissors className="h-3.5 w-3.5" />}{item.origSrc ? tl("Ripristina sfondo") : tl("Scontorna")}
@@ -3329,13 +3333,13 @@ export const CollaborativeCanvas = forwardRef<CanvasHandle, CollaborativeCanvasP
                         </button>
                       )}
                       {labeledImageIds.has(item.id) && (
-                        <button type="button" aria-pressed={!!item.hideLabels} onPointerDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); updateItem(item.id, { hideLabels: !item.hideLabels || undefined } as Partial<CanvasItem>) }}
+                        <button type="button" data-tour="canvas-labels-toggle" aria-pressed={!!item.hideLabels} onPointerDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); updateItem(item.id, { hideLabels: !item.hideLabels || undefined } as Partial<CanvasItem>) }}
                           className="flex items-center gap-1.5 whitespace-nowrap rounded-full bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white shadow-lg hover:brightness-110">
                           <Tag className="h-3.5 w-3.5" />{item.hideLabels ? tl("Mostra etichette") : tl("Nascondi etichette")}
                         </button>
                       )}
                       {onLabelImage && !labeledImageIds.has(item.id) && (
-                        <button type="button" onPointerDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); onLabelImage(item.id) }}
+                        <button type="button" data-tour="canvas-autolabel" onPointerDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); onLabelImage(item.id) }}
                           className="flex items-center gap-1.5 whitespace-nowrap rounded-full bg-[#e85c8d] px-3 py-1.5 text-xs font-semibold text-white shadow-lg hover:brightness-95">
                           <Sparkles className="h-3.5 w-3.5" />{tl("Auto-etichettatura")}
                         </button>

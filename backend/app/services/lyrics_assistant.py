@@ -6,7 +6,7 @@ import re
 from app.services.llm_service import llm_service
 from app.services.model_roles import pair_for
 
-ROLE = "chat.fast"
+ROLE = "audio.lyrics"
 STRUCTURES = {
     "classic": "strofa, ritornello, strofa, ritornello, bridge, ritornello finale",
     "short": "strofa e ritornello ripetuto (brano breve)",

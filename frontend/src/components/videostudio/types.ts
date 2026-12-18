@@ -1,9 +1,11 @@
 import { tl } from '@/i18n/tl'
 export interface Entity { id: string; name: string; kind: string; description: string; sheet_key?: string; sheet_ver?: number }
 export interface Shot {
-  id: string; n: number; title: string; narration: string; visual: string; motion: string; entities: string[]
+  id: string; n: number; title: string; narration: string; framing?: string; visual: string; motion: string; entities: string[]
   source?: 'upload'; clone_of?: string; transition?: string; transition_dur?: number
   status?: string; keyframe_key?: string; keyframe_ver?: number; video_key?: string; video_ver?: number; error?: string | null
+  review_note?: string
+  clip_engine?: { provider: 'local' | 'openrouter'; model?: string; label: string; duration?: number; resolution?: string | null }
   clip_dur?: number; trim_in?: number; trim_out?: number
   audio_key?: string; audio_ver?: number; audio_dur?: number
   audio_in?: number; audio_out?: number; audio_offset?: number | null
@@ -23,7 +25,7 @@ export interface Project {
 }
 export interface VideoStudioConfig {
   openrouter_configured: boolean; voice_configured: boolean
-  configured: boolean; image_model: string; image_credits: number; sheet_credits: number
+  configured: boolean; image_model: string; image_quality: string; image_credits: number; sheet_credits: number
   voice_credits_per_1000_chars: number; chars_per_second: number; shot_seconds: number
   styles: Array<{ key: string; label: string }>; aspects: string[]; transitions: Array<{ key: string; label: string }>
 }

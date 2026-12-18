@@ -31,6 +31,7 @@ scikit-learn==1.4.0
 pandas==2.2.0
 numpy==1.26.3
 sympy==1.12
+chess==1.11.2
 textblob==0.18.0.post0
 
 # Image ML

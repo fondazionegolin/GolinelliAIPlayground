@@ -32,11 +32,12 @@ from app.models.desktop import UserDesktop, DesktopWidget, AdminDesktopWidgetTem
 from app.models.calendar import CalendarEvent, CalendarEventTarget, SessionCalendarEvent
 from app.models.voice_call import VoiceCall, VoiceCallAnalysis, VoiceCallRecording, VoiceCallRecordingSegment
 from app.models.changelog import PlatformChangelogRelease
+from app.models.update_mail import UpdateMail, UpdateMailDelivery
 from app.models.live_interaction import LiveEscapeParticipant, LiveInteraction, LiveInteractionResponse, LiveInteractionRun
 from app.models.toy_lm import ToyLMJob, ToyLMJobPublication
 from app.models.presentation_style import PresentationStyle
 from app.models.presentation_theme import PresentationTheme
-from app.models.coding import CodingAgentRun, CodingBrief, CodingBuild, CodingCollaborator, CodingPullRequest, CodingDesignSystem, CodingFile, CodingMessage, CodingProject, CodingProjectData, CodingPublication, CodingReview, CodingVersion
+from app.models.coding import CodingAgentRun, CodingBrief, CodingBuild, CodingCollaborator, CodingPullRequest, CodingDesignSystem, CodingFile, CodingMessage, CodingProject, CodingProjectData, CodingPublication, CodingReview, CodingSiteAccount, CodingSiteFile, CodingVersion
 from app.models.vibe_platform import VibePlatform, VibePlatformAsset, VibePlatformEvent, VibePlatformMember, VibePlatformRecord, VibePlatformState
 from app.models.turing import TuringExperiment, TuringParticipant, TuringMessage, TuringPersona, TuringTeacherSettings
 from app.models.agentic import AgenticWorkflow, AgenticWorkflowRun, AgenticNodeRun, AgenticWorkflowTable, AgenticAssistantConversation
@@ -147,6 +148,8 @@ __all__ = [
     "CodingProject",
     "CodingProjectData",
     "CodingPublication",
+    "CodingSiteAccount",
+    "CodingSiteFile",
     "CodingReview",
     "CodingVersion",
     "TuringExperiment",

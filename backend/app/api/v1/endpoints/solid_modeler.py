@@ -32,6 +32,7 @@ from app.services.solid_modeler_agent import (
     SYSTEM_PROMPT,
     SceneExecutor,
     build_observation,
+    completion_review,
     describe_scene,
     initial_user_message,
     parse_step,
@@ -137,7 +138,8 @@ async def run_modeler_agent(
         executor = SceneExecutor(scene)
         messages: list[dict] = [{"role": "user", "content": initial_user_message(body.prompt, scene, selection)}]
         total_cost = 0.0
-        final_message = ""
+        completed = False
+        final_message = "Modello incompleto. Verifica il risultato dell’ultimo passo."
         yield _line({"type": "start", "provider": provider, "model": model, "max_steps": max_steps})
         try:
             for step in range(1, max_steps + 1):
@@ -184,16 +186,16 @@ async def run_modeler_agent(
                     "scene": executor.scene,
                 })
 
-                # Accept "done" only when the step executed cleanly; otherwise let the agent fix it.
-                if result.done and not errors and step < max_steps:
-                    blocking = [w for w in warnings if "sospeso" in w or "non è raggruppato" in w or "sotto il piatto" in w]
-                    if not blocking:
-                        final_message = result.message
-                        break
-                if result.done and step == max_steps:
+                review = completion_review(scene, executor.scene, step, warnings) if result.done and not errors else []
+                if result.done and not errors and not review:
+                    completed = True
                     final_message = result.message
                     break
-                messages.append({"role": "user", "content": build_observation(executor.scene, errors, warnings, step, max_steps)})
+                if step == max_steps:
+                    final_message = "Modello parziale. " + (errors or review or ["Verifica le ultime lavorazioni."])[0]
+                    break
+                observation = build_observation(executor.scene, errors, review if result.done and not errors else warnings, step, max_steps)
+                messages.append({"role": "user", "content": observation})
         except Exception as exc:
             logger.exception("solid modeler agent failed")
             yield _line({"type": "error", "detail": f"Errore dell'agente: {exc}", "scene": executor.scene})
@@ -202,7 +204,8 @@ async def run_modeler_agent(
         await save_scene(executor.scene)
         yield _line({
             "type": "done",
-            "message": final_message or "Ho costruito il modello: controlla le parti e ritocca a mano se serve.",
+            "partial": not completed,
+            "message": final_message or "Modello aggiornato.",
             "scene": executor.scene,
             "summary": describe_scene(executor.scene),
             "cost": round(total_cost, 6),
@@ -221,7 +224,7 @@ async def run_modeler_agent(
             thought = str(event.get("thought") or "").strip().splitlines()
             state.label = f"Passo {step} di {max_steps}" + (f": {thought[0][:140]}" if thought else "")
         elif kind == "done":
-            state.label = "Modello pronto"
+            state.label = "Modello parziale da verificare" if event.get("partial") else "Modello pronto"
         elif kind == "error":
             state.label = str(event.get("detail") or "Errore")[:200]
 

@@ -8,7 +8,7 @@ import { useState, useRef, useEffect, useCallback } from 'react'
 import { Button } from '@/components/ui/button'
 import {
   Plus, Trash2, Upload, Monitor, FileText, FileSpreadsheet, PenTool, User, MonitorPlay, Search, X,
-  History, ArrowUp, ArrowDown, GripVertical, CheckSquare, Save, FileUp, PanelTop, ChevronDown, Clock, Loader2 } from '@/components/icons'
+  History, ArrowUp, ArrowDown, GripVertical, CheckSquare, Save, FileUp, PanelTop, Clock, Loader2 } from '@/components/icons'
 import { filesApi, teacherApi } from '@/lib/api'
 import { DOCUMENT_IMPORT_ACCEPT, downloadExportedDocument, isSupportedDocumentFile } from '@/lib/documentFiles'
 import { printSlidesAsPdf } from '@/lib/slidesPdf'
@@ -24,6 +24,7 @@ import { DocumentEditorHeader, HeaderExportMenu, HeaderAssistantButton, HeaderIc
 import { DEFAULT_DOCUMENT_MARGINS, DEFAULT_PAGE_SETUP, documentRow, documentRulingBackground, documentUsableHeight, pageDimensions, readDocumentAgentPreference, readDocumentMargins, readPageSetup, saveDocumentAgentPreference, withPageBreaks, type PageSetup } from '@/lib/documentPage'
 import { DOCUMENT_TARGETS, takeHandoff } from '@/lib/platformHandoff'
 import { normalizeRichDocumentHtml } from '@/lib/richDocument'
+import { TOUR_ACTION_EVENT, type TourAction } from '@/lib/whatsNewTour'
 import { streamDocumentGeneration } from '@/lib/documentGeneration'
 import DocumentAgentChat, { type DocumentAssistContext } from '@/components/documents/DocumentAgentChat'
 import DocumentPageWidget from '@/components/documents/DocumentPageWidget'
@@ -44,10 +45,14 @@ import { useResourcePresence } from '@/hooks/useResourcePresence'
 import PresenceAvatars from '@/components/PresenceAvatars'
 import SlideStyleDialog from '@/components/presentation/SlideStyleDialog'
 import DocumentCreateRow from '@/components/documents/DocumentCreateRow'
+import { WORKBOOK_TEMPLATE } from '@/lib/checkExercise'
+import WorkbookStudio from '@/components/documents/WorkbookStudio'
+import type { WorkbookBrief, WorkbookPlan } from '@/lib/workbookPlan'
 import AuthenticatedWritingBar from '@/components/documents/AuthenticatedWritingBar'
 import { authenticatedWritingApi } from '@/lib/authenticatedWriting'
 import { NewSlideDialog } from '@/components/documents/NewSlideDialog'
 import { withImage, createSlideAt, withSlideBlocks, type DeckTheme, type RenderedDeck, type StudioSlide } from '@/lib/presentationStudio'
+import DocumentLibrarySection from '@/components/documents/DocumentLibrarySection'
 import DocumentCard from '@/components/documents/DocumentCard'
 import DocumentOpenModal, { type OpenableDocument } from '@/components/documents/DocumentOpenModal'
 import { SheetChartConfig, SheetCellStyles, SheetDimensions, SpreadsheetEditor } from '@/components/SpreadsheetEditor'
@@ -200,26 +205,6 @@ const DOC_TYPE_TONES: Record<'presentation' | 'document' | 'sheet' | 'canvas', P
 
 const docTone = (type: 'presentation' | 'document' | 'sheet' | 'canvas') => DOC_TYPE_TONES[type]
 
-function CollapsibleSection({ title, count, collapsed, onToggle, children }: {
-  title: React.ReactNode
-  count: number
-  collapsed: boolean
-  onToggle: () => void
-  children: React.ReactNode
-}) {
-  return (
-    <section>
-      <button type="button" onClick={onToggle} aria-expanded={!collapsed} className="mb-3 flex w-full items-center gap-2 text-left">
-        <ChevronDown className={`h-3.5 w-3.5 text-slate-400 transition-transform ${collapsed ? '-rotate-90' : ''}`} />
-        <h2 className="text-[10px] font-semibold text-slate-400">{title}</h2>
-        <span className="rounded-full bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-500">{count}</span>
-        <span className="h-px flex-1 bg-slate-200" />
-      </button>
-      {!collapsed && children}
-    </section>
-  )
-}
-
 export default function TeacherDocumentsPage() {
   const { toast } = useToast()
   const viewerId = useAuthStore(state => `teacher:${state.user?.id || 'anonymous'}`)
@@ -349,6 +334,7 @@ export default function TeacherDocumentsPage() {
   const [publishMode, setPublishMode] = useState<'published' | 'draft'>('published')
   const [showNewModal, setShowNewModal] = useState(false)
   const [showPresentationStudio, setShowPresentationStudio] = useState(false)
+  const [showWorkbookStudio, setShowWorkbookStudio] = useState(false)
   // Brief handed over by the chat (agentic hand-off): topic for the Presentation Studio, first request for the document assistant.
   const [studioTopic, setStudioTopic] = useState<string | undefined>()
   const [agentInitialPrompt, setAgentInitialPrompt] = useState<string | undefined>()
@@ -994,6 +980,19 @@ export default function TeacherDocumentsPage() {
     setViewMode('list')
   }
 
+  // The «Novità» tour brings the teacher back to the library before showing the create cards.
+  const closeEditorForTourRef = useRef(closeDocumentEditor)
+  closeEditorForTourRef.current = closeDocumentEditor
+  const viewModeForTourRef = useRef(viewMode)
+  viewModeForTourRef.current = viewMode
+  useEffect(() => {
+    const onTourAction = (event: Event) => {
+      if ((event as CustomEvent<TourAction>).detail === 'documents-library' && viewModeForTourRef.current === 'editor') closeEditorForTourRef.current()
+    }
+    window.addEventListener(TOUR_ACTION_EVENT, onTourAction)
+    return () => window.removeEventListener(TOUR_ACTION_EVENT, onTourAction)
+  }, [])
+
   const handleDeleteDraft = async (doc: DraftDocument) => {
     const id = doc.id
     if (!window.confirm(isEnglish ? `Delete "${doc.title}"? This cannot be undone.` : `Eliminare "${doc.title}"? L'operazione non si può annullare.`)) return
@@ -1306,7 +1305,7 @@ export default function TeacherDocumentsPage() {
   }, [])
   useEffect(() => { flushGeneratedContent() }, [editor, document.id, flushGeneratedContent])
 
-  const generateHandoffDocument = async (brief: string, title?: string, material?: string) => {
+  const generateHandoffDocument = async (brief: string, title?: string, material?: string, guided?: { plan: WorkbookPlan; brief: WorkbookBrief }) => {
     docGenerationAbortRef.current?.abort()
     const controller = new AbortController()
     docGenerationAbortRef.current = controller
@@ -1314,9 +1313,11 @@ export default function TeacherDocumentsPage() {
     generationDocIdRef.current = docId
     pendingGeneratedRef.current = { append: [] }
     setDocGeneration({ status: tl("Preparo il documento…"), written: 0, total: 0 })
+    let workbook = false
     try {
-      await streamDocumentGeneration({ brief, title, material }, (event) => {
+      await streamDocumentGeneration({ brief, title, material, plan: guided?.plan, workbook_brief: guided?.brief }, (event) => {
         if (generationDocIdRef.current !== docId) return
+        if (event.type === 'outline' || event.type === 'done') workbook = workbook || event.variant === 'python_exercises' || event.variant === 'workbook'
         if (event.type === 'status') setDocGeneration(current => current && { ...current, status: event.text })
         else if (event.type === 'outline') {
           setDocument(current => current.id === docId ? { ...current, title: event.title || current.title } : current)
@@ -1329,7 +1330,9 @@ export default function TeacherDocumentsPage() {
         }
         flushGeneratedContent()
       }, controller.signal)
-      toast({ title: tl("Documento pronto"), description: tl("Puoi rivederlo e rifinirlo con l'Assistente.") })
+      toast(workbook
+        ? { title: tl("Eserciziario pronto"), description: tl("Ogni esercizio controlla da solo la propria soluzione: un segno rosso indica quelli da rivedere.") }
+        : { title: tl("Documento pronto"), description: tl("Puoi rivederlo e rifinirlo con l'Assistente.") })
     } catch (error) {
       if (!controller.signal.aborted) {
         toast({ title: tl("Scrittura del documento interrotta"), description: error instanceof Error ? error.message : tl("Riprova."), variant: 'destructive' })
@@ -2135,6 +2138,16 @@ export default function TeacherDocumentsPage() {
               onBlank={() => { setShowPresentationStudio(false); createNewPresentation() }}
             />
           )}
+          {showWorkbookStudio && (
+            <WorkbookStudio
+              onClose={() => setShowWorkbookStudio(false)}
+              onBlank={() => { setShowWorkbookStudio(false); createNewDocument({ title: isEnglish ? 'Workbook' : 'Eserciziario', html: WORKBOOK_TEMPLATE }) }}
+              onCreate={(plan, brief) => {
+                setShowWorkbookStudio(false)
+                void generateHandoffDocument(plan.title, plan.title, undefined, { plan, brief })
+              }}
+            />
+          )}
           <input ref={documentFileInputRef} type="file" multiple accept={DOCUMENT_IMPORT_ACCEPT} className="hidden" onChange={(event) => void importDocumentFiles(Array.from(event.target.files || []))} />
           <div className="flex-1 overflow-y-auto">
             <div className="mx-auto max-w-[1400px] space-y-6 px-5 py-7 md:space-y-7 md:px-8">
@@ -2151,6 +2164,7 @@ export default function TeacherDocumentsPage() {
                 onNewSheet={createNewSheet}
                 onBrowseFiles={() => documentFileInputRef.current?.click()}
                 onNewAuthenticated={createAuthenticatedDocument}
+                onNewWorkbook={() => setShowWorkbookStudio(true)}
               />
 
               {/* Search */}
@@ -2198,7 +2212,7 @@ export default function TeacherDocumentsPage() {
               )}
 
               {filteredDrafts.length > 0 && (
-                <CollapsibleSection
+                <DocumentLibrarySection
                   title={<>{isEnglish ? 'My Drafts' : 'Le mie Bozze'} {docSearch && <span className="normal-case font-normal">({filteredDrafts.length})</span>}</>}
                   count={filteredDrafts.length}
                   collapsed={!docSearch && !!collapsedSections.drafts}
@@ -2219,7 +2233,7 @@ export default function TeacherDocumentsPage() {
                       />
                     ))}
                   </div>
-                </CollapsibleSection>
+                </DocumentLibrarySection>
               )}
 
               {docSearch && filteredDrafts.length === 0 && filteredTeacherDocuments.length === 0 && filteredStudentDocuments.length === 0 && (
@@ -2294,7 +2308,7 @@ export default function TeacherDocumentsPage() {
               )}
 
               {filteredTeacherDocuments.length > 0 && (
-                <CollapsibleSection
+                <DocumentLibrarySection
                   title={<>{isEnglish ? 'Shared by Teacher' : 'Condivisi dal docente'} {docSearch && <span className="normal-case font-normal">({filteredTeacherDocuments.length})</span>}</>}
                   count={filteredTeacherDocuments.length}
                   collapsed={!docSearch && !!collapsedSections.shared}
@@ -2321,7 +2335,7 @@ export default function TeacherDocumentsPage() {
                       />
                     ))}
                   </div>
-                </CollapsibleSection>
+                </DocumentLibrarySection>
               )}
               </div>
             </div>
@@ -2678,13 +2692,14 @@ export default function TeacherDocumentsPage() {
           )}
           {mode === 'document' && docGeneration && (
             <div className="pointer-events-none absolute inset-x-0 top-10 z-30 flex justify-center px-4">
-              <div role="status" aria-live="polite" className="ds-well-tile pointer-events-auto flex max-w-xl items-center gap-3 rounded-2xl px-3 py-2 shadow-[0_10px_30px_rgba(23,23,23,0.16)]">
-                <Loader2 className="h-4 w-4 shrink-0 animate-spin text-[var(--text-secondary)]" />
-                <span className="min-w-0 flex-1 truncate text-sm text-[var(--text-primary)]">{docGeneration.status}</span>
+              <div role="status" aria-live="polite" className="pointer-events-auto flex max-w-xl items-center gap-3 rounded-2xl bg-slate-900 px-3 py-2 text-white shadow-[0_10px_30px_rgba(23,23,23,0.28)]">
+                {/* Always dark with white ink: it floats over the light sheet in both themes. */}
+                <Loader2 className="h-4 w-4 shrink-0 animate-spin text-white/80" />
+                <span className="min-w-0 flex-1 truncate text-sm font-medium text-white">{docGeneration.status}</span>
                 {docGeneration.total > 0 && (
-                  <span className="shrink-0 text-xs tabular-nums text-[var(--text-secondary)]">{docGeneration.written}/{docGeneration.total}</span>
+                  <span className="shrink-0 text-xs tabular-nums text-white/75">{docGeneration.written}/{docGeneration.total}</span>
                 )}
-                <Button type="button" tone="neutral" surface="ghost" density="compact" onClick={() => docGenerationAbortRef.current?.abort()}>
+                <Button type="button" tone="neutral" surface="ghost" density="compact" className="!text-white hover:!bg-white/15" onClick={() => docGenerationAbortRef.current?.abort()}>
                   {tl("Interrompi")}
                 </Button>
               </div>

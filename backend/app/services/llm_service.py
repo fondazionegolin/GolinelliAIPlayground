@@ -86,8 +86,11 @@ async def _save_optimized_generated_image(image_bytes: bytes, upload_dir: Path) 
 # Matches messages that clearly need fresh/real-time data.
 _WEB_SEARCH_RE = re.compile(
     r'\b('
+    # Explicit requests to go online
+    r'internet|online|on-line|sul web|nel web|dal web|in rete|su google|wikipedia'
+    r'|search the web|search online|look it up|look up online|browse the web'
     # Italian temporal references
-    r'oggi|adesso|attuale|attualmente|corrente|correntemente'
+    r'|oggi|adesso|attuale|attualmente|corrente|correntemente'
     r'|recente|recenti|recentemente'
     r'|ultimo|ultima|ultimi|ultime'
     r'|aggiornato|aggiornati|aggiornata|aggiornate'
@@ -139,6 +142,41 @@ def _openai_supports_web_search(model: str) -> bool:
     return not (model.startswith('o1') or model.startswith('o3'))
 
 
+def _has_native_web_search(provider: str, model: str) -> bool:
+    return provider == "anthropic" or (provider == "openai" and _openai_supports_web_search(model))
+
+
+def _last_user_text(messages: list[dict]) -> str:
+    for msg in reversed(messages):
+        if msg.get('role') != 'user':
+            continue
+        content = msg.get('content', '')
+        if isinstance(content, list):
+            content = ' '.join(p.get('text', '') for p in content if isinstance(p, dict) and p.get('type') == 'text')
+        return str(content or '')
+    return ''
+
+
+async def _with_search_results(system_prompt: Optional[str], messages: list[dict]) -> Optional[str]:
+    """Providers without a built-in web search tool (DeepSeek, Gemini, OpenRouter, Ollama, OpenAI o-series) get
+    fresh search results in the system prompt instead, so they can answer with sources rather than refusing."""
+    from app.services.web_search_service import web_search_service
+
+    query = re.sub(r'\s+', ' ', _last_user_text(messages)).strip()[:300]
+    if not query:
+        return system_prompt
+    results = await web_search_service.search(query, num_results=5)
+    if not results:
+        return system_prompt
+    sources = "\n".join(f"[{i}] {r.title} — {r.url}\n{r.snippet}" for i, r in enumerate(results, 1))
+    block = (
+        "\n\n[RISULTATI DI RICERCA WEB] Hai accesso a Internet tramite questa ricerca, eseguita ora per l'ultima "
+        "domanda dell'utente. Usa questi risultati per rispondere, cita le fonti con il loro URL e non dire che non "
+        "puoi accedere a Internet. Se i risultati non bastano, dillo.\n" + sources
+    )
+    return (system_prompt or "") + block
+
+
 # Appended to every chat/generation system prompt. Many platform prompts are written in Italian and
 # several say "rispondi in italiano"; without this the models answer in Italian even when the
 # person writes to them in English.
@@ -156,6 +194,29 @@ LANGUAGE_RULE = (
 def with_language_rule(system_prompt: Optional[str]) -> str:
     base = system_prompt or ""
     return base if LANGUAGE_RULE_MARKER in base else base + LANGUAGE_RULE
+
+
+# Appended to every multi-turn conversation (all chatbots: teacher support, student tutor, teacherbots, ...).
+# Users often change task inside one chat; without this the model keeps editing or continuing the first piece of work.
+FOCUS_RULE_MARKER = "[CONVERSATION FOCUS]"
+FOCUS_RULE = (
+    f"\n\n{FOCUS_RULE_MARKER} A single chat can move through several unrelated tasks. The user's most recent "
+    "message defines the current task. When it starts something new (a different artifact, topic or goal), switch to "
+    "it fully and do not carry over the content, format or constraints of earlier work unless the user asks for them. "
+    "A follow-up without an explicit object ('change it', 'make it shorter', 'add a section', 'modificalo', "
+    "'aggiungi...') refers to the most recent piece of work, never to an older one; when the user names an earlier "
+    "piece explicitly, work on that one. Keep the earlier turns as background so you can return to them when the "
+    "user refers back, and if it is genuinely unclear which piece of work is meant, ask one short question."
+)
+
+
+def with_conversation_rules(system_prompt: Optional[str], messages: list[dict]) -> str:
+    """Language rule always; the focus rule only for real multi-turn chats (two or more user turns)."""
+    base = with_language_rule(system_prompt)
+    user_turns = sum(1 for m in messages if m.get("role") == "user")
+    if user_turns < 2 or FOCUS_RULE_MARKER in base:
+        return base
+    return base + FOCUS_RULE
 
 
 class LLMService:
@@ -204,13 +265,15 @@ class LLMService:
             text = await load_simulation.complete(messages, system_prompt, sim)
             return LLMResponse(content=text, provider=provider or settings.DEFAULT_LLM_PROVIDER, model=model or "",
                                prompt_tokens=sum(len(str(m.get("content", ""))) for m in messages) // 4, completion_tokens=len(text) // 4)
-        system_prompt = with_language_rule(system_prompt)
+        system_prompt = with_conversation_rules(system_prompt, messages)
         provider = provider or settings.DEFAULT_LLM_PROVIDER
         model = model or default_model_for(provider)
         model = normalize_llm_model(provider, model) or model
         use_web_search = allow_web_search and _needs_web_search(messages)
         if use_web_search:
             logger.info("Web search enabled for %s/%s", provider, model)
+            if not _has_native_web_search(provider, model):
+                system_prompt = await _with_search_results(system_prompt, messages)
 
         if provider == "openai":
             return await self._generate_openai(messages, system_prompt, model, temperature, max_tokens, use_web_search)
@@ -550,12 +613,14 @@ class LLMService:
             async for chunk in load_simulation.stream(messages, system_prompt, sim):
                 yield chunk
             return
-        system_prompt = with_language_rule(system_prompt)
+        system_prompt = with_conversation_rules(system_prompt, messages)
         provider = provider or settings.DEFAULT_LLM_PROVIDER
         model = model or default_model_for(provider)
         use_web_search = allow_web_search and _needs_web_search(messages)
         if use_web_search:
             logger.info("Web search enabled (stream) for %s/%s", provider, model)
+            if not _has_native_web_search(provider, model):
+                system_prompt = await _with_search_results(system_prompt, messages)
 
         if provider == "openai":
             source = self._stream_openai(messages, system_prompt, model, temperature, max_tokens, use_web_search)

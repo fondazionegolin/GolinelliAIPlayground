@@ -1,5 +1,5 @@
 import { NumberField } from './NumericField'
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import * as THREE from 'three'
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js'
 import { applyMaterialPreset, materialById } from './materials'
@@ -1296,7 +1296,10 @@ export default function SolidModelerViewport({
   // ── Editable dimensions on the edges of the selected object (Tab to focus) ──
   const dimLabels = useRef<(HTMLLabelElement | null)[]>([])
   const dimInputs = useRef<(HTMLInputElement | null)[]>([])
-  const dimObject = !readOnly && transformMode !== 'rotate' && transformMode !== 'extrude' && selection.length === 1 ? objects.find(o => o.id === selection[0] && o.kind !== 'sketch') : undefined
+  const [dimensionId, setDimensionId] = useState<string | null>(null)
+  const selectedId = selection.length === 1 ? selection[0] : null
+  useEffect(() => { setDimensionId(null) }, [selectedId, transformMode, edgeMode])
+  const dimObject = !readOnly && selectedId && (transformMode === 'scale' || dimensionId === selectedId) ? objects.find(o => o.id === selection[0] && o.kind !== 'sketch') : undefined
   useEffect(() => {
     const t = three.current
     if (!t || !dimObject || !dimensions) return
@@ -1313,6 +1316,7 @@ export default function SolidModelerViewport({
       const cam = t.sketchView ? t.ortho : t.camera
       const c = centre.clone().project(cam)
       const cx = (c.x + 1) * w / 2, cy = (1 - c.y) * h / 2
+      const placed: { x: number; y: number }[] = []
       anchors.forEach((p, i) => {
         const el = dimLabels.current[i]
         if (!el) return
@@ -1322,6 +1326,14 @@ export default function SolidModelerViewport({
         const dx = x - cx, dy = y - cy, d = Math.hypot(dx, dy) || 1
         x += (dx / d) * 46
         y += (dy / d) * 30 + (i === 2 ? 0 : 6)
+        // Short edges often project to the same point. Keep the input rows disjoint.
+        x = THREE.MathUtils.clamp(x, 70, Math.max(70, w - 70))
+        y = THREE.MathUtils.clamp(y, 20, Math.max(20, h - 20))
+        const offsets = [0, 40, -40, 80, -80]
+        const row = offsets.map(dy => y + dy).find(v => v >= 18 && v <= h - 18 &&
+          placed.every(q => Math.abs(x - q.x) >= 136 || Math.abs(v - q.y) >= 38))
+        y = row ?? y
+        placed.push({ x, y })
         el.style.left = `${x}px`
         el.style.top = `${y}px`
         el.style.display = s.z > 1 || t.sketchView ? 'none' : 'flex'
@@ -1333,7 +1345,10 @@ export default function SolidModelerViewport({
   }, [dimObject, dimensions])
   useEffect(() => {
     if (!apiRef?.current && !localApi.current) return
-    const focus = () => { const i = dimInputs.current[0]; if (i) { i.focus(); i.select() } }
+    const focus = () => {
+      setDimensionId(selectedId)
+      requestAnimationFrame(() => { dimInputs.current[0]?.focus(); dimInputs.current[0]?.select() })
+    }
     if (localApi.current) localApi.current.focusDimensions = focus
     if (apiRef?.current) apiRef.current.focusDimensions = focus
   })
@@ -1369,7 +1384,8 @@ export default function SolidModelerViewport({
   return <>
     <div ref={hostRef} className="absolute inset-0" />
     {dimObject && dimensions && (
-      <div className="pointer-events-none absolute inset-0 z-[5]">
+      <div className="pointer-events-none absolute inset-0 z-[5]"
+        onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) setDimensionId(null) }}>
         {(['X', 'Y', 'Z'] as const).map((axisLabel, i) => (
           <label
             key={axisLabel}
@@ -1387,6 +1403,7 @@ export default function SolidModelerViewport({
               aria-label={tl("Dimensione {0}", axisLabel)}
               onFocus={e => e.currentTarget.select()}
               onKeyDown={e => {
+                if (e.key === 'Escape') setDimensionId(null)
                 if (e.key === 'Tab') {
                   e.preventDefault()
                   dimInputs.current[(i + (e.shiftKey ? 2 : 1)) % 3]?.focus()

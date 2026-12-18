@@ -19,6 +19,7 @@ from fastapi import HTTPException
 
 from app.core.config import settings
 from app.core.pricing import USD_TO_EUR
+from app.services.model_roles import model_for
 from app.services import voice_lab as eleven
 from app.services import voice_lab_billing as billing
 from app.services.credit_service import to_credits
@@ -131,7 +132,8 @@ async def default_eleven_voice() -> str:
 async def _speak_elevenlabs(text: str, language: str, voice_id: Optional[str], tick: Callable[[float], Awaitable[None]]) -> tuple[bytes, str, str]:
     if not settings.ELEVENLABS_API_KEY:
         raise HTTPException(503, "ElevenLabs non configurato")
-    model, limit = await eleven_model_for(language)
+    preferred = model_for("audio.recording_tts")
+    model, limit = await eleven_model_for(language, (preferred, *ELEVEN_MODEL_PREFERENCE))
     voice = eleven.identifier(voice_id) if voice_id else await default_eleven_voice()
     parts: list[bytes] = []
     chunks = split_text(text, limit)
@@ -248,7 +250,7 @@ async def synthesize(
         if progress:
             await progress(0.05, f"Voce · {label}" if position == 0 else f"ElevenLabs non disponibile: provo {label}")
         info = (await openrouter_models()).get(fallback) if name == "openrouter" else None
-        model_hint = "eleven_multilingual_v2" if name == "elevenlabs" else fallback
+        model_hint = model_for("audio.recording_tts") if name == "elevenlabs" else fallback
         price = _price(name, model_hint, characters, info)
         tx = await billing.reserve(db, teacher, price, model_hint, provider=name)  # 402 when credits are short: no fallback helps
         started = time.time()
@@ -295,7 +297,8 @@ async def synthesize_timed(db, teacher, text: str, language: str, *, voice_id: O
         raise HTTPException(422, "Non c'è testo da leggere")
     if not settings.ELEVENLABS_API_KEY:
         raise HTTPException(503, "ElevenLabs non configurato")
-    model, limit = await eleven_model_for(language, LIVE_MODEL_PREFERENCE)
+    preferred = model_for("audio.live_tts")
+    model, limit = await eleven_model_for(language, (preferred, *LIVE_MODEL_PREFERENCE))
     if len(text) > limit:
         raise HTTPException(422, "Testo troppo lungo")
     voice = eleven.identifier(voice_id) if voice_id else await default_eleven_voice()

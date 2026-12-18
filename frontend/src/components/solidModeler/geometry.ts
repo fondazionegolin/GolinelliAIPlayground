@@ -265,7 +265,7 @@ function brushFor(obj: SceneObject): Brush {
   return brush
 }
 
-function mergeFallback(children: SceneObject[]): THREE.BufferGeometry {
+function mergeParts(children: SceneObject[]): THREE.BufferGeometry {
   const parts = children.map(c => {
     const src = c.kind === 'group' ? groupGeometry(c) : unitGeometry(c.kind, c.params, c.size)
     const g = src.index ? src.toNonIndexed() : src.clone()
@@ -273,6 +273,18 @@ function mergeFallback(children: SceneObject[]): THREE.BufferGeometry {
     return g
   })
   return mergeGeometries(parts, false) ?? new THREE.BufferGeometry()
+}
+
+// A grid of separate keys or holes needs no Boolean unions. Use conservative bounds
+// so touching, mixed or intersecting parts still go through the normal CSG path.
+function separateCopies(parts: SceneObject[]) {
+  if (parts.length < 2 || parts.length > 100 || parts.some(p => p.kind === 'group' || p.kind === 'sketch' || p.kind !== parts[0].kind)) return false
+  const boxes = parts.map(p => {
+    const geom = objectGeometry(p)
+    if (!geom.boundingBox) geom.computeBoundingBox()
+    return geom.boundingBox!.clone().applyMatrix4(objectMatrix(p))
+  })
+  return boxes.every((box, i) => !boxes.slice(0, i).some(other => box.intersectsBox(other)))
 }
 
 /** Group-local geometry: union of solid children minus hole children (all-holes group = union of holes). */
@@ -285,14 +297,18 @@ export function groupGeometry(group: GroupObject): THREE.BufferGeometry {
   const base = solids.length ? solids : holes
   let geometry: THREE.BufferGeometry
   try {
-    let acc: Brush = brushFor(base[0])
-    for (const c of base.slice(1)) acc = evaluator.evaluate(acc, brushFor(c), ADDITION)
-    if (solids.length) for (const h of holes) acc = evaluator.evaluate(acc, brushFor(h), SUBTRACTION)
-    // CSG output lives in brush A's local frame; bake that frame (clone: acc may still hold a cached unit geometry).
-    geometry = acc.geometry.clone().applyMatrix4(acc.matrixWorld)
+    if (base.length === group.children.length && separateCopies(base)) {
+      geometry = mergeParts(base)
+    } else {
+      let acc: Brush = brushFor(base[0])
+      for (const c of base.slice(1)) acc = evaluator.evaluate(acc, brushFor(c), ADDITION)
+      if (solids.length) for (const h of holes) acc = evaluator.evaluate(acc, brushFor(h), SUBTRACTION)
+      // CSG output lives in brush A's local frame; bake that frame (clone: acc may still hold a cached unit geometry).
+      geometry = acc.geometry.clone().applyMatrix4(acc.matrixWorld)
+    }
   } catch (err) {
     console.warn('CSG failed, falling back to merge', err)
-    geometry = mergeFallback(solids.length ? solids : holes)
+    geometry = mergeParts(base)
   }
   geometry.computeBoundingBox()
   geometry.computeBoundingSphere()

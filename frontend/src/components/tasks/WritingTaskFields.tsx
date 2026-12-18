@@ -64,7 +64,7 @@ export default function WritingTaskFields({ prompt, onPromptChange, limit, onLim
   }
 
   return (
-    <div className="space-y-4 pt-2">
+    <div data-tour="writing-fields" className="space-y-4 pt-2">
       <p className="flex items-start gap-2 text-xs text-[var(--text-secondary)]">
         <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0" />
         {tl("Gli studenti svolgono il tema in Scrittura autenticata: solo tastiera, niente incolla e niente AI. La traccia resta fissa in alto mentre scrivono; consegnano sigillando il testo.")}

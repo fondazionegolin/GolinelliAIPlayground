@@ -1,6 +1,10 @@
+import { useState } from 'react'
 import { ArrowRight, Sparkles } from '@/components/icons'
 import { NavSectionArt } from '@/components/NavSectionArt'
+import { useToast } from '@/components/ui/use-toast'
 import { Button } from '@/design'
+import { filesApi } from '@/lib/api'
+import { downloadExportedDocument } from '@/lib/documentFiles'
 import type { PlatformHandoff } from '@/lib/platformHandoff'
 import { tl } from '@/i18n/tl'
 
@@ -20,6 +24,22 @@ export function PlatformHandoffCard({ handoff, onOpen, disabledReason }: {
   /** Why the section cannot be opened right now (e.g. no active session): shown instead of the action. */
   disabledReason?: string
 }) {
+  const { toast } = useToast()
+  const [downloading, setDownloading] = useState(false)
+  const csvFileId = handoff.target === 'spreadsheet' ? handoff.source_file_id : undefined
+  const downloadCsv = async () => {
+    if (!csvFileId || downloading) return
+    setDownloading(true)
+    try {
+      const { data } = await filesApi.getContent(csvFileId)
+      downloadExportedDocument(data, handoff.title || tl('Tabella'), 'csv')
+    } catch {
+      toast({ title: tl('Download del CSV non riuscito'), variant: 'destructive' })
+    } finally {
+      setDownloading(false)
+    }
+  }
+
   return (
     <div className="ds-semantic-surface mt-2 flex flex-wrap items-center gap-3 rounded-xl bg-[rgba(123,105,201,0.055)] p-3">
       {TARGET_ART_PATH[handoff.target]
@@ -27,10 +47,17 @@ export function PlatformHandoffCard({ handoff, onOpen, disabledReason }: {
         : <Sparkles className="h-5 w-5 flex-shrink-0 text-[var(--text-secondary)]" />}
       <div className="min-w-0 flex-1">
         <div className="truncate text-xs font-semibold text-[var(--text-primary)]">{handoff.title || handoff.label}</div>
-        <div className="text-xs font-semibold text-[var(--text-secondary)]">
-          {disabledReason || tl("Si apre in {0} con questa richiesta già pronta.", handoff.label)}
-        </div>
+        {(disabledReason || !handoff.draft_id) && (
+          <div className="text-xs font-semibold text-[var(--text-secondary)]">
+            {disabledReason || tl("Si apre in {0} con questa richiesta già pronta.", handoff.label)}
+          </div>
+        )}
       </div>
+      {csvFileId && (
+        <Button tone="neutral" surface="outline" density="compact" disabled={downloading} onClick={() => void downloadCsv()}>
+          {downloading ? tl('Scarico il CSV…') : tl('Scarica CSV')}
+        </Button>
+      )}
       {!disabledReason && (
         <Button tone="accent" surface="solid" density="compact" onClick={() => onOpen(handoff)}>
           {tl("Apri in {0}", handoff.label)} <ArrowRight className="ml-1 h-3.5 w-3.5" />

@@ -13,14 +13,14 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.services.model_roles import openai_image_model
+from app.services.model_roles import model_for
 from app.api.deps import get_current_teacher
 from app.core.config import settings
 from app.core.database import get_db
 from app.models.user import User
 from app.models.video_project import VideoProject
 from app.core.pricing import USD_TO_EUR
-from app.services import openrouter, podcasts, voice_lab_billing
+from app.services import model_selection, openrouter, podcasts, voice_lab_billing
 from app.services.credit_service import credit_service, to_credits
 from app.services import video_studio as studio
 from app.services.document_processor import document_processor
@@ -68,6 +68,7 @@ class VoiceChoice(BaseModel):
 class ClipRequest(BaseModel):
     prompt: str = Field(min_length=5, max_length=2000)
     position: int | None = None  # index in the timeline; None = at the end
+    with_clip: bool = False      # False = only the starting image: the user reviews it before paying for the clip
 
 
 class RenderSelection(ShotSelection):
@@ -76,6 +77,15 @@ class RenderSelection(ShotSelection):
     duration: int | None = Field(default=None, ge=1, le=60)  # None = sized on the narration
     resolution: str | None = Field(default=None, max_length=20)
     voice: VoiceChoice | None = None
+
+
+class ExportOptions(BaseModel):
+    voice: VoiceChoice | None = None  # narrator for the final cut; None = no voice-over
+
+
+class VideoGeneration(RenderSelection):
+    provider: Literal["local", "openrouter"] = "local"
+    rewrite: bool = False
 
 
 def _serialize(p: VideoProject, full: bool = True) -> dict:
@@ -127,9 +137,10 @@ def _credits(usd: float) -> float:
 async def get_config(_: Teacher):
     return {
         "configured": bool(settings.OPENAI_API_KEY),
-        "image_model": openai_image_model(),
+        "image_model": model_for("video.storyboard"),
+        "image_quality": settings.VIDEO_STUDIO_IMAGE_QUALITY,
         "image_credits": _credits(studio.image_cost_usd()),
-        "sheet_credits": _credits(studio.IMAGE_COST_BY_QUALITY["low"]),
+        "sheet_credits": _credits(studio.image_cost_usd("low")),
         "voice_credits_per_1000_chars": _credits(voice_lab_billing.quote("tts", characters=1000, model=settings.VIDEO_STUDIO_TTS_MODEL)["usd"]),
         "chars_per_second": studio.VOICE_CHARS_PER_SECOND,
         "shot_seconds": studio.SHOT_SECONDS,
@@ -141,32 +152,47 @@ async def get_config(_: Teacher):
     }
 
 
-@router.get("/video-models")
-async def list_video_models(_: Teacher):
-    """Every OpenRouter model able to animate a still frame, straight from the live catalogue."""
-    if not settings.OPENROUTER_API_KEY:
-        return []
+async def _video_catalog() -> list[dict]:
     try:
         async with httpx.AsyncClient(timeout=25) as client:
-            live = await openrouter.video_catalog(client)
+            return await openrouter.video_catalog(client)
     except httpx.HTTPError as exc:
         raise HTTPException(status_code=502, detail="Catalogo video OpenRouter non raggiungibile") from exc
+
+
+async def _require_video_model(db: AsyncSession, model_id: str | None) -> dict:
+    if not model_id:
+        raise HTTPException(422, "Scegli un modello video")
+    if not settings.OPENROUTER_API_KEY:
+        raise HTTPException(503, "OPENROUTER_API_KEY non configurata nel file .env")
+    if model_id in await model_selection.blocked_video_models(db):
+        raise HTTPException(422, "Modello disabilitato dall'amministratore per Video Studio")
+    model = next((item for item in await _video_catalog() if item["id"] == model_id), None)
+    if model is None:
+        raise HTTPException(422, "Modello video non disponibile su OpenRouter")
+    return model
+
+
+@router.get("/video-models")
+async def list_video_models(_: Teacher, db: Db):
+    """Video models compatible with the storyboard and available to teachers."""
+    if not settings.OPENROUTER_API_KEY:
+        return []
+    live = await _video_catalog()
+    blocked = await model_selection.blocked_video_models(db)
     result = []
     for m in live:
+        if m["id"] in blocked:
+            continue
         resolutions = m.get("supported_resolutions") or []
         audio = bool(m.get("generate_audio"))
-        per_res = {}
-        for res in resolutions or [None]:
-            usd = openrouter.sku_usd_per_second(m, res, False)
-            if usd is not None:
-                per_res[res or "default"] = _credits(usd)
         result.append({
             "id": m["id"], "name": m.get("name") or m["id"],
             "supported_durations": sorted(m["supported_durations"]),
             "supported_resolutions": resolutions,
             "supported_aspect_ratios": m.get("supported_aspect_ratios") or [],
             "default_resolution": openrouter.default_resolution(resolutions),
-            "credits_per_second": per_res,
+            "credits_per_second": {res: _credits(usd) for res, usd in openrouter.video_rates(m).items()},
             "has_audio": audio,
         })
     result.sort(key=lambda m: min(m["credits_per_second"].values(), default=1e9))
@@ -257,8 +283,8 @@ async def extract_text(_: Teacher, file: UploadFile = File(...)):
 async def generate_script(project_id: uuid.UUID, admin: Teacher, db: Db):
     project = await _get(db, project_id, admin)
     _require_idle(project)
-    if len((project.source_text or "").strip()) < 40:
-        raise HTTPException(status_code=400, detail="Servono almeno 40 caratteri di testo sorgente")
+    if max(len((project.source_text or "").strip()), len((project.brief or "").strip())) < 40:
+        raise HTTPException(status_code=400, detail="Scrivi almeno 40 caratteri nel brief o nel testo sorgente")
     try:
         script = await studio.generate_script(project)
     except Exception as exc:  # noqa: BLE001
@@ -275,7 +301,8 @@ async def generate_script(project_id: uuid.UUID, admin: Teacher, db: Db):
 
 
 SERVER_FIELDS = ("keyframe_key", "keyframe_ver", "video_key", "video_ver", "clip_dur", "audio_key", "audio_ver",
-                 "audio_dur", "audio_sig", "audio_in", "audio_out", "status", "error", "source", "openrouter_job_id")
+                 "audio_dur", "audio_sig", "audio_in", "audio_out", "status", "error", "source", "openrouter_job_id",
+                 "review_note", "clip_engine")
 
 
 @router.put("/projects/{project_id}/script")
@@ -297,7 +324,7 @@ async def update_script(project_id: uuid.UUID, body: ScriptUpdate, admin: Teache
             sid = studio.new_id()
         seen.add(sid)
         source = old.get(raw.get("clone_of") or sid)  # a split clip inherits the media of its parent
-        shot = {k: raw.get(k, "") for k in ("title", "narration", "visual", "motion")}
+        shot = {k: str(raw.get(k) or "") for k in ("title", "narration", "framing", "visual", "motion")}
         shot.update(id=sid, n=i, entities=[str(e) for e in raw.get("entities", [])])
         transition = raw.get("transition") if raw.get("transition") in studio.TRANSITIONS else "none"
         if i > 1 and transition != "none":
@@ -314,11 +341,16 @@ async def update_script(project_id: uuid.UUID, body: ScriptUpdate, admin: Teache
             if raw.get("clone_of") and raw.get("clone_of") != sid:
                 for k in ("audio_key", "audio_ver", "audio_dur", "audio_sig", "audio_in", "audio_out"):
                     shot.pop(k, None)
-            if source.get("visual") != shot["visual"] or source.get("entities") != shot["entities"]:
+            if (source.get("visual") != shot["visual"] or source.get("entities") != shot["entities"]
+                    or (source.get("framing") or "") != shot["framing"]):
                 if source.get("source") != "upload" and not raw.get("clone_of"):
-                    for k in ("keyframe_key", "keyframe_ver", "video_key", "video_ver", "clip_dur", "openrouter_job_id"):
+                    for k in ("keyframe_key", "keyframe_ver", "video_key", "video_ver", "clip_dur", "openrouter_job_id", "review_note", "clip_engine"):
                         shot.pop(k, None)
                     shot["status"] = "pending"
+            if source.get("motion", "") != shot["motion"] and source.get("source") != "upload" and not raw.get("clone_of"):
+                for k in ("video_key", "video_ver", "clip_dur", "openrouter_job_id", "review_note", "clip_engine"):
+                    shot.pop(k, None)
+                shot["status"] = "keyframe" if shot.get("keyframe_key") else "pending"
             if shot.get("audio_key"):  # voice-over track: trims and manual position
                 a_dur = float(shot.get("audio_dur") or 0)
                 try:
@@ -382,8 +414,7 @@ async def start_storyboard(project_id: uuid.UUID, body: ShotSelection, admin: Te
         raise HTTPException(status_code=400, detail="Genera prima lo script")
     todo = [s for s in script["shots"] if s.get("source") != "upload"
             and (s["id"] in body.shots if body.shots else not s.get("keyframe_key"))]
-    sheets = [e for e in script.get("entities", []) if e["id"] in studio.sheet_entities(script) and not e.get("sheet_key")]
-    await _require_credits(db, admin, len(todo) * studio.image_cost_usd() + len(sheets) * studio.IMAGE_COST_BY_QUALITY["low"])
+    await _require_credits(db, admin, studio.storyboard_cost(script, todo))
     project.script = script
     project.status, project.error = "storyboarding", None
     await db.commit()
@@ -397,79 +428,125 @@ async def start_storyboard(project_id: uuid.UUID, body: ShotSelection, admin: Te
 @router.post("/projects/{project_id}/render")
 async def start_render(project_id: uuid.UUID, body: RenderSelection, admin: Teacher, db: Db):
     """Clips from the keyframes with the chosen video model, voice-over, then the final cut."""
+    return await _start_render(project_id, body, admin, db)
+
+
+@router.post("/projects/{project_id}/generate")
+async def generate_video(project_id: uuid.UUID, body: VideoGeneration, admin: Teacher, db: Db):
+    """Run the entire video pipeline as a single background job, reusing assets when resuming."""
+    if body.shots is not None:
+        raise HTTPException(status_code=400, detail="Questo comando genera l'intero video")
+    return await _start_render(project_id, body, admin, db, complete=True, rewrite=body.rewrite)
+
+
+async def _start_render(project_id: uuid.UUID, body: RenderSelection, admin: User, db: AsyncSession, *,
+                        complete: bool = False, rewrite: bool = False):
     project = await _get(db, project_id, admin)
     _require_idle(project)
     script = studio.ensure_ids(copy.deepcopy(project.script or {}))
     shots = script.get("shots", [])
-    if not any(s.get("keyframe_key") for s in shots):
+    write_script = complete and (rewrite or not shots)
+    if write_script and max(len((project.source_text or "").strip()), len((project.brief or "").strip())) < 40:
+        raise HTTPException(status_code=400, detail="Scrivi almeno 40 caratteri nel brief o nel testo sorgente")
+    if complete and (write_script or any(s.get("source") != "upload" and not s.get("keyframe_key") for s in shots)):
+        _require_key()
+    if not complete and not any(s.get("keyframe_key") for s in shots):
         raise HTTPException(status_code=400, detail="Genera prima le immagini")
     render_settings: dict = {"provider": "local"}
     price_per_second = 0.0
+    durations: list[int] = [studio.SHOT_SECONDS]
     if body.provider == "openrouter":
-        if not settings.OPENROUTER_API_KEY:
-            raise HTTPException(status_code=503, detail="OPENROUTER_API_KEY non configurata nel file .env")
+        live = await _require_video_model(db, body.model)
         try:
-            async with httpx.AsyncClient(timeout=25) as client:
-                live = next((m for m in await openrouter.video_catalog(client) if m["id"] == body.model), None)
-            if not live:
-                raise ValueError("Modello video non disponibile su OpenRouter")
             resolution = body.resolution or openrouter.default_resolution(live.get("supported_resolutions"))
             openrouter.validate_video_options(live, body.duration or live["supported_durations"][0], project.aspect, resolution)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-        except httpx.HTTPError as exc:
-            raise HTTPException(status_code=502, detail="Catalogo video OpenRouter non raggiungibile") from exc
         render_settings = {"provider": "openrouter", "model": body.model, "duration": body.duration, "resolution": resolution}
         price_per_second = openrouter.sku_usd_per_second(live, resolution, False) or 0.0
+        durations = live["supported_durations"]
     voice = body.voice
     if voice and not settings.ELEVENLABS_API_KEY:
         raise HTTPException(status_code=503, detail="ELEVENLABS_API_KEY non configurata nel file .env")
     if voice and voice.voice_id not in {v["voice_id"] for v in await podcasts.list_voices()}:
         raise HTTPException(status_code=422, detail="Voce non disponibile nell'account ElevenLabs")
 
-    previous = script.get("render_settings", {"provider": "local"})
-    if previous != render_settings:
-        # Clips from a different model/settings must not be silently reused.
-        for shot in shots:
-            if shot.get("source") == "upload":
-                continue
-            for k in ("video_key", "video_ver", "clip_dur", "trim_in", "trim_out", "openrouter_job_id"):
-                shot.pop(k, None)
-        project.final_key = None
+    # Every clip records the engine that made it (`clip_engine`): changing model never wipes clips already
+    # approved. The caller lists the clips to (re)generate; with no list only missing clips are made.
     script["render_settings"] = render_settings
     if voice:
         script["voice"] = {"voice_id": voice.voice_id, "name": voice.name}
-    elif "voice" in script and body.provider and body.shots is None:
+    elif "voice" in script and body.shots is None:
         script.pop("voice")
-    targets = [s for s in shots if s.get("source") != "upload" and s.get("keyframe_key")
+    targets = [s for s in shots if s.get("source") != "upload" and (complete or s.get("keyframe_key"))
                and (s["id"] in body.shots if body.shots else not s.get("video_key"))]
-    seconds = sum(render_settings.get("duration") or openrouter.pick_duration([3, 4, 5, 6, 8, 10], studio.estimate_clip_seconds(s.get("narration", ""))) for s in targets)
-    chars = sum(len((s.get("narration") or "").strip()) for s in shots if voice and (not body.shots or s["id"] in body.shots))
-    voice_usd = voice_lab_billing.quote("tts", characters=chars, model=settings.VIDEO_STUDIO_TTS_MODEL)["usd"] if chars else 0.0
-    await _require_credits(db, admin, seconds * price_per_second + voice_usd)
+    if write_script:
+        minimum_cost = studio.image_cost_usd() * project.target_shots
+    else:
+        voice_targets = [s for s in shots if not body.shots or s["id"] in body.shots]
+        minimum_cost = studio.render_cost(script, targets, voice_targets, durations, price_per_second)
+        if complete:
+            minimum_cost += studio.storyboard_cost(script, [s for s in targets if not s.get("keyframe_key")])
+    await _require_credits(db, admin, minimum_cost)
+    _require_idle(project)
     if body.shots:
         for shot in shots:
             if shot["id"] in body.shots:
                 shot.pop("openrouter_job_id", None)
-    project.script = script
-    project.status, project.error = "rendering", None
+    if not write_script:
+        project.script = script
+    project.status = "scripting" if write_script else "storyboarding" if complete else "rendering"
+    project.error, project.phase_label = None, None
+    if complete and not write_script:
+        project.final_key = None
     await db.commit()
     await db.refresh(project)
-    ids = body.shots
-    await studio.launch(project.id, lambda pid: studio.run_render(pid, ids), owner=admin,
-                        title=f"Clip e voce: {project.title}", expected_seconds=90 * max(len(targets), 1) + 30,
-                        description="Generazione clip, voce narrante e montaggio finale")
+    if complete:
+        screenplay_options = {k: script[k] for k in ("render_settings", "voice") if k in script} if write_script else None
+        await studio.launch(project.id, lambda pid: studio.run_complete(
+            pid, screenplay_options=screenplay_options, durations=durations, price_per_second=price_per_second),
+            owner=admin, title=f"Video: {project.title}", expected_seconds=60 + project.target_shots * 30,
+            description="Sceneggiatura, immagini, clip, revisione e montaggio")
+    else:
+        assemble = not body.shots  # whole video: clips + voice + cut; chosen clips: preview them, export later
+        await studio.launch(project.id, lambda pid: studio.run_render(pid, body.shots, assemble=assemble), owner=admin,
+                            title=f"Clip e voce: {project.title}", expected_seconds=90 * max(len(targets), 1) + 30,
+                            description="Generazione clip, voce narrante e montaggio finale" if assemble else "Generazione clip e voce narrante")
     return _serialize(project)
 
 
 @router.post("/projects/{project_id}/assemble")
-async def start_assemble(project_id: uuid.UUID, admin: Teacher, db: Db):
+async def start_assemble(project_id: uuid.UUID, admin: Teacher, db: Db, body: ExportOptions | None = None):
+    """Final cut of the timeline as it is (plus any missing voice-over line)."""
     project = await _get(db, project_id, admin)
     _require_idle(project)
+    script = studio.ensure_ids(copy.deepcopy(project.script or {}))
+    shots = script.get("shots", [])
+    missing = [s for s in shots if not s.get("video_key")]
+    if not shots or missing:
+        raise HTTPException(status_code=400, detail=f"Mancano {len(missing)} clip: generale prima di esportare" if missing else "Nessuna clip da montare")
+    if body is not None:
+        if body.voice:
+            if not settings.ELEVENLABS_API_KEY:
+                raise HTTPException(status_code=503, detail="ELEVENLABS_API_KEY non configurata nel file .env")
+            if body.voice.voice_id not in {v["voice_id"] for v in await podcasts.list_voices()}:
+                raise HTTPException(status_code=422, detail="Voce non disponibile nell'account ElevenLabs")
+            script["voice"] = {"voice_id": body.voice.voice_id, "name": body.voice.name}
+        else:
+            script.pop("voice", None)
+        project.script = script
+        project.final_key = None
+    voice = script.get("voice") or {}
+    if voice.get("voice_id"):
+        chars = sum(len(t) for s in shots if (t := (s.get("narration") or "").strip())
+                    and s.get("audio_sig") != studio.voice_signature(voice["voice_id"], t))
+        if chars:
+            await _require_credits(db, admin, voice_lab_billing.quote("tts", characters=chars, model=settings.VIDEO_STUDIO_TTS_MODEL)["usd"])
     project.status, project.error = "rendering", None
     await db.commit()
     await db.refresh(project)
-    await studio.launch(project.id, studio.run_assemble, owner=admin, title=f"Montaggio: {project.title}", expected_seconds=60)
+    await studio.launch(project.id, studio.run_export, owner=admin, title=f"Montaggio: {project.title}", expected_seconds=60,
+                        description="Voce narrante mancante e montaggio finale")
     return _serialize(project)
 
 
@@ -531,16 +608,11 @@ async def generate_clip(project_id: uuid.UUID, body: ClipRequest, admin: Teacher
     at = len(shots) if body.position is None else max(0, min(body.position, len(shots)))
     settings_ = script.get("render_settings") or {"provider": "local"}
     price = 0.0
-    if settings_.get("provider") == "openrouter":
-        try:
-            async with httpx.AsyncClient(timeout=25) as client:
-                live = next((m for m in await openrouter.video_catalog(client) if m["id"] == settings_.get("model")), None)
-            if live:
-                price = (openrouter.sku_usd_per_second(live, settings_.get("resolution"), False) or 0.0) * float(settings_.get("duration") or studio.SHOT_SECONDS)
-        except httpx.HTTPError:
-            pass
+    if body.with_clip and settings_.get("provider") == "openrouter":
+        live = await _require_video_model(db, settings_.get("model"))
+        price = (openrouter.sku_usd_per_second(live, settings_.get("resolution"), False) or 0.0) * float(settings_.get("duration") or studio.SHOT_SECONDS)
     voice_usd = voice_lab_billing.quote("tts", characters=180, model=settings.VIDEO_STUDIO_TTS_MODEL)["usd"] if script.get("voice") else 0.0
-    await _require_credits(db, admin, studio.image_cost_usd() + price + voice_usd)
+    await _require_credits(db, admin, studio.image_cost_usd() + ((price + voice_usd) if body.with_clip else 0.0))
     try:
         shot = await studio.draft_shot(project, script, body.prompt, at)
     except Exception as exc:  # noqa: BLE001
@@ -554,9 +626,10 @@ async def generate_clip(project_id: uuid.UUID, body: ClipRequest, admin: Teacher
     await db.commit()
     await db.refresh(project)
     sid = shot["id"]
-    await studio.launch(project.id, lambda pid: studio.run_insert_clip(pid, sid), owner=admin,
-                        title=f"Nuova clip: {project.title}", expected_seconds=120,
-                        description="Immagine, clip e voce della nuova clip")
+    with_clip = body.with_clip
+    await studio.launch(project.id, lambda pid: studio.run_insert_clip(pid, sid, with_clip=with_clip), owner=admin,
+                        title=f"Nuova clip: {project.title}", expected_seconds=120 if with_clip else 40,
+                        description="Immagine, clip e voce della nuova clip" if with_clip else "Immagine di partenza della nuova clip")
     out = _serialize(project)
     out["new_shot_id"] = sid
     return out

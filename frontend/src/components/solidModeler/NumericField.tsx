@@ -3,12 +3,9 @@ import { GripHorizontal } from '@/components/icons'
 import { Input } from '@/design'
 import { tl } from '@/i18n/tl'
 import { cn } from '@/lib/utils'
+import { parseNumber } from './dimensionValue'
 
-export function parseNumber(text: string | undefined): number | null {
-  if (!text?.trim()) return null
-  const value = Number(text.replace(',', '.'))
-  return Number.isFinite(value) ? value : null
-}
+export { parseNumber }
 
 interface NumericInputProps extends Omit<InputHTMLAttributes<HTMLInputElement>, 'type' | 'value' | 'onChange' | 'step' | 'min' | 'max'> {
   value: string
@@ -27,6 +24,7 @@ export const NumericInput = forwardRef<HTMLInputElement, NumericInputProps>(func
 }, ref) {
   const drag = useRef<{ id: number; x: number; initial: string; start: number; last: number; moved: boolean } | null>(null)
   const [active, setActive] = useState(false)
+  const invalid = !!value.trim() && parseNumber(value) == null
   const bound = (v: number) => Math.min(max, Math.max(min, v))
   const increment = (from: number, steps: number) => bound(Number((from + steps * step).toFixed(8)))
   const finish = (cancel: boolean) => {
@@ -50,6 +48,8 @@ export const NumericInput = forwardRef<HTMLInputElement, NumericInputProps>(func
           {...props}
           ref={ref}
           inputMode="decimal"
+          invalid={invalid}
+          title={invalid ? tl("Espressione non valida") : props.title ?? (readOnly ? tl("Sola lettura") : tl("Puoi usare parentesi e operazioni, ad esempio (60 + 4) / 2"))}
           value={value}
           disabled={disabled}
           readOnly={readOnly}
@@ -61,7 +61,7 @@ export const NumericInput = forwardRef<HTMLInputElement, NumericInputProps>(func
             e.preventDefault()
             onValueChange(String(increment(parseNumber(value) ?? fallback, e.key === 'ArrowUp' ? 1 : -1)))
           }}
-          className={cn('h-7 min-w-0 py-0 pl-2 text-xs tabular-nums', readOnly || disabled ? 'pr-2' : 'pr-6')}
+          className={cn('h-7 min-w-0 py-0 pl-2 text-xs tabular-nums', invalid && '!text-rose-600', readOnly || disabled ? 'pr-2' : 'pr-6')}
         />
         {!readOnly && !disabled && (
           <span
@@ -138,7 +138,11 @@ export const NumberField = forwardRef<HTMLInputElement, NumberFieldProps>(functi
       onKeyDown={e => {
         onKeyDown?.(e)
         if (e.defaultPrevented) return
-        if (e.key === 'Enter') { e.preventDefault(); e.currentTarget.blur() }
+        if (e.key === 'Enter') {
+          e.preventDefault()
+          if (draft === null || parseNumber(draft) !== null) e.currentTarget.blur()
+          else e.currentTarget.select()
+        }
         if (e.key === 'Escape') { e.preventDefault(); setDraft(null) }
       }}
     />

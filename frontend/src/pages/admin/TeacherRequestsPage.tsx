@@ -346,7 +346,7 @@ const formatDateTime = (raw?: string | null) => {
   return d.toLocaleString('it-IT')
 }
 
-export default function EmailPage() {
+export default function EmailPage({ showHeader = true }: { showHeader?: boolean }) {
   const queryClient = useQueryClient()
   const { toast } = useToast()
   const iframeRef = useRef<HTMLIFrameElement>(null)
@@ -484,10 +484,10 @@ export default function EmailPage() {
 
   return (
     <div className="space-y-6">
-      <AdminPageHeader
+      {showHeader && <AdminPageHeader
         title={tl("Email & Messaggi")}
         description={tl("Personalizza le email automatiche e il disclaimer beta.")}
-      />
+      />}
 
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-4">
         {/* ── Left: editor ── */}

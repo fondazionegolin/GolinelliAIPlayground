@@ -1,8 +1,12 @@
 """Admin «Modelli»: LLM catalogue with prices, quality scores, new-model discovery and price proposals."""
+import asyncio
+import base64
 from datetime import datetime, timezone
+from io import BytesIO
 from typing import Annotated, Literal
 from uuid import UUID
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import desc, select
@@ -11,14 +15,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import get_current_admin
 from app.core.config import settings
 from app.core.database import get_db
-from app.core.pricing import USD_TO_EUR
+from app.core.pricing import USD_TO_EUR, credits_in_text, credits_label
 from app.models.ai_model import AIModel, AIModelRole, AIModelScan
 from app.models.user import User
-import asyncio
 
 from app.services import model_catalog, model_roles
-from app.services import model_selection
-from app.core.pricing import credits_in_text
+from app.services import model_selection, openrouter
 from app.services.model_selection import SCOPES, provider_keys
 
 router = APIRouter()
@@ -66,11 +68,21 @@ class ModelCreate(ModelUpdate):
     display_name: str = Field(min_length=1, max_length=160)
 
 
-def _serialize(model: AIModel) -> dict:
+def _serialize(model: AIModel, video_options: dict | None = None) -> dict:
     blended = model_catalog.blended_usd(model.input_usd, model.output_usd)
-    return {
+    scopes = (["chat"] if model.offered else []) + [s for s in (model.scopes or []) if s in SCOPES and s != "chat"]
+    video = (video_options or {}).get(model.model_id) if model.provider == "openrouter" else None
+    note = credits_in_text(model.price_note)
+    if video is not None:
+        scopes = [model_selection.VIDEO_STUDIO_SCOPE] if model_selection.video_model_enabled(model) else []
+        rates = sorted(set(openrouter.video_rates(video).values()))
+        if rates:
+            low, high = rates[0], rates[-1]
+            note = f"≈ {credits_label(low)} al secondo" if low == high else f"≈ {credits_label(low)} – {credits_label(high)} al secondo"
+    data = {
         "id": str(model.id), "kind": model.kind, "offered": model.offered,
-        "scopes": (["chat"] if model.offered else []) + [s for s in (model.scopes or []) if s in SCOPES and s != "chat"], "price_note": credits_in_text(model.price_note), "provider": model.provider, "model_id": model.model_id, "display_name": model.display_name, "status": model.status,
+        "scopes": scopes, "video_compatible": video is not None, "price_note": note,
+        "provider": model.provider, "model_id": model.model_id, "display_name": model.display_name, "status": model.status,
         "input_usd": model.input_usd, "output_usd": model.output_usd, "cached_input_usd": model.cached_input_usd,
         "context_window": model.context_window, "quality_score": model.quality_score, "quality_source": model.quality_source,
         "pricing_url": model.pricing_url, "notes": model.notes, "blended_usd": blended,
@@ -79,6 +91,12 @@ def _serialize(model: AIModel) -> dict:
         "proposed_at": model.proposed_at, "price_checked_at": model.price_checked_at, "seen_in_api": model.seen_in_api,
         "is_new": not model.acknowledged, "first_seen_at": model.first_seen_at,
     }
+    if video is not None and model.kind != "video":
+        # A multimodal model keeps its catalogue entry and prices for text or images.
+        data.update(kind="video", offered=False, is_new=False, input_usd=None, output_usd=None, cached_input_usd=None,
+                    blended_usd=None, value_score=None, quality_score=None, quality_source=None, context_window=None,
+                    proposed_input_usd=None, proposed_output_usd=None, proposed_at=None, video_alias=True)
+    return data
 
 
 async def _get(db: AsyncSession, model_id: UUID) -> AIModel:
@@ -92,19 +110,44 @@ async def _reapply(db: AsyncSession) -> None:
     model_catalog.apply_runtime_prices(list((await db.execute(select(AIModel))).scalars().all()))
 
 
+async def _video_options() -> dict:
+    if not settings.OPENROUTER_API_KEY:
+        return {}
+    try:
+        async with httpx.AsyncClient(timeout=8) as client:
+            return {item["id"]: item for item in await openrouter.video_catalog(client)}
+    except (httpx.HTTPError, KeyError, ValueError) as exc:
+        raise HTTPException(502, "Catalogo video OpenRouter non raggiungibile") from exc
+
+
 @router.get("")
 async def list_models(_: Admin, db: Db) -> dict:
     await model_catalog.seed_if_empty(db)
+    video_options, video_error = {}, None
+    try:
+        video_options = await _video_options()
+    except HTTPException as exc:
+        video_error = exc.detail
+    await model_catalog.sync_video_models(db, list(video_options.values()))
     models = (await db.execute(select(AIModel).order_by(AIModel.provider, desc(AIModel.input_usd)))).scalars().all()
+    entries = [_serialize(m, video_options if m.kind == "video" else None) for m in models]
+    entries.extend(_serialize(m, video_options) for m in models
+                   if m.provider == "openrouter" and m.kind != "video" and m.model_id in video_options)
     last = (await db.execute(select(AIModelScan).order_by(desc(AIModelScan.ran_at)).limit(1))).scalar_one_or_none()
     return {
-        "models": [_serialize(m) for m in models],
+        "models": entries,
         "usd_to_eur": USD_TO_EUR,
         "last_scan": {"ran_at": last.ran_at, "trigger": last.trigger, "summary": last.summary_json} if last else None,
         "provider_keys": provider_keys(),
         "pricing_urls": model_catalog.PRICING_URLS,
-        "scopes": [{"id": s.id, "label": s.label, "group": s.group, "hint": s.hint, "providers": list(s.providers),
-                    "default": dict(zip(("provider", "model_id"), model_selection.default_pair(s.id)))} for s in SCOPES.values() if s.id not in model_selection.ADMIN_HIDDEN_SCOPES],
+        "video_error": video_error,
+        "scopes": [
+            {"id": s.id, "label": s.label, "group": s.group, "hint": s.hint, "providers": list(s.providers), "kind": "text",
+             "default": dict(zip(("provider", "model_id"), model_selection.default_pair(s.id)))}
+            for s in SCOPES.values() if s.id not in model_selection.ADMIN_HIDDEN_SCOPES
+        ] + [{"id": model_selection.VIDEO_STUDIO_SCOPE, "label": "Video Studio · Clip", "group": "Video Studio", "kind": "video",
+              "hint": "I modelli OpenRouter compatibili sono abilitati all'arrivo. Qui puoi decidere quali compaiono nel menu delle clip.",
+              "providers": ["openrouter"], "default": None}],
     }
 
 
@@ -118,6 +161,26 @@ def _priced(model: AIModel) -> bool:
 
 
 async def _set_scope(db: AsyncSession, ids: list[UUID], scope_id: str, enabled: bool) -> dict:
+    if scope_id == model_selection.VIDEO_STUDIO_SCOPE:
+        live = await _video_options() if enabled else {}
+        rows = (await db.scalars(select(AIModel).where(AIModel.id.in_(ids)).order_by(AIModel.id).with_for_update())).all()
+        skipped, changed = [], 0
+        marker = model_selection.VIDEO_STUDIO_DISABLED
+        for model in rows:
+            if model.provider != "openrouter" or (enabled and (model.model_id not in live or model.status == "deprecated")):
+                skipped.append(model.display_name)
+                continue
+            scopes = list(model.scopes or [])
+            if enabled and marker in scopes:
+                model.scopes = [s for s in scopes if s != marker]
+                changed += 1
+            elif not enabled and marker not in scopes:
+                model.scopes = [*scopes, marker]
+                changed += 1
+            model.acknowledged = True
+        await db.commit()
+        return {"changed": changed, "skipped": skipped}
+
     scope = SCOPES.get(scope_id)
     if not scope or scope_id in model_selection.ADMIN_HIDDEN_SCOPES:
         raise HTTPException(status_code=404, detail="Sezione sconosciuta")
@@ -261,7 +324,7 @@ async def list_roles(_: Admin, db: Db) -> dict:
     by_key = {(m.provider, m.model_id): m for m in catalogue}
     roles = []
     for role in model_roles.ROLES.values():
-        pool = [m for m in catalogue if m.kind == role.kind and (not role.providers or m.provider in role.providers)]
+        pool = [m for m in catalogue if role.accepts(m.provider, m.kind, m.model_id)]
         if role.kind == "image":  # strength vs GPT Image 2.5 per unit of price, among models at least 40% as strong
             scored = [m for m in pool if m.quality_score and m.quality_score >= 40 and m.input_usd and m.status != "deprecated"]
             best = sorted(scored, key=lambda m: m.quality_score / m.input_usd, reverse=True)[:2]
@@ -270,12 +333,13 @@ async def list_roles(_: Admin, db: Db) -> dict:
             best = sorted(scored, key=lambda m: m.quality_score / m.blended_usd_value, reverse=True)[:2]
         recommended = {m.model_id for m in best}
         provider, model = model_roles.pair_for(role.id)
+        default_provider, default_model = model_roles.default_of(role.id)
         current = by_key.get((provider, model))
         row = rows.get(role.id)
         roles.append({
             "id": role.id, "group": role.group, "label": role.label, "description": role.description, "kind": role.kind, "where": list(role.where),
             "current": {"provider": provider, "model_id": model, "display_name": current.display_name if current else model, "model": _serialize(current) if current else None},
-            "default": {"provider": role.default[0], "model_id": role.default[1]},
+            "default": {"provider": default_provider, "model_id": default_model},
             "overridden": model_roles.is_overridden(role.id),
             "updated_by": row.updated_by if row else None, "updated_at": row.updated_at if row else None,
             "candidates": sorted((_candidate(m, recommended) for m in pool),
@@ -284,11 +348,21 @@ async def list_roles(_: Admin, db: Db) -> dict:
     return {"roles": roles, "fixed": model_roles.FIXED_MODELS}
 
 
-async def _smoke_test(provider: str, model: str) -> None:
+async def _smoke_test(provider: str, model: str, *, vision: bool = False) -> None:
     from app.services.llm_service import llm_service
+
+    content = "Rispondi solo: ok"
+    if vision:
+        from PIL import Image
+        from app.services.visual_comprehension import image_part
+
+        png = BytesIO()
+        Image.new("RGB", (64, 64), "white").save(png, "PNG")
+        image = f"data:image/png;base64,{base64.b64encode(png.getvalue()).decode()}"
+        content = [{"type": "text", "text": "Descrivi il colore dell'immagine con una parola."}, image_part(provider, image)]
     try:
-        await asyncio.wait_for(llm_service.generate(messages=[{"role": "user", "content": "Rispondi solo: ok"}], system_prompt="Test di raggiungibilità.",
-                                                    provider=provider, model=model, max_tokens=64), timeout=45)
+        await asyncio.wait_for(llm_service.generate(messages=[{"role": "user", "content": content}], system_prompt="Test di raggiungibilità.",
+                                                    provider=provider, model=model, max_tokens=64, allow_web_search=False), timeout=45)
     except Exception as exc:
         raise HTTPException(status_code=422, detail=f"Il modello {model} non risponde: {str(exc)[:200]}") from exc
 
@@ -299,7 +373,7 @@ async def assign_role(role_id: str, payload: RoleAssign, admin: Admin, db: Db) -
     if not role:
         raise HTTPException(status_code=404, detail="Ruolo sconosciuto")
     model = (await db.execute(select(AIModel).where(AIModel.provider == payload.provider, AIModel.model_id == payload.model_id))).scalar_one_or_none()
-    if not model or model.kind != role.kind or (role.providers and payload.provider not in role.providers):
+    if not model or model.status == "deprecated" or not role.accepts(model.provider, model.kind, model.model_id):
         raise HTTPException(status_code=422, detail="Modello non compatibile con questa funzione")
     if not _provider_ready(payload.provider):
         raise HTTPException(status_code=422, detail=f"Chiave API {payload.provider} non configurata")
@@ -308,7 +382,12 @@ async def assign_role(role_id: str, payload: RoleAssign, admin: Admin, db: Db) -
     if role.kind == "image" and model.input_usd is None:
         raise HTTPException(status_code=422, detail="Imposta prima il prezzo per immagine del modello")
     if role.kind == "text":
-        await _smoke_test(payload.provider, payload.model_id)
+        await _smoke_test(payload.provider, payload.model_id, vision=role.id == "video.review")
+    if role.kind == "tts":
+        from app.services import voice_lab
+
+        if not any(item["model_id"] == model.model_id and item["tts"] for item in await voice_lab.models()):
+            raise HTTPException(422, "Modello di sintesi vocale non disponibile nell'account ElevenLabs")
     await model_roles.save_override(role_id, payload.provider, payload.model_id, admin.email)
     model.acknowledged = True
     if model.status == "available":

@@ -58,7 +58,7 @@ function evaluate(op: SketchOperation, entities: SketchEntity[], boundary?: [P, 
 
 function operationOutputs(id: string, operation: SketchOperation, shapes: SketchEntity[]): SketchEntity[] {
   return shapes.map((shape, i) => ({
-    ...shape, id: i ? `${id}:${i}` : id, operation: i ? undefined : operation,
+    ...shape, relations: undefined, id: i ? `${id}:${i}` : id, operation: i ? undefined : operation,
   }))
 }
 

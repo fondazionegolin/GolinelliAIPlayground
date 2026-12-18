@@ -45,6 +45,8 @@ type Block = {
   bottom: number
   marginBottom: number
   heading: boolean
+  /** Drawn as one block with the block before it: never snapped to the grid. */
+  joined: boolean
   splittable: boolean
 }
 
@@ -164,13 +166,18 @@ function computeSpacers(view: EditorView, options: PaginationOptions): { spacers
     const rect = dom.getBoundingClientRect()
     const tag = dom.tagName?.toLowerCase() || ''
     const keepTogether = ['table', 'pre', 'blockquote', 'figure', 'hr'].includes(tag) || Boolean(dom.querySelector('table, pre, .katex-display'))
-    const heading = /^h[1-6]$/.test(tag)
+    // An exercise prompt and the exercise right after it are drawn as one block: no grid gap between them,
+    // and the prompt moves to the next page with its exercise (like a heading).
+    const exercise = (element: Element | null | undefined) => Boolean(element?.matches?.('.node-checkExercise, .node-pythonExercise'))
+    const joined = exercise(dom) && Boolean(dom.previousElementSibling?.matches?.('[data-callout="exercise"]'))
+    const heading = /^h[1-6]$/.test(tag) || (Boolean(dom.matches?.('[data-callout="exercise"]')) && exercise(dom.nextElementSibling))
     blocks.push({
       pos: offset,
       top: (rect.top - rootRect.top) / scale,
       bottom: (rect.bottom - rootRect.top) / scale,
       marginBottom: Number.parseFloat(getComputedStyle(dom).marginBottom) || 0,
       heading,
+      joined,
       splittable: !keepTogether && !heading,
     })
   })
@@ -232,7 +239,7 @@ function computeSpacers(view: EditorView, options: PaginationOptions): { spacers
   while (index < blocks.length && guard++ < 20000) {
     const block = blocks[index]
     const naturalTop = block.top + shift
-    const top = index > 0 ? snap(naturalTop) : naturalTop
+    const top = index > 0 && !block.joined ? snap(naturalTop) : naturalTop
     const height = block.bottom - block.top
     const startsPage = top <= pageTop() + EPS
 

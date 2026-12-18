@@ -25,6 +25,7 @@ from app.realtime.gateway import notify_session_teacher, sio
 from app.services import authenticated_writing as aw
 from app.services.credit_service import credit_service
 from app.services.llm_service import llm_service
+from app.services.model_roles import pair_for
 
 router = APIRouter()
 Db = Annotated[AsyncSession, Depends(get_db)]
@@ -306,7 +307,8 @@ async def _assist(db: AsyncSession, teacher: User, *, request: str, prompt: str,
         messages.append({"role": "assistant", "content": "Ok."})
     messages.append({"role": "user", "content": current})
 
-    response = await llm_service.generate(messages=messages, system_prompt=PROMPT_SYSTEM, temperature=0.6, max_tokens=900,
+    provider, model = pair_for("class.writing_prompt")
+    response = await llm_service.generate(messages=messages, system_prompt=PROMPT_SYSTEM, provider=provider, model=model, temperature=0.6, max_tokens=900,
                                           allow_web_search=False)
     try:
         from app.api.v1.endpoints.llm import safe_track_usage

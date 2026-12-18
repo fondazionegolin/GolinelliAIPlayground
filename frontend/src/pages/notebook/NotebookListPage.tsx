@@ -100,8 +100,8 @@ const NOTEBOOK_STYLES: Record<NotebookProjectType, {
 }
 
 // Coding Lab offers three kinds of project (Circuit Playground, Strudel and Game 2D are no longer created from here).
-// Python notebooks are hidden for now (owner request 2026-11-24: not tested yet). Existing ones stay stored, just not listed or creatable.
-const PROJECT_ORDER: NotebookProjectType[] = ['p5js', 'microbit']
+// Python is back (owner request 2026-12-14): it runs in the isolated browser runtime (hooks/usePyodide.ts, public/py-runtime/).
+const PROJECT_ORDER: NotebookProjectType[] = ['python', 'p5js', 'microbit']
 
 const ALL_TEMPLATES: NotebookTemplate[] = [
   {

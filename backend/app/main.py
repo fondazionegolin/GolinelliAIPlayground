@@ -52,6 +52,8 @@ async def lifespan(app: FastAPI):
         tasks.append(asyncio.create_task(licensing.renew_loop()))
         from app.services import calendar_reminders
         tasks.append(asyncio.create_task(calendar_reminders.reminder_loop()))
+        from app.services.update_mails import delivery_loop
+        tasks.append(asyncio.create_task(delivery_loop()))
     yield
     for task in tasks:
         task.cancel()

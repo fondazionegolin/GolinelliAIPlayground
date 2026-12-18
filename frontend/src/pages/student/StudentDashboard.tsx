@@ -39,6 +39,7 @@ const CHAT_DOCK_WIDTH = 52
 import { LogoMark } from '@/components/LogoMark'
 import { ShellFullscreenCorner } from '@/components/ShellFullscreen'
 import { StudentNavbar } from '@/components/StudentNavbar'
+import { NavbarUserIdentity } from '@/design'
 import LiveInteractionStudentOverlay from '@/components/LiveInteractionStudentOverlay'
 import { FloatingHelper } from '@/components/FloatingHelper'
 import { FloatingClassChat } from '@/components/FloatingClassChat'
@@ -1105,17 +1106,25 @@ function StudentMobileShell({
             <button
               type="button"
               onClick={() => setClassChatOpen(true)}
-              className="relative flex h-10 w-10 shrink-0 items-center justify-center text-[10px] font-semibold text-sky-800 active:scale-95"
+              className="flex h-10 shrink-0 items-center gap-1 text-[10px] font-semibold text-sky-800 active:scale-95"
               title={sessionInfo.student.nickname}
-              aria-label={tl("Apri chat di classe · {0}", sessionInfo.student.nickname)}
+              aria-label={`${tl("Apri chat di classe · {0}", sessionInfo.student.nickname)} · ${t('navbar.role_student')}`}
             >
-              <MessageSquare className="absolute inset-0 h-10 w-10 fill-white stroke-sky-700" strokeWidth={1.8} />
-              <span className="relative -translate-y-px">{sessionInfo.student.nickname.slice(0, 2).toUpperCase()}</span>
-              {classChatUnread > 0 && (
-                <span className="absolute -right-1.5 -top-1.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-rose-600 px-1 text-[9px] font-semibold text-white ring-2 ring-white">
-                  {classChatUnread > 9 ? '9+' : classChatUnread}
-                </span>
-              )}
+              <span className="relative flex h-8 w-8 shrink-0 items-center justify-center">
+                <MessageSquare className="absolute inset-0 h-8 w-8 fill-white stroke-sky-700" strokeWidth={1.8} />
+                <span className="relative -translate-y-px">{sessionInfo.student.nickname.slice(0, 2).toUpperCase()}</span>
+                {classChatUnread > 0 && (
+                  <span className="absolute -right-1.5 -top-1.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-rose-600 px-1 text-[9px] font-semibold text-white ring-2 ring-white">
+                    {classChatUnread > 9 ? '9+' : classChatUnread}
+                  </span>
+                )}
+              </span>
+              <NavbarUserIdentity
+                name={sessionInfo.student.nickname}
+                role="student"
+                label={t('navbar.role_student')}
+                className="max-w-14 min-[400px]:max-w-24"
+              />
             </button>
           </div>
         </div>

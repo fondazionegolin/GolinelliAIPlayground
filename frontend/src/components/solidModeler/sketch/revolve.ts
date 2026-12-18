@@ -119,7 +119,7 @@ export interface RevolveProfile {
  * chain (e.g. the silhouette of a vase) is closed against the axis with perpendicular drops from its two ends.
  */
 export function profileFromSelection(entities: SketchEntity[], ids: string[], axis: RevolveAxis): RevolveProfile {
-  const picked = entities.filter(e => ids.includes(e.id) && e.type !== 'point')
+  const picked = entities.filter(e => !e.construction && ids.includes(e.id) && e.type !== 'point')
   const analysis = analyzeSketch(picked)
   const regions: Region[] = [...analysis.regions]
   const closing: [P, P][] = []

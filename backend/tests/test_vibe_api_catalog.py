@@ -49,3 +49,16 @@ def test_reference_lists_every_api_with_where_it_works():
         assert name.split(".")[-1] in text
     assert "[solo progetti normali" in text and "SOLO in Admin.tsx" in text
     assert "camera" in catalog.capabilities(True) and "NON disponibili" in catalog.capabilities(True)
+
+
+def test_demo_accounts_and_files_exist_only_in_ordinary_pages():
+    code = ("const user = await GolinelliAI.auth.current()\n"
+            "await GolinelliAI.auth.login({ username, password })\n"
+            "const f = await GolinelliAI.files.upload(file)\n")
+    assert catalog.issues([F("App.tsx", code)]) == []
+    text = "\n".join(messages(catalog.issues([F("App.tsx", "await GolinelliAI.login({ username, password })\nGolinelliAI.files.save(x)")])))
+    assert "GolinelliAI.auth.login(" in text and "Disponibili in files: upload, list, remove" in text
+    platform = [F("platform.json", '{"collections": []}'), F("App.tsx", code)]
+    text = "\n".join(messages(catalog.issues(platform, platform=True)))
+    assert "GolinelliAI.auth.current` non è disponibile" in text and "platform.me()" in text
+    assert "platform.upload" in text

@@ -1,7 +1,8 @@
 import { SearchPill } from '@/design/primitives/SearchPill'
 import { useState, useRef, useCallback } from 'react'
 import { motion, AnimatePresence, PanInfo } from 'framer-motion'
-import { MoreVertical, Pencil, Plus, Trash2, MessageSquare, X } from '@/components/icons'
+import { MoreVertical, PanelLeftOpen, Pencil, Plus, Trash2, MessageSquare, X } from '@/components/icons'
+import { IconButton } from '@/design'
 import { Button } from '@/components/ui/button'
 import { triggerHaptic } from '@/lib/haptics'
 import PullToRefresh from '@/components/ui/PullToRefresh'
@@ -22,6 +23,7 @@ interface ChatConversationListProps {
   conversations: ConversationHistory[]
   onSelectConversation: (id: string) => void
   onNewChat: () => void
+  onOpenHistory?: () => void
   onDeleteConversation: (id: string) => void | Promise<void>
   onRenameConversation: (id: string, title: string) => void | Promise<void>
   onRefresh?: () => Promise<void>
@@ -84,6 +86,7 @@ export function ChatConversationList({
   conversations,
   onSelectConversation,
   onNewChat,
+  onOpenHistory,
   onDeleteConversation,
   onRenameConversation,
   onRefresh,
@@ -166,6 +169,8 @@ export function ChatConversationList({
               </p>
             </div>
           </div>
+          <div className="flex shrink-0 items-center gap-2">
+          {onOpenHistory && <IconButton type="button" size="sm" tone="neutral" surface="soft" onClick={onOpenHistory} aria-label={tl('Cronologia chat')} title={tl('Cronologia chat')}><PanelLeftOpen /></IconButton>}
           <Button
             onClick={() => {
               triggerHaptic('light')
@@ -177,6 +182,7 @@ export function ChatConversationList({
             <Plus className="h-4 w-4 mr-1" />
             {tl("Nuova")}
           </Button>
+          </div>
         </div>
 
         {/* Search bar */}

@@ -7,11 +7,12 @@ from pydantic import BaseModel, Field
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import StudentOrTeacher, get_current_admin, get_student_or_teacher
+from app.api.deps import StudentOrTeacher, get_current_admin, get_current_teacher, get_student_or_teacher
 from app.core.database import get_db
 from app.models.changelog import PlatformChangelogRelease
 from app.models.desktop import AdminDesktopWidgetTemplate
 from app.models.user import User
+from app.services.update_mails import sync_release_draft
 
 router = APIRouter()
 
@@ -33,6 +34,10 @@ class ChangelogItemPayload(BaseModel):
     category: Literal["new", "improved", "fixed"] = "improved"
     title: str = Field(min_length=1, max_length=160)
     description: str = Field(min_length=1)
+    # Who the item is for; releases with no item for a role stay hidden from it.
+    audience: Literal["all", "teacher", "student"] = "all"
+    # Key of a guided-tour step defined in the frontend (whatsNewTour.ts).
+    tour_step: str | None = Field(default=None, max_length=64)
 
 
 class ChangelogReleasePayload(BaseModel):
@@ -199,6 +204,8 @@ async def create_changelog_release(
         published_at=datetime.now(timezone.utc) if payload.is_published else None,
     )
     db.add(item)
+    await db.flush()
+    await sync_release_draft(db, item)
     await db.commit()
     await db.refresh(item)
     return _release_to_dict(item)
@@ -230,6 +237,7 @@ async def update_changelog_release(
     item.is_published = payload.is_published
     item.published_at = datetime.now(timezone.utc) if payload.is_published else None
 
+    await sync_release_draft(db, item)
     await db.commit()
     await db.refresh(item)
     return _release_to_dict(item)
@@ -255,23 +263,78 @@ async def delete_changelog_release(
     await db.commit()
 
 
+WHATS_NEW_PREF = "whats_new"
+
+
+def _items_for(items: list[dict[str, Any]] | None, role: str) -> list[dict[str, Any]]:
+    return [item for item in items or [] if item.get("audience", "all") in ("all", role)]
+
+
+def _release_for(item: PlatformChangelogRelease, role: str) -> dict[str, Any] | None:
+    items = _items_for(item.items_json, role)
+    if not items:
+        return None
+    return {**_release_to_dict(item), "items": items}
+
+
+def _published_releases():
+    # Releases are written by platform admins and announced to every school, whatever the admin's tenant.
+    return (
+        select(PlatformChangelogRelease)
+        .where(
+            PlatformChangelogRelease.is_published == True,
+            PlatformChangelogRelease.published_at.is_not(None),
+        )
+        .order_by(desc(PlatformChangelogRelease.published_at))
+    )
+
+
 @router.get("/changelog", response_model=list[dict[str, Any]])
 async def list_public_changelog(
     db: Annotated[AsyncSession, Depends(get_db)],
     actor: Annotated[StudentOrTeacher, Depends(get_student_or_teacher)],
     limit: int = Query(default=20, ge=1, le=100),
 ):
-    tenant_id = actor.teacher.tenant_id if actor.is_teacher else actor.student.tenant_id
-    result = await db.execute(
-        select(PlatformChangelogRelease)
-        .where(
-            PlatformChangelogRelease.tenant_id == tenant_id,
-            PlatformChangelogRelease.is_published == True,
-        )
-        .order_by(
-            desc(PlatformChangelogRelease.published_at),
-            desc(PlatformChangelogRelease.created_at),
-        )
-        .limit(limit)
-    )
-    return [_release_to_dict(item) for item in result.scalars().all()]
+    role = "teacher" if actor.is_teacher else "student"
+    result = await db.execute(_published_releases().limit(limit * 3))
+    releases = [release for item in result.scalars().all() if (release := _release_for(item, role))]
+    return releases[:limit]
+
+
+@router.get("/changelog/pending", response_model=dict[str, Any] | None)
+async def pending_teacher_release(
+    db: Annotated[AsyncSession, Depends(get_db)],
+    teacher: Annotated[User, Depends(get_current_teacher)],
+):
+    """Newest release with teacher news the teacher has not dismissed yet (shown once at login)."""
+    seen = (teacher.preferences_json or {}).get(WHATS_NEW_PREF) or {}
+    seen_at = seen.get("seen_at")
+    query = _published_releases().limit(10)
+    if seen_at:
+        query = query.where(PlatformChangelogRelease.published_at > datetime.fromisoformat(seen_at))
+    result = await db.execute(query)
+    for item in result.scalars().all():
+        release = _release_for(item, "teacher")
+        if release and any(entry.get("category") == "new" for entry in release["items"]):
+            return release
+    return None
+
+
+@router.post("/changelog/{release_id}/seen", status_code=status.HTTP_204_NO_CONTENT)
+async def mark_release_seen(
+    release_id: UUID,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    teacher: Annotated[User, Depends(get_current_teacher)],
+):
+    release = await db.get(PlatformChangelogRelease, release_id)
+    if not release or not release.is_published or not release.published_at:
+        raise HTTPException(status_code=404, detail="Release not found")
+    prefs = dict(teacher.preferences_json or {})
+    previous = (prefs.get(WHATS_NEW_PREF) or {}).get("seen_at")
+    seen_at = release.published_at.isoformat()
+    if previous and datetime.fromisoformat(previous) >= release.published_at:
+        return None
+    prefs[WHATS_NEW_PREF] = {"release_id": str(release.id), "seen_at": seen_at}
+    teacher.preferences_json = prefs
+    await db.commit()
+    return None

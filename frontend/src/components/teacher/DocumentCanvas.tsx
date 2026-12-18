@@ -681,6 +681,7 @@ export default function DocumentCanvas({ doc, onClose, sessions = [], authorName
           {doc.type !== 'report' && (
             <div className="relative" data-canvas-menu>
               <button
+                data-tour="doc-canvas-convert"
                 onClick={() => toggleMenu('convert')}
                 disabled={!!converting}
                 aria-expanded={openMenu === 'convert'}

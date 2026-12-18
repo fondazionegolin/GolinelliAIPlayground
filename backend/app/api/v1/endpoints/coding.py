@@ -409,7 +409,9 @@ CAPACITÀ DELLA PIATTAFORMA (window.GolinelliAI, sempre disponibile, nessuna chi
   giochi a turni). Per raccogliere contributi di piu persone usa SEMPRE append (non si sovrascrivono a vicenda;
   ogni oggetto riceve _by = nome e _at = timestamp); subscribe chiama callback(valore) a ogni cambiamento e
   restituisce una funzione per smettere di ascoltare (chiamala nel cleanup di useEffect);
-- saveData/loadData/deleteData per la persistenza (vedi sotto).
+- saveData/loadData/deleteData per la persistenza (vedi sotto);
+- auth.register/login/logout/current per registrazione e login (account demo persistenti) e files.upload(file) -> {url} per
+  immagini/file caricati dall'utente da conservare (mai data URL grandi in saveData).
 
 ROUTING: per più viste usa react-router-dom (createBrowserRouter/Routes) oppure stato locale. Niente più
 vincolo single-page artificiale: puoi avere route vere come /, /dettaglio/:id, ecc.
@@ -444,7 +446,9 @@ salvano sul backend della piattaforma (non nel browser), quindi i dati sopravviv
 riapertura del progetto in un altro momento/dispositivo e a modifiche successive del codice. Usa una
 chiave per entità con prefisso del progetto (es. `<entità>`, gestita come un'unica lista/oggetto JSON:
 carica all'avvio con loadData, salva ad ogni modifica con saveData), window.GolinelliAI.deleteData({key})
-per svuotare. Gestisci sempre il caso "nessun dato ancora" (value null) senza crashare. In alternativa
+per svuotare. Gestisci sempre il caso "nessun dato ancora" (value null) senza crashare. I dati sono privati di
+ogni visitatore della pagina pubblicata; se l'app ha registrazione/login usa window.GolinelliAI.auth (account demo veri:
+auth.current() all'avvio, poi register/login/logout): dopo il login saveData/loadData sono quelli dell'account. In alternativa
 localStorage resta permesso solo per preferenze UI effimere (es. tema chiaro/scuro), MAI per i dati che
 lo studente considera il contenuto/il "database" della sua app.
 
@@ -5288,7 +5292,7 @@ def _shared_key(key: str) -> str:
 
 async def _shared_row(db: AsyncSession, root_id: UUID, key: str) -> CodingProjectData | None:
     return (await db.execute(
-        select(CodingProjectData).where(CodingProjectData.project_id == root_id, CodingProjectData.key == key)
+        select(CodingProjectData).where(CodingProjectData.project_id == root_id, CodingProjectData.scope == "", CodingProjectData.key == key)
     )).scalar_one_or_none()
 
 
@@ -5310,7 +5314,7 @@ async def _write_shared(db: AsyncSession, root: CodingProject, key: str, value) 
         raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="Valore condiviso troppo grande")
     row = await _shared_row(db, root.id, key)
     if row is None:
-        count = (await db.execute(select(func.count(CodingProjectData.id)).where(CodingProjectData.project_id == root.id))).scalar_one()
+        count = (await db.execute(select(func.count(CodingProjectData.id)).where(CodingProjectData.project_id == root.id, CodingProjectData.scope == ""))).scalar_one()
         if count >= PROJECT_DATA_MAX_KEYS:
             raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="Troppe chiavi per questa app")
         row = CodingProjectData(project_id=root.id, key=key, value_json=value, size_bytes=size)
@@ -5351,7 +5355,7 @@ async def append_shared_value(
     full_key = _shared_key(key)
     row = (await db.execute(
         select(CodingProjectData)
-        .where(CodingProjectData.project_id == root.id, CodingProjectData.key == full_key)
+        .where(CodingProjectData.project_id == root.id, CodingProjectData.scope == "", CodingProjectData.key == full_key)
         .with_for_update()
     )).scalar_one_or_none()
     current = row.value_json if row and isinstance(row.value_json, list) else []
@@ -6045,111 +6049,7 @@ def _json_size_bytes(value: Any) -> int:
     return len(json.dumps(value, ensure_ascii=False).encode("utf-8"))
 
 
-@router.get("/projects/{project_id}/data", response_model=CodingProjectDataListResponse)
-async def list_project_data(
-    project_id: UUID,
-    db: Annotated[AsyncSession, Depends(get_db)],
-    actor: Annotated[StudentOrTeacher, Depends(get_student_or_teacher)],
-):
-    await _get_accessible_project(db, actor, project_id)
-    result = await db.execute(
-        select(CodingProjectData).where(CodingProjectData.project_id == project_id)
-    )
-    rows = list(result.scalars().all())
-    return CodingProjectDataListResponse(
-        items=[
-            CodingProjectDataResponse(key=row.key, value=row.value_json, updated_at=row.updated_at)
-            for row in rows
-        ],
-        total_size_bytes=sum(row.size_bytes for row in rows),
-        max_size_bytes=PROJECT_DATA_MAX_TOTAL_BYTES,
-    )
-
-
-@router.get("/projects/{project_id}/data/{key}", response_model=CodingProjectDataResponse)
-async def get_project_data(
-    project_id: UUID,
-    key: str,
-    db: Annotated[AsyncSession, Depends(get_db)],
-    actor: Annotated[StudentOrTeacher, Depends(get_student_or_teacher)],
-):
-    await _get_accessible_project(db, actor, project_id)
-    result = await db.execute(
-        select(CodingProjectData).where(
-            CodingProjectData.project_id == project_id,
-            CodingProjectData.key == key,
-        )
-    )
-    row = result.scalar_one_or_none()
-    if row is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Key not found")
-    return CodingProjectDataResponse(key=row.key, value=row.value_json, updated_at=row.updated_at)
-
-
-@router.put("/projects/{project_id}/data/{key}", response_model=CodingProjectDataResponse)
-async def put_project_data(
-    project_id: UUID,
-    key: str,
-    body: CodingProjectDataPut,
-    db: Annotated[AsyncSession, Depends(get_db)],
-    actor: Annotated[StudentOrTeacher, Depends(get_student_or_teacher)],
-):
-    await _get_accessible_project(db, actor, project_id)
-    if len(key) > 200:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Key too long")
-
-    new_size = _json_size_bytes(body.value)
-    if new_size > PROJECT_DATA_MAX_KEY_BYTES:
-        raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="Value too large")
-
-    result = await db.execute(
-        select(CodingProjectData).where(
-            CodingProjectData.project_id == project_id,
-            CodingProjectData.key == key,
-        )
-    )
-    row = result.scalar_one_or_none()
-
-    totals_result = await db.execute(
-        select(func.count(CodingProjectData.id), func.coalesce(func.sum(CodingProjectData.size_bytes), 0))
-        .where(CodingProjectData.project_id == project_id, CodingProjectData.key != key)
-    )
-    other_keys_count, other_keys_bytes = totals_result.one()
-    if row is None and other_keys_count >= PROJECT_DATA_MAX_KEYS:
-        raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="Too many keys for this project")
-    if other_keys_bytes + new_size > PROJECT_DATA_MAX_TOTAL_BYTES:
-        raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="Project data quota exceeded")
-
-    if row is None:
-        row = CodingProjectData(project_id=project_id, key=key, value_json=body.value, size_bytes=new_size)
-        db.add(row)
-    else:
-        row.value_json = body.value
-        row.size_bytes = new_size
-        row.updated_at = func.now()
-    await db.commit()
-    await db.refresh(row)
-    return CodingProjectDataResponse(key=row.key, value=row.value_json, updated_at=row.updated_at)
-
-
-@router.delete("/projects/{project_id}/data/{key}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_project_data(
-    project_id: UUID,
-    key: str,
-    db: Annotated[AsyncSession, Depends(get_db)],
-    actor: Annotated[StudentOrTeacher, Depends(get_student_or_teacher)],
-):
-    await _get_accessible_project(db, actor, project_id)
-    result = await db.execute(
-        select(CodingProjectData).where(
-            CodingProjectData.project_id == project_id,
-            CodingProjectData.key == key,
-        )
-    )
-    row = result.scalar_one_or_none()
-    if row is not None:
-        await db.delete(row)
-        await db.commit()
+# The data endpoints themselves live in coding_site.py (scoped per visitor, shared with published pages).
 
 
 @router.post("/projects/{project_id}/generate", response_model=CodingGenerateResponse)

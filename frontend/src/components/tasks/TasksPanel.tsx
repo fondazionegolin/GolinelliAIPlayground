@@ -172,7 +172,7 @@ export default function TasksPanel({ sessionId, tasks, studentCount }: { session
           </p>
         </div>
         {!creating && (
-          <Button tone="accent" surface="solid" onClick={() => setCreating(true)}>
+          <Button data-tour="tasks-new" tone="accent" surface="solid" onClick={() => setCreating(true)}>
             <Plus className="mr-1.5 h-4 w-4" />{tl("Nuovo compito")}
           </Button>
         )}

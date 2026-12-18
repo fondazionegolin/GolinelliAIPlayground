@@ -1,4 +1,3 @@
-import { storedModelChoice } from '@/lib/modelChoice'
 import { embedExportImages } from '@/lib/documentExport'
 import { getResponseLength } from '@/lib/responseLength'
 import axios from 'axios'
@@ -38,7 +37,7 @@ const api = axios.create({
 
 
 /** Sections with their own model menu (Admin → Modelli); keep in sync with backend model_selection.SCOPES. */
-export type ModelScope = 'chat' | 'vibelab' | 'vibelab_students' | 'models3d' | 'models3d_students' | 'notebook' | 'canvas' | 'documents' | 'agentic'
+export type ModelScope = 'chat' | 'vibelab' | 'vibelab_students' | 'models3d' | 'models3d_students' | 'notebook' | 'canvas' | 'documents' | 'agentic' | 'video_studio'
 export const getApiAuthHeaders = (): Record<string, string> => {
   const studentToken = localStorage.getItem('student_token')
   const publicLiveToken = window.location.pathname.startsWith('/live/') ? sessionStorage.getItem('public_live_token') : null
@@ -346,6 +345,12 @@ export const codingApi = {
     api.put(`/coding/projects/${projectId}/data/${encodeURIComponent(key)}`, { value }),
   deleteProjectData: (projectId: string, key: string) =>
     api.delete(`/coding/projects/${projectId}/data/${encodeURIComponent(key)}`),
+  // Demo data of an ordinary page (visitors' data, demo accounts, uploaded files): owner overview and reset.
+  getSiteAdmin: (projectId: string) => api.get(`/coding/projects/${projectId}/site-admin`),
+  resetSiteData: (projectId: string, body: { shared?: boolean; owner?: boolean }) =>
+    api.post(`/coding/projects/${projectId}/site-admin/reset`, body),
+  deleteSiteAccount: (projectId: string, accountId: string) =>
+    api.delete(`/coding/projects/${projectId}/site-admin/accounts/${accountId}`),
   shareToClass: (projectId: string) =>
     api.post(`/coding/projects/${projectId}/share-to-class`),
   forkProject: (projectId: string) =>
@@ -465,16 +470,20 @@ export const adminApi = {
     storyboard: (id: string, shots?: string[]) => api.post(`/admin/video-studio/projects/${id}/storyboard`, { shots: shots ?? null }),
     voices: () => api.get('/admin/video-studio/voices'),
     render: (id: string, shots?: string[], options?: { provider: 'local' | 'openrouter'; model?: string; duration?: number | null; resolution?: string; voice?: { voice_id: string; name: string } | null }) => api.post(`/admin/video-studio/projects/${id}/render`, { shots: shots ?? null, ...options }),
+    generateVideo: (id: string, options: { provider: 'local' | 'openrouter'; model?: string; duration?: number | null; resolution?: string; voice?: { voice_id: string; name: string } | null }, rewrite: boolean) =>
+      api.post(`/admin/video-studio/projects/${id}/generate`, { ...options, rewrite }),
     uploadClip: (id: string, file: File | Blob, name: string, position?: number) => {
       const form = new FormData()
       form.append('file', file, name)
       return api.post(`/admin/video-studio/projects/${id}/clips`, form, { timeout: 0, params: position === undefined ? undefined : { position } })
     },
-    generateClip: (id: string, prompt: string, position?: number) => api.post(`/admin/video-studio/projects/${id}/clips/generate`, { prompt, position }, { timeout: 120000 }),
-    assemble: (id: string) => api.post(`/admin/video-studio/projects/${id}/assemble`),
+    generateClip: (id: string, prompt: string, position?: number, withClip = false) => api.post(`/admin/video-studio/projects/${id}/clips/generate`, { prompt, position, with_clip: withClip }, { timeout: 120000 }),
+    assemble: (id: string, voice?: { voice_id: string; name: string } | null) =>
+      api.post(`/admin/video-studio/projects/${id}/assemble`, voice === undefined ? undefined : { voice }),
     file: (id: string, name: string) => api.get(`/admin/video-studio/projects/${id}/files/${name}`, { responseType: 'blob' }),
   },
   getActivity: (days = 30) => api.get('/admin/activity', { params: { days } }),
+  getReport: (params: { date_from: string; date_to: string; include_admin: boolean; anonymize: boolean }) => api.get('/admin/reports', { params, timeout: 180000 }),
   getDefaultTeacherbots: () => api.get('/admin/chatbots/teacherbot-defaults'),
   setDefaultTeacherbots: (data: { student: string[]; teacher: string[] }) => api.put('/admin/chatbots/teacherbot-defaults', data),
   getStudentChatbots: () => api.get('/admin/chatbots'),
@@ -857,6 +866,9 @@ export const schoolOwnerApi = {
 
 export const platformApi = {
   listChangelog: (limit = 20) => api.get('/changelog', { params: { limit } }),
+  /** Newest release with teacher news this teacher has not dismissed (null when none). */
+  pendingChangelog: () => api.get('/changelog/pending'),
+  markChangelogSeen: (releaseId: string) => api.post(`/changelog/${releaseId}/seen`),
 }
 
 export const voiceApi = {
@@ -1325,6 +1337,12 @@ export const llmApi = {
       '/llm/realtime/support-chat-session',
       { language, history, automatic_turns: automaticTurns }
     ),
+  createRealtimeTutorSession: (language: string, history: Array<{ role: 'user' | 'assistant'; content: string }>) =>
+    api.post<{ value: string; model: string; expires_at?: number | string | null; voice_engine?: 'elevenlabs' }>(
+      '/llm/realtime/tutor-session', { language, history }
+    ),
+  synthesizeTutorSpeech: (text: string, language: string) =>
+    api.post<{ audio: string; mime: string; visemes: Array<[number, number, string]> }>('/llm/realtime/tutor-speech', { text, language }),
   synthesizeSupportSpeech: (text: string, language: string) =>
     api.post<{ audio: string; mime: string; visemes: Array<[number, number, string]> }>(
       '/llm/realtime/support-chat-speech', { text, language }, { timeout: 60000 }
@@ -1479,11 +1497,14 @@ export const llmApi = {
     const { data } = await api.post<{ materials: { name: string; text: string }[] }>('/llm/handoff/materials', form, { headers: { 'Content-Type': 'multipart/form-data' }, timeout: 120000, signal })
     return data.materials || []
   },
-  handoff: (target: string, prompt: string, options: { conversationId?: string | null; recent?: { role: string; content: string }[]; materials?: { name: string; text: string }[]; signal?: AbortSignal } = {}) =>
+  handoff: (target: string, prompt: string, options: { conversationId?: string | null; recent?: { role: string; content: string }[]; materials?: { name: string; text: string }[]; previous?: import('./platformHandoff').PlatformHandoff; signal?: AbortSignal } = {}) =>
     api.post<import('./platformHandoff').HandoffPlan & {
       user_message?: { id: string; content: string; created_at: string }
       assistant_message?: { id: string; content: string; created_at: string; handoff?: import('./platformHandoff').PlatformHandoff }
-    }>('/llm/handoff', { target, prompt, conversation_id: options.conversationId ?? null, recent: options.recent ?? [], materials: options.materials ?? [] }, { signal: options.signal }),
+    }>('/llm/handoff', {
+      target, prompt, conversation_id: options.conversationId ?? null, recent: options.recent ?? [], materials: options.materials ?? [],
+      previous: options.previous ? { title: options.previous.title, brief: options.previous.brief, source: options.previous.source ?? '', draft_id: options.previous.draft_id } : null,
+    }, { signal: options.signal, timeout: target === 'spreadsheet' ? 120000 : undefined }),
   /** Without a provider the server uses the platform image model chosen in Admin → Modelli. */
   generateImage: (prompt: string, provider?: string, signal?: AbortSignal) =>
     api.post('/llm/generate-image', provider ? { prompt, provider } : { prompt }, { signal }),
@@ -2178,12 +2199,12 @@ export const notebooksApi = {
     current_cell_source?: string
     last_output?: string
     pending_proposals?: unknown[]
-  }) => api.post(`/notebooks/${id}/tutor`, { ...data, ...storedModelChoice('notebook') }),
+  }) => api.post(`/notebooks/${id}/tutor`, data),
   assist: (id: string, data: {
     message?: string
     current_cell_source?: string
     last_output?: string
-  }) => api.post(`/notebooks/${id}/assist`, { ...data, ...storedModelChoice('notebook') }),
+  }) => api.post(`/notebooks/${id}/assist`, data),
   mergeTemplateUrl: (id: string) => `/api/v1/notebooks/${id}/merge-template`,
   assistStreamUrl: (id: string) => `/api/v1/notebooks/${id}/assist-stream`,
   listVersions: (id: string) => api.get<NotebookVersionSummary[]>(`/notebooks/${id}/versions`),

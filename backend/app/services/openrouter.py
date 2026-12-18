@@ -178,6 +178,11 @@ def default_resolution(options: list[str] | None) -> str | None:
     return next((r for r in ordered if _res_value(r) >= 720), ordered[-1])
 
 
+def video_rates(model: dict) -> dict[str, float]:
+    return {res or "default": usd for res in model.get("supported_resolutions") or [None]
+            if (usd := sku_usd_per_second(model, res, False)) is not None}
+
+
 async def video_catalog(client: httpx.AsyncClient) -> list[dict]:
     """Models that can animate a still frame (what Video Studio needs), cached for 10 minutes."""
     import time

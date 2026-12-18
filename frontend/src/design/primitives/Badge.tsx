@@ -167,4 +167,31 @@ function NewBadge({ className }: { className?: string }) {
   )
 }
 
-export { Badge, NewBadge, badgeVariants }
+const navbarRoleColors = {
+  teacher: 'bg-[var(--ds-navbar-role-teacher)]',
+  student: 'bg-[var(--ds-navbar-role-student)]',
+  admin: 'bg-[var(--ds-navbar-role-admin)]',
+}
+
+function NavbarUserIdentity({ name, role, label, className }: {
+  name: string
+  role: keyof typeof navbarRoleColors
+  label: string
+  className?: string
+}) {
+  return (
+    <span className={cn('flex min-w-0 max-w-24 flex-col items-center gap-1 text-center 2xl:max-w-32', className)}>
+      <span className="w-full truncate text-[11px] font-semibold leading-tight text-[var(--text-primary)]" title={name}>
+        {name}
+      </span>
+      <span className={cn(
+        'shrink-0 whitespace-nowrap rounded-full px-1.5 py-0.5 text-[10px] font-bold leading-none text-white shadow-[var(--ds-shadow-1)]',
+        navbarRoleColors[role]
+      )}>
+        {label}
+      </span>
+    </span>
+  )
+}
+
+export { Badge, NavbarUserIdentity, NewBadge, badgeVariants }

@@ -1169,6 +1169,10 @@ def html_to_docx(
     header_footer: dict[str, Any] | None = None,
     page_breaks: Iterable[int] | None = None,
 ) -> bytes:
+    from app.services.check_exercises import strip_check_exercises  # checked exercises: printable task, never the keys
+    from app.services.python_exercises import strip_exercise_secrets  # exercises: starter code only, never solutions/tests
+
+    raw_html = strip_check_exercises(strip_exercise_secrets(raw_html))
     writer = DocxWriter(title=title, margins_px=margins_px, page=page)
     writer.write_header_card(header)
     writer.write_html(raw_html, page_breaks)

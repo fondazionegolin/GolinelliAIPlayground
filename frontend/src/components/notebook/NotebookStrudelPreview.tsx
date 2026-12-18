@@ -710,7 +710,7 @@ const NotebookStrudelPreview = forwardRef<StrudelPreviewHandle, Props>(
           ref={iframeRef}
           title="Strudel Live Music"
           srcDoc={STRUDEL_DOC}
-          sandbox="allow-scripts"
+          sandbox="allow-scripts allow-downloads"
           className="h-full w-full border-0"
         />
         {runtimeError && (

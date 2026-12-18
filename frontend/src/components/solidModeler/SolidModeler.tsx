@@ -3,18 +3,19 @@ import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } fro
 import { useSearchParams } from 'react-router-dom'
 import { Button } from '@/design/primitives/Button'
 import { IconButton } from '@/design/primitives/IconButton'
-import { SegmentedControl, ToolbarButton, ToolbarFullscreenButton } from '@/design'
+import { Input, Select, SearchPill, SegmentedControl, ToolbarButton, ToolbarFullscreenButton } from '@/design'
 import {
   Camera, ChevronDown, ChevronLeft, ChevronRight, Folder, AlignCenterHorizontal, AlignCenterVertical, AlignEndHorizontal, AlignEndVertical, AlignStartHorizontal, AlignStartVertical,
   ArrowDownToLine, Box, Circle, Cloud, CloudOff, Download, Grid3x3, Loader2, Share2, Smartphone, Cone, Copy, Cylinder, Donut, Eye, EyeOff, FileDown, FileUp, FlipHorizontal2, FlipVertical2,
   FolderOpen, Search, Group, History, Home, Layers, Maximize, MousePointer2, Move, RotateCw, PencilLine, PenTool, Pyramid, Redo2, Sparkles, Star, Torus, Trash2, Triangle, Type, Undo2, Ungroup,
   type LucideIcon,
 } from '@/components/icons'
+import { parseNumber } from './dimensionValue'
 import { NumberField as NumField, NumericInput } from './NumericField'
 import { shapePreviewUrl } from './shapePreview'
 import SolidModelerViewport, { type FacePick, type PlanePick, type TransformMode, type ViewName, type ViewportApi } from './SolidModelerViewport'
 import { makeSketchTube } from './sketch/tube'
-import SketchEditor, { type RevolveRequest } from './sketch/SketchEditor'
+import SketchEditor, { type ExtrudeRequest, type RevolveRequest } from './sketch/SketchEditor'
 import {
   applySketchExtrusion, applySketchRevolve, coplanarSketchRefs, materializeFeatures, faceFrame, findSketchOnPlane, planeOfSketch, planeReferences, revolveFromSelection,
   sketchFromExtrusion, sketchRegionsOf, type RegionSel, smallestRegionAt, STANDARD_PLANES, toPlane, upsertSketch, type SketchPlane,
@@ -29,14 +30,14 @@ import SolidModelArDialog from './SolidModelArDialog'
 import SolidRenderDialog from './SolidRenderDialog'
 import { MATERIALS } from './materials'
 import { useSolidProject, type SaveStatus } from './useSolidProject'
-import { editableEdges, edgeLength, resizeEdge, supportsEdgeFillet, exportSTL, scaleOf, worldBox } from './geometry'
+import { editableEdges, edgeLength, resizeEdge, supportsEdgeFillet, exportSTL, worldBox } from './geometry'
 import {
   alignObjects, createPrimitive, dropToPlate, duplicateObjects, groupObjects, mirrorObjects, uid, ungroupObject, type AlignMode,
 } from './sceneOps'
 import type { PrimitiveDef, PrimitiveKind, PrimitiveObject, SceneObject, Vec3 } from './types'
 import { attachedFaceDepth, attachedFaceReferences, extrusionDepth, objectExtent, refreshParametricScene, resizeObject, sceneParent, setExtrusionDepth, updateSceneObject } from './parametricScene'
 import { COLOR_SWATCHES, KIND_LABEL, PRIMITIVES } from './types'
-import { SidebarCollapseButton, SidebarRail, useSidebarCollapsed } from '@/components/SidebarRail'
+import { ModelToolStrip, type ModelTool } from './ModelToolStrip'
 import { tl } from '@/i18n/tl'
 
 const ICONS: Record<PrimitiveKind | 'group', LucideIcon> = {
@@ -108,7 +109,7 @@ const MODE_BUTTONS = [
 
 /** Always-visible, translucent list of the scene in the viewport: folders (3D bodies / holes / sketches) of small buttons, collapsible. */
 function SceneOutliner({ objects, selection, onSelect, onToggleHidden }: { objects: SceneObject[]; selection: string[]; onSelect: (ids: string[]) => void; onToggleHidden: (ids: string[], hidden: boolean) => void }) {
-  const [open, setOpen] = useState(true)
+  const [open, setOpen] = useState(false)
   const [closed, setClosed] = useState<Record<string, boolean>>({})
   const [searching, setSearching] = useState(false)
   const [query, setQuery] = useState('')
@@ -136,11 +137,12 @@ function SceneOutliner({ objects, selection, onSelect, onToggleHidden }: { objec
     else onSelect([id])
   }
   const chip = 'pointer-events-auto bg-[rgba(255,255,255,0.72)] text-[#374151] backdrop-blur-sm'
+  if (!objects.length) return null
   if (!open) {
     return (
       <button type="button" onClick={() => setOpen(true)} title={tl("Mostra gli oggetti")} aria-label={tl("Mostra gli oggetti")}
         className={`${chip} absolute left-3 top-14 z-10 flex items-center gap-1.5 rounded-full py-1 pl-2.5 pr-2 text-[11px] font-semibold text-[#4b5563] hover:bg-[rgba(255,255,255,0.92)]`}>
-        <Layers className="h-3.5 w-3.5" /> {objects.length} <ChevronRight className="h-3.5 w-3.5" />
+        <Layers className="h-3.5 w-3.5" /> {tl("Oggetti")} · {objects.length} <ChevronRight className="h-3.5 w-3.5" />
       </button>
     )
   }
@@ -153,21 +155,20 @@ function SceneOutliner({ objects, selection, onSelect, onToggleHidden }: { objec
       </div>
       {searching && (
         <div className="pointer-events-auto mb-1 flex items-center gap-1">
-          <input
+          <SearchPill
             autoFocus
             value={query}
-            onChange={e => setQuery(e.target.value)}
+            onValueChange={setQuery}
             onKeyDown={e => { e.stopPropagation(); if (e.key === 'Escape') { setSearching(false); setQuery('') } }}
             placeholder={tl("Cerca oggetti…")}
             aria-label={tl("Cerca oggetti")}
-            className="ds-field min-w-0 flex-1 px-3 py-1.5 text-[11px] font-semibold"
+            className="min-w-0 flex-1"
           />
           <button type="button" disabled={!visibleIds.length} onClick={() => onSelect(visibleIds)} title={tl("Seleziona tutti i risultati")} className={`${chip} shrink-0 rounded-full px-2 py-1 text-[10px] font-semibold text-[#4b5563] hover:bg-[rgba(255,255,255,0.92)] disabled:opacity-40`}>{tl("Tutti")} ({visibleIds.length})</button>
         </div>
       )}
       <div className="min-h-0 flex-1 overflow-y-auto pb-2 pr-1">
         {q && !visibleIds.length && <p className={`${chip} rounded-xl px-2 py-1.5 text-[11px] text-[#4b5563]`}>{tl("Nessun oggetto trovato.")}</p>}
-        {!objects.length && <p className={`${chip} rounded-xl px-2 py-1.5 text-[11px] leading-4 text-[#4b5563]`}>{tl("Scena vuota: aggiungi una forma, parti da uno sketch 2D o chiedi all'assistente AI.")}</p>}
         {folders.map(f => {
           const allHidden = f.items.every(o => o.hidden)
           return (
@@ -250,7 +251,8 @@ export default function SolidModeler({ leading, student = false }: { leading?: R
   const [selectedEdge, setSelectedEdge] = useState<string | null>(null)
   const [snap, setSnap] = useState(1)
   const [panel, setPanel] = useState<'shape' | 'history' | 'ai'>('shape')
-  const [libraryCollapsed, setLibraryCollapsed] = useSidebarCollapsed('solid-modeler-library')
+  const [toolGroup, setToolGroup] = useState<'create' | 'modify' | 'align'>('create')
+  const [panelOpen, setPanelOpen] = useState(true)
   const [hover, setHover] = useState<string | null>(null)
   const [inLibrary, setInLibrary] = useState(true)
   const [shareId, setShareId] = useState<string | null>(null)
@@ -261,6 +263,7 @@ export default function SolidModeler({ leading, student = false }: { leading?: R
   const [regionPick, setRegionPick] = useState<{ id: string; index: RegionSel } | null>(null)
   const [tubeDiameter, setTubeDiameter] = useState(4)
   const [extrudeDepth, setExtrudeDepth] = useState('10')
+  const extrusionValue = parseNumber(extrudeDepth) ?? 0
   const [extrudeSym, setExtrudeSym] = useState(false)
   const [renderOpen, setRenderOpen] = useState(false)
   const [extrudeThrough, setExtrudeThrough] = useState(false)
@@ -273,6 +276,9 @@ export default function SolidModeler({ leading, student = false }: { leading?: R
   const [notice, setNotice] = useState<string | null>(null)
   const sketchRef = useRef<SketchSession | null>(null)
   const [sketchPanelHost, setSketchPanelHost] = useState<HTMLDivElement | null>(null)
+  const [sketchHeaderHost, setSketchHeaderHost] = useState<HTMLDivElement | null>(null)
+  const [sketchPanelOpen, setSketchPanelOpen] = useState(true)
+  const [sketchExtrusion, setSketchExtrusion] = useState<ExtrudeRequest | null>(null)
   const [sketchToolsHost, setSketchToolsHost] = useState<HTMLDivElement | null>(null)
   const viewport = useRef<ViewportApi | null>(null)
   const objectsRef = useRef(objects)
@@ -363,6 +369,7 @@ export default function SolidModeler({ leading, student = false }: { leading?: R
   const selected = useMemo(() => objects.filter(o => selection.includes(o.id)), [objects, selection])
   const single = selected.length === 1 ? selected[0] : null
 
+  useEffect(() => { if (!single || single.kind === 'sketch' || transformMode !== 'select') setEdgeMode(false) }, [single, transformMode])
   const activeEdge = edgeMode && selectedEdge && single ? editableEdges(single).find(e => e.id === selectedEdge) : undefined
   useEffect(() => { setSelectedEdge(null) }, [selection.join(',')])
   const commitEdgeLength = (id: string, value: number) => {
@@ -547,6 +554,19 @@ export default function SolidModeler({ leading, student = false }: { leading?: R
     apply(res.objects)
     setSelection(res.selectIds)
   }
+  const extrudeFromEditor = ({ indices, depth, symmetric }: ExtrudeRequest) => {
+    const id = sketchRef.current?.sketchId
+    if (!id) return false
+    const result = applySketchExtrusion(objectsRef.current, id, indices, depth, { symmetric })
+    if (!result) return false
+    recordSketchRevision()
+    apply(result.objects)
+    setSelection(result.selectIds)
+    setSketch(null)
+    setRegionPick(null)
+    setPanel('shape')
+    return true
+  }
   /** Revolve picked in the sketch editor: the solid is made and shown in 3D while the sketch stays open (hybrid mode). */
   const revolveFromEditor = (req: RevolveRequest): string | null => {
     const sk = sketchRef.current
@@ -586,12 +606,16 @@ export default function SolidModeler({ leading, student = false }: { leading?: R
   }, [revPreview, sketch, objects])
   /** Live preview of the typed extrusion distance (while dragging the arrow the viewport previews it itself). */
   const extrudePreview = useMemo(() => {
+    if (sketch?.sketchId && sketchExtrusion) {
+      const { indices, depth, symmetric } = sketchExtrusion
+      return applySketchExtrusion(objects, sketch.sketchId, indices, depth, { symmetric, preview: true, dragId: 'extrude-preview' })?.objects ?? null
+    }
     if (transformMode !== 'extrude' || sketch || single?.kind !== 'sketch') return null
     if (objects.some(o => o.id === 'extrude-preview')) return null
-    const t = Number(extrudeDepth.replace(',', '.'))
+    const t = extrusionValue
     if (!Number.isFinite(t) || Math.abs(t) < 0.05) return null
     return applySketchExtrusion(objects, single.id, regionIndex, t, { symmetric: extrudeSym, preview: true, dragId: 'extrude-preview' })?.objects ?? null
-  }, [transformMode, sketch, single, objects, extrudeDepth, extrudeSym, regionIndex])
+  }, [transformMode, sketch, sketchExtrusion, single, objects, extrusionValue, extrudeSym, regionIndex])
   const viewportObjects = useMemo(() => extrudePreview ?? (previewObject ? [...objects, previewObject] : objects), [objects, previewObject, extrudePreview])
   /** Extrude mode: any planar face of a solid becomes a (linked) sketch region ready to be extruded. */
   const onPickFace = useCallback((pick: FacePick) => {
@@ -675,7 +699,8 @@ export default function SolidModeler({ leading, student = false }: { leading?: R
       else if (k === 'delete' || k === 'backspace') { e.preventDefault(); doDelete() }
       else if (k === 'escape') {
         // Consumed Esc is marked handled; otherwise the platform «Tutta pagina» exits on it.
-        if (transformMode !== 'select') { e.preventDefault(); setTransformMode('select') }
+        if (edgeMode) { e.preventDefault(); setEdgeMode(false) }
+        else if (transformMode !== 'select') { e.preventDefault(); setTransformMode('select') }
         else if (selection.length) { e.preventDefault(); setSelection([]) }
       }
       else if (e.key === 'Tab' && single && single.kind !== 'sketch') { e.preventDefault(); viewport.current?.focusDimensions() }
@@ -699,6 +724,46 @@ export default function SolidModeler({ leading, student = false }: { leading?: R
     return () => window.removeEventListener('keydown', onKey)
   })
 
+  const modes: ModelTool[] = MODE_BUTTONS.map(([id, Icon, description, key]) => ({
+    id, icon: <Icon />, label: description.split(':')[0], hint: `${description} (${key})`, pressed: !edgeMode && transformMode === id,
+    run: () => { setEdgeMode(false); setTransformMode(m => m === id ? 'select' : id) },
+  }))
+  const create: ModelTool[] = [
+    { id: 'sketch', label: tl("Sketch 2D"), icon: <PencilLine />, pressed: pickingPlane, run: sketchButton },
+    ...PRIMITIVES.map((def, i) => {
+      const Icon = ICONS[def.kind]
+      return {
+        id: 'primitive-' + i, primitive: i, label: def.label, hint: tl("{0} · Clic per aggiungere o trascina sul piano", def.label),
+        icon: <ShapeThumb def={def} className="pointer-events-none h-6 w-6" fallback={<Icon />} />,
+        run: () => addPrimitive(def),
+      }
+    }),
+  ]
+  const modify: ModelTool[] = [
+    { id: 'duplicate', label: tl("Duplica"), hint: tl("Duplica (Ctrl+D)"), icon: <Copy />, run: doDuplicate },
+    { id: 'group', label: tl("Raggruppa"), icon: <Group />, run: doGroup, disabled: selection.length < 2 },
+    { id: 'ungroup', label: tl("Separa"), icon: <Ungroup />, run: doUngroup, disabled: single?.kind !== 'group' },
+    { id: 'edges', label: tl("Spigoli"), icon: <PenTool />, pressed: edgeMode, disabled: !single || single.kind === 'sketch',
+      run: () => { setTransformMode('select'); setPanelOpen(true); setPanel('shape'); setEdgeMode(v => !v) } },
+    { id: 'mirrorX', label: tl("Specchia X"), icon: <FlipHorizontal2 />, run: () => doMirror(0) },
+    { id: 'mirrorY', label: tl("Specchia Y"), icon: <FlipVertical2 />, run: () => doMirror(1) },
+    { id: 'drop', label: tl("Appoggia"), icon: <ArrowDownToLine />, run: doDrop },
+    { id: 'delete', label: tl("Elimina"), icon: <Trash2 />, run: doDelete },
+  ]
+  const align: ModelTool[] = [
+    { id: 'left', label: tl("Sinistra"), icon: <AlignStartVertical />, run: () => doAlign(0, 'min') },
+    { id: 'centerX', label: tl("Centra X"), icon: <AlignCenterVertical />, run: () => doAlign(0, 'center') },
+    { id: 'right', label: tl("Destra"), icon: <AlignEndVertical />, run: () => doAlign(0, 'max') },
+    { id: 'front', label: tl("Fronte"), icon: <AlignStartHorizontal />, run: () => doAlign(1, 'min') },
+    { id: 'centerY', label: tl("Centra Y"), icon: <AlignCenterHorizontal />, run: () => doAlign(1, 'center') },
+    { id: 'back', label: tl("Retro"), icon: <AlignEndHorizontal />, run: () => doAlign(1, 'max') },
+    { id: 'bottom', label: tl("Base"), icon: <AlignEndHorizontal />, run: () => doAlign(2, 'min') },
+    { id: 'centerZ', label: tl("Centra Z"), icon: <AlignCenterHorizontal />, run: () => doAlign(2, 'center') },
+    { id: 'top', label: tl("Alto"), icon: <AlignStartHorizontal />, run: () => doAlign(2, 'max') },
+  ]
+  const commands = toolGroup === 'create' ? create : toolGroup === 'modify'
+    ? modify.map(t => ({ ...t, disabled: t.disabled ?? !selection.length }))
+    : align.map(t => ({ ...t, disabled: selection.length < 2 }))
   const setView = (v: ViewName) => viewport.current?.setView(v)
 
   // ── Inspector values ──
@@ -731,7 +796,7 @@ export default function SolidModeler({ leading, student = false }: { leading?: R
       {/* Toolbar: every group of controls is a darker well (platform control standard) */}
       <div className="relative z-10 flex flex-nowrap items-center gap-2 overflow-x-auto bg-[var(--ds-surface-raised)] px-3 py-2 shadow-[var(--ds-shadow-1)]">
         {leading && <div className="flex shrink-0 items-center gap-1">{leading}</div>}
-        <div className="relative flex min-w-0 items-center gap-2">
+        <div className="relative flex shrink-0 items-center gap-2">
           <ToolbarButton icon={<FolderOpen />} label={tl("Progetti")} onClick={() => void goLibrary()} />
           <SectionIllustration section="/teacher/3d-lab" compact />
           <input
@@ -742,51 +807,23 @@ export default function SolidModeler({ leading, student = false }: { leading?: R
           />
           <SaveBadge status={project.status} />
         </div>
+        {sketch ? <div ref={setSketchHeaderHost} className="flex shrink-0 items-center gap-3" /> : <>
         <div className={WELL}>
           <ToolButton icon={Undo2} label={tl("Annulla")} shortcut="Ctrl+Z" onClick={undo} disabled={!hist.past.length} />
           <ToolButton icon={Redo2} label={tl("Ripeti")} shortcut="Ctrl+Y" onClick={redo} disabled={!hist.future.length} />
         </div>
-        {!sketch && (
-          <div className={WELL} role="group" aria-label={tl("Modalità di modifica")}>
-            {MODE_BUTTONS.map(([id, Icon, label, key]) => (
-                <IconButton key={id} type="button" title={`${label} (${key})`} aria-label={label} aria-pressed={transformMode === id} onClick={() => setTransformMode(m => (m === id && id !== 'select' ? 'select' : id))} tone="neutral" surface="ghost" size="sm" className={`shrink-0 rounded-full ${transformMode === id ? 'ds-selected' : ''}`}>
-                  <Icon />
-                </IconButton>
-            ))}
-          </div>
-        )}
-        <div className={WELL}>
-          <ToolButton icon={Group} label={tl("Raggruppa")} shortcut="Ctrl+G" onClick={doGroup} disabled={selection.length < 2} />
-          <ToolButton icon={Ungroup} label={tl("Separa")} shortcut="Ctrl+Shift+G" onClick={doUngroup} disabled={single?.kind !== 'group'} />
-          <ToolButton icon={Copy} label={tl("Duplica")} shortcut="Ctrl+D" onClick={doDuplicate} disabled={!selection.length} />
-          <ToolButton icon={ArrowDownToLine} label={tl("Appoggia")} shortcut="D" onClick={doDrop} disabled={!selection.length} />
-          <ToolButton icon={FlipHorizontal2} label={tl("Specchia X")} onClick={() => doMirror(0)} disabled={!selection.length} />
-          <ToolButton icon={FlipVertical2} label={tl("Specchia Y")} onClick={() => doMirror(1)} disabled={!selection.length} />
-          <ToolButton icon={Trash2} label={tl("Elimina")} shortcut="Canc" onClick={doDelete} disabled={!selection.length} />
-        </div>
-        {!sketch && (
-          <div className={WELL}>
-            <ToolButton icon={Camera} label={tl("Render: immagine con materiali, luci e ombre morbide")} onClick={() => setRenderOpen(true)} disabled={!objects.some(o => o.kind !== 'sketch' && !o.hole && !o.hidden)} />
-          </div>
-        )}
-        {selection.length > 1 && (
-          <div className={WELL}>
-            <ToolButton icon={AlignStartVertical} label={tl("Allinea sx")} onClick={() => doAlign(0, 'min')} />
-            <ToolButton icon={AlignCenterVertical} label={tl("Centra X")} onClick={() => doAlign(0, 'center')} />
-            <ToolButton icon={AlignEndVertical} label={tl("Allinea dx")} onClick={() => doAlign(0, 'max')} />
-            <ToolButton icon={AlignStartHorizontal} label={tl("Allinea fronte")} onClick={() => doAlign(1, 'min')} />
-            <ToolButton icon={AlignCenterHorizontal} label={tl("Centra Y")} onClick={() => doAlign(1, 'center')} />
-            <ToolButton icon={AlignEndHorizontal} label={tl("Allinea retro")} onClick={() => doAlign(1, 'max')} />
-          </div>
-        )}
+        <SegmentedControl label={tl("Strumenti 3D")} className="shrink-0 flex-nowrap [&>button]:px-2.5" density="compact" value={toolGroup} onChange={v => { setToolGroup(v); setEdgeMode(false) }}
+          options={[{ value: 'create', label: tl("Crea") }, { value: 'modify', label: tl("Modifica") }, { value: 'align', label: tl("Allinea") }]} />
+        </>}
         <div className="ml-auto flex shrink-0 items-center gap-1.5">
           <input ref={fileInput} type="file" accept="application/json,.json" className="hidden" onChange={e => { const f = e.target.files?.[0]; if (f) importJson(f); e.target.value = '' }} />
           <div className={WELL}>
+          {!sketch && <ToolButton icon={Camera} label={tl("Render")} onClick={() => setRenderOpen(true)} disabled={!objects.some(o => o.kind !== 'sketch' && !o.hole && !o.hidden)} />}
           <ToolbarFullscreenButton />
           <ToolButton icon={FileUp} label={tl("Importa JSON")} onClick={() => fileInput.current?.click()} />
           <ToolButton icon={FileDown} label={tl("Esporta JSON")} onClick={exportJson} disabled={!objects.length} />
           </div>
-          <Button
+          {!sketch && <Button
             type="button"
             onClick={() => void openAr()}
             disabled={!objects.some(o => !o.hole && o.kind !== 'sketch')}
@@ -796,8 +833,8 @@ export default function SolidModeler({ leading, student = false }: { leading?: R
             density="compact"
             className="ml-1 rounded-full"
           >
-            <Smartphone /> {tl("Visualizza in AR")}
-          </Button>
+            <Smartphone /> AR
+          </Button>}
           <PresenceAvatars people={modelPresence.others} className="ml-1" />
           {!student && <Button
             type="button"
@@ -808,9 +845,9 @@ export default function SolidModeler({ leading, student = false }: { leading?: R
             density="compact"
             className="ml-1 rounded-full"
           >
-            <Share2 /> {tl("Condividi")}
+            <Share2 /> <span className="max-lg:sr-only">{tl("Condividi")}</span>
           </Button>}
-          <Button
+          {!sketch && <Button
             type="button"
             onClick={doExportSTL}
             disabled={!objects.some(o => !o.hole && o.kind !== 'sketch')}
@@ -821,71 +858,13 @@ export default function SolidModeler({ leading, student = false }: { leading?: R
             className="rounded-full"
           >
             <Download /> STL
-          </Button>
+          </Button>}
         </div>
       </div>
 
+      {sketch ? <div ref={setSketchToolsHost} className="min-w-0 shrink-0 bg-[var(--ds-surface-raised)]" /> :
+        <ModelToolStrip tools={[...modes, ...commands]} group={toolGroup} open={panelOpen} onToggle={() => setPanelOpen(v => !v)} />}
       <div className="flex min-h-0 flex-1">
-        {/* Library + object list */}
-        {/* Left column: 3D shapes library, or the sketch tools while sketching (alternative views). */}
-        {sketch && (
-          <aside className="flex w-56 shrink-0 flex-col border-r border-slate-200 bg-white/80">
-            <div ref={setSketchToolsHost} className="flex min-h-0 flex-1 flex-col" />
-          </aside>
-        )}
-        {!sketch && libraryCollapsed && (
-          <SidebarRail
-            label={tl("Forme e oggetti")}
-            expandLabel={tl("Espandi forme e oggetti")}
-            onExpand={() => setLibraryCollapsed(false)}
-            items={[{ id: 'sketch2d', title: tl("Sketch 2D"), icon: <PencilLine className="h-4 w-4 text-slate-700" />, marker: '', onClick: sketchButton }, ...PRIMITIVES.map((def, i) => {
-              const PrimitiveIcon = ICONS[def.kind]
-              return {
-                id: `${def.kind}-${i}`,
-                title: tl("{0} — clic per aggiungere al centro", def.label),
-                icon: <ShapeThumb def={def} className="h-5 w-5" fallback={<PrimitiveIcon className="h-4 w-4 text-slate-700" />} />,
-                marker: '',
-                onClick: () => addPrimitive(def),
-              }
-            })]}
-          />
-        )}
-        <aside className={`flex w-40 shrink-0 flex-col border-r border-slate-200 bg-white/80 ${libraryCollapsed || sketch ? 'hidden' : ''}`}>
-          <div className="flex items-center justify-between pl-3 pr-1.5 pt-1.5">
-            <p className="pt-1.5 text-[10px] font-semibold text-slate-400">{tl("Forme base")}</p>
-            <SidebarCollapseButton onClick={() => setLibraryCollapsed(true)} label={tl("Comprimi le forme")} />
-          </div>
-          <button
-            type="button"
-            onClick={sketchButton}
-            className={`mx-2 mb-2 flex items-center gap-2 rounded-xl px-2.5 py-2 text-left text-[11px] font-semibold leading-tight transition ${pickingPlane ? 'ds-accent-selected' : 'ds-accent-soft hover:brightness-95'}`}
-          >
-            <PencilLine className="h-5 w-5 shrink-0" />
-            <span>{tl("Sketch 2D")}</span>
-          </button>
-          <div className="grid min-h-0 flex-1 auto-rows-min grid-cols-2 gap-1.5 overflow-y-auto px-2 pb-3">
-            {PRIMITIVES.map((def, i) => {
-              const Icon = ICONS[def.kind]
-              return (
-                <button
-                  key={`${def.kind}-${i}`}
-                  type="button"
-                  draggable
-                  onDragStart={e => { e.dataTransfer.setData('application/x-solid-primitive', String(i)); e.dataTransfer.effectAllowed = 'copy' }}
-                  onClick={() => addPrimitive(def)}
-                  title={tl("{0} — clic per aggiungere al centro o trascina sul piano", def.label)}
-                  className={`flex aspect-square flex-col items-center justify-center gap-1 rounded-xl border text-[10px] font-semibold leading-tight transition hover:-translate-y-0.5 hover:shadow ${
-                    def.hole ? 'border-dashed border-slate-300 bg-slate-50 text-slate-500' : 'border-slate-200 bg-white text-slate-700'
-                  }`}
-                >
-                  <ShapeThumb def={def} className="h-9 w-9" fallback={<Icon className="h-6 w-6 text-slate-700" strokeWidth={2} />} />
-                  <span className="px-0.5 text-center">{def.label}</span>
-                </button>
-              )
-            })}
-          </div>
-        </aside>
-
         {/* Viewport */}
         <main className="relative min-w-0 flex-1">
           <SolidModelerViewport
@@ -930,11 +909,16 @@ export default function SolidModeler({ leading, student = false }: { leading?: R
               show3d={show3d}
               onShow3d={setShow3d}
               toolsHost={sketchToolsHost}
+              headerHost={sketchHeaderHost}
+              panelOpen={sketchPanelOpen}
+              setPanelOpen={setSketchPanelOpen}
+              onExtrude={extrudeFromEditor}
+              onExtrudePreview={setSketchExtrusion}
               startRevolve={sketch.startRevolve}
             />
           )}
           {sketch && show3d && (
-            <div className="absolute bottom-14 right-3 z-20 h-64 w-96 max-w-[calc(100%-24px)] overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xl">
+            <div className="absolute bottom-14 right-3 z-20 h-56 max-h-[45%] w-80 max-w-[42%] overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xl">
               <SolidModelerViewport objects={viewportObjects} readOnly showSketches highlightIds={previewObject ? ['revolve-preview'] : []} apiRef={preview3d} />
               <div className="pointer-events-none absolute left-2 top-2 rounded-full bg-white/90 px-2 py-0.5 text-[10px] font-semibold text-slate-600 shadow-sm">{tl("Anteprima 3D · trascina per ruotare")}</div>
               <button type="button" onClick={() => setShow3d(false)} title={tl("Chiudi anteprima 3D")} className="absolute right-2 top-2 rounded-full bg-white/90 px-2 py-0.5 text-[11px] font-semibold text-slate-500 shadow-sm hover:text-slate-800">✕</button>
@@ -956,14 +940,14 @@ export default function SolidModeler({ leading, student = false }: { leading?: R
             </div>
           )}
           {!sketch && <>
-          <label className="absolute left-3 top-3 flex items-center gap-1.5 rounded-full border border-slate-200 bg-white/90 py-1 pl-3 pr-1 text-[11px] font-semibold text-slate-500 shadow-sm backdrop-blur-sm">
+          <label className="ds-popover absolute left-3 top-3 flex items-center gap-1.5 rounded-full py-1 pl-3 pr-1 text-[11px] font-semibold">
             <Grid3x3 className="h-3.5 w-3.5" /> {tl("Griglia")}
-            <select value={snap} onChange={e => setSnap(Number(e.target.value))} className="rounded-full border-0 bg-slate-100 px-2 py-1 text-[11px] font-semibold text-slate-700 focus:outline-none">
+            <Select aria-label={tl("Griglia")} density="compact" value={snap} onChange={e => setSnap(Number(e.target.value))} className="h-7 text-xs">
               {[0, 0.5, 1, 2, 5, 10].map(v => <option key={v} value={v}>{v === 0 ? 'libera' : `${v} mm`}</option>)}
-            </select>
+            </Select>
           </label>
           <SceneOutliner objects={objects} selection={selection} onSelect={setSelection} onToggleHidden={(ids, hidden) => apply(objects.map(o => (ids.includes(o.id) ? { ...o, hidden: hidden || undefined } : o)))} />
-          <div className="absolute right-3 top-3 flex flex-col gap-1 rounded-full border border-slate-200 bg-white/90 p-1 shadow-sm backdrop-blur-sm">
+          <div className="ds-popover absolute right-3 top-3 flex flex-col gap-1 rounded-full p-1">
             {([['home', Home, tl("Vista iniziale")], ['top', Eye, tl("Dall'alto")], ['front', Box, tl("Fronte")], ['right', Cylinder, tl("Lato")], ['fit', Maximize, tl("Inquadra (F)")]] as const).map(([v, Icon, label]) => (
               <IconButton key={v} type="button" title={label} aria-label={label} onClick={() => setView(v)} tone="neutral" surface="ghost" size="sm" className="rounded-full">
                 <Icon />
@@ -979,7 +963,7 @@ export default function SolidModeler({ leading, student = false }: { leading?: R
                     value={extrudeDepth}
                     onValueChange={setExtrudeDepth}
                     fallback={10}
-                    onKeyDown={e => { e.stopPropagation(); if (e.key === 'Enter') runExtrude(extrudeSym ? Math.abs(Number(extrudeDepth.replace(',', '.')) || 10) : Number(extrudeDepth.replace(',', '.')) || 10) }}
+                    onKeyDown={e => { e.stopPropagation(); if (e.key === 'Enter') runExtrude(extrudeSym ? Math.abs(extrusionValue) : extrusionValue) }}
                     aria-label={tl("Quota di estrusione (negativa = verso il basso)")}
                     className="w-24"
                   />
@@ -987,7 +971,7 @@ export default function SolidModeler({ leading, student = false }: { leading?: R
                   <label className="flex items-center gap-1 font-semibold text-slate-600">
                     <input type="checkbox" checked={extrudeSym} onChange={e => setExtrudeSym(e.target.checked)} /> {tl("Simmetrico")}
                   </label>
-                  <Button type="button" tone="accent" surface="solid" density="compact" className="rounded-full" onClick={() => runExtrude(Number(extrudeDepth.replace(',', '.')) || 10)}>{tl("Estrudi")}</Button>
+                  <Button type="button" tone="accent" surface="solid" density="compact" className="rounded-full" disabled={Math.abs(extrusionValue) < 0.05} onClick={() => runExtrude(extrusionValue)}>{tl("Estrudi")}</Button>
                   <span className="max-w-[170px] leading-3 text-slate-400">{tl("Valori negativi: verso il basso")}</span>
                 </>
               ) : (
@@ -997,38 +981,36 @@ export default function SolidModeler({ leading, student = false }: { leading?: R
           )}
           <div className="pointer-events-none absolute bottom-3 left-3 max-w-[calc(100%-140px)] rounded-lg bg-white/85 px-2.5 py-1.5 text-[10.5px] leading-4 text-slate-500 shadow-sm">
             {hover ? <span className="font-semibold text-slate-800">{hover}</span> : (
-              <>{tl("Sinistro: ruota vista / trascina oggetto · Destro: sposta vista · Rotella: zoom · M muovi · R ruota · S scala · Tab = quote · Shift + trascina = selezione multipla")}</>
+              <>{toolGroup === 'align' && selected.length < 2 ? tl("Seleziona almeno due oggetti con Maiusc + clic") : selected.length ? tl("M sposta · R ruota · S scala · Tab quote · Canc elimina") : tl("Trascina per ruotare · Rotella per lo zoom · F per inquadrare")}</>
             )}
           </div>
           </>}
         </main>
 
         {/* Right panel */}
-        <aside className="flex w-80 shrink-0 flex-col bg-[var(--ds-surface-raised)] shadow-[var(--ds-shadow-1)]">
+        <aside className={`shrink-0 flex-col bg-[var(--ds-surface-raised)] shadow-[var(--ds-shadow-1)] ${sketch ? (sketchPanelOpen ? 'flex w-72 max-w-[46%]' : 'hidden') : panelOpen ? 'flex w-80 max-w-[48%]' : 'hidden'}`}>
           {sketch && <div ref={setSketchPanelHost} className="flex min-h-0 flex-1 flex-col" />}
           <div className={`px-3 pt-3 ${sketch ? 'hidden' : ''}`}>
-            <SegmentedControl label={tl("Pannello")} value={panel} onChange={setPanel} className="flex w-full [&>button]:flex-1"
+            <SegmentedControl label={tl("Pannello")} value={panel} density="compact" onChange={setPanel} className="flex w-full flex-nowrap [&>button]:min-w-0 [&>button]:flex-auto [&>button]:gap-1 [&>button]:px-2 [&>button]:text-[11px]"
               options={[
-                { value: 'shape', label: tl("Forma"), icon: <Box /> },
-                { value: 'history', label: tl("Cronologia"), icon: <History /> },
+                { value: 'shape', label: tl("Proprietà") },
+                { value: 'history', label: tl("Cronologia") },
                 { value: 'ai', label: tl("Assistente AI"), icon: <Sparkles /> },
               ]} />
           </div>
 
           <div className={`min-h-0 flex-1 ${panel === 'ai' && !sketch ? 'flex flex-col' : 'hidden'}`}>
             <SolidModelerAIPanel
+              active={!inLibrary && !sketch && panelOpen && panel === 'ai'}
               student={student}
               projectId={project.projectId}
               ensureProjectId={project.ensureSaved}
               objects={objects}
               selection={selection}
-              onRunStart={() => {
-                runStartIds.current = new Set(objectsRef.current.map(o => o.id))
-                apply(objectsRef.current, true)
-              }}
-              onScene={scene => {
+              onScene={(scene, firstUpdate) => {
+                if (firstUpdate) runStartIds.current = new Set(objectsRef.current.map(o => o.id))
                 setAiHighlight(scene.filter(o => !runStartIds.current.has(o.id)).map(o => o.id))
-                apply(materializeFeatures(scene), false)
+                apply(materializeFeatures(scene), firstUpdate)
               }}
             />
           </div>
@@ -1037,217 +1019,111 @@ export default function SolidModeler({ leading, student = false }: { leading?: R
             <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-3">
               {!objects.length && <p className="p-2 text-xs text-[var(--text-secondary)]">{tl("Aggiungi una forma o disegna uno sketch per iniziare.")}</p>}
               {(selected.length ? selected : objects).map(o => (
-                <FeatureHistory key={o.id} object={o} onEditSketch={editFeatureSketch} onOpenSketch={openSketchObject}
+                <FeatureHistory key={o.id} nested={!selected.length && objects.length > 1} object={o} onEditSketch={editFeatureSketch} onOpenSketch={openSketchObject}
                   onUpdate={(id, update) => apply(updateSceneObject(objectsRef.current, id, update))} />
               ))}
             </div>
           )}
 
           {panel === 'shape' && !sketch && (
-            <div className="min-h-0 flex-1 overflow-y-auto p-3">
+            <div key={selection.join(',')} className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3 text-xs text-[var(--text-primary)]">
               {!selected.length && (
-                <p className="rounded-xl border border-dashed border-slate-300 p-4 text-center text-xs leading-5 text-slate-500">
-                  {tl("Seleziona un oggetto per modificarne dimensioni, posizione, colore e tipo (solido o foro). Shift+clic per selezionare più oggetti e raggrupparli.")}
-                </p>
-              )}
-              {selected.some(o => o.kind !== 'sketch') && (() => {
-                const solids = selected.filter(o => o.kind !== 'sketch')
-                const ids = new Set(solids.map(o => o.material ?? 'plastic'))
-                const current = ids.size === 1 ? [...ids][0] : null
-                return (
-                  <div className="mb-3 space-y-1.5">
-                    <p className="text-[11px] font-semibold text-slate-700">{tl("Materiale")}</p>
-                    <div className="grid grid-cols-4 gap-1.5">
-                      {MATERIALS.map(m => (
-                        <button
-                          key={m.id}
-                          type="button"
-                          title={m.label}
-                          aria-pressed={current === m.id}
-                          onClick={() => updateSelected(o => (o.kind === 'sketch' ? o : { ...o, material: m.id === 'plastic' ? undefined : m.id }))}
-                          className={`flex flex-col items-center gap-1 rounded-xl p-1 text-[9.5px] font-semibold leading-tight text-slate-600 hover:bg-slate-100 ${current === m.id ? 'ds-selected' : ''}`}
-                        >
-                          <span className="h-8 w-8 rounded-full shadow-inner ring-1 ring-black/10" style={{ background: m.swatch }} />
-                          <span className="max-w-full truncate">{m.label}</span>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )
-              })()}
-              {selected.length > 1 && (
-                <div className="space-y-2 text-xs text-slate-600">
-                  <p className="font-semibold text-slate-900">{selected.length} {tl("oggetti selezionati")}</p>
-                  <p>{tl("Raggruppa per unire i solidi e sottrarre i fori (Ctrl+G).")}</p>
-                  <div className="flex gap-2">
-                    <button type="button" onClick={() => updateSelected(o => ({ ...o, hole: false }))} className="flex-1 rounded-lg border border-slate-200 py-1.5 font-semibold hover:bg-slate-50">{tl("Tutti solidi")}</button>
-                    <button type="button" onClick={() => updateSelected(o => ({ ...o, hole: true }))} className="flex-1 rounded-lg border border-dashed border-slate-300 py-1.5 font-semibold hover:bg-slate-50">{tl("Tutti fori")}</button>
-                  </div>
-                  <button type="button" onClick={doGroup} className="w-full rounded-lg bg-slate-900 py-2 font-semibold text-white hover:bg-slate-800">{tl("Raggruppa")}</button>
-                  {selected.some(o => o.kind === 'sketch') && (
-                    <div className="space-y-2 rounded-lg bg-slate-50 p-2">
-                      <p className="text-[11px] font-semibold text-slate-700">{tl("Estrudi gli sketch selezionati ({0})", selected.filter(o => o.kind === 'sketch').length)}</p>
-                      <NumField label={tl("Distanza (negativa = verso l'interno / foro)")} value={Number(extrudeDepth.replace(',', '.')) || 10} suffix="mm" step={1} onCommit={v => setExtrudeDepth(String(v))} />
-                      <label className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-600">
-                        <input type="checkbox" checked={extrudeSym} onChange={e => setExtrudeSym(e.target.checked)} /> {tl("Simmetrico")}
-                      </label>
-                      <Button type="button" tone="accent" surface="solid" density="compact" className="w-full rounded-full" onClick={() => extrudeMany(Number(extrudeDepth.replace(',', '.')) || 10)}>{tl("Estrudi tutti")}</Button>
-                    </div>
-                  )}
+                <div className="space-y-3 p-1">
+                  <p className="font-semibold">{objects.length ? tl("Nessuna selezione") : tl("Scena vuota")}</p>
+                  <p className="leading-5 text-[var(--text-secondary)]">{objects.length
+                    ? tl("Scegli un oggetto per modificarlo. Usa Maiusc per selezionarne più di uno.")
+                    : tl("Aggiungi una forma dalla barra Crea o disegna un profilo sul piano.")}</p>
+                  <Button density="compact" surface="soft" onClick={sketchButton}><PencilLine />{tl("Nuovo sketch")}</Button>
                 </div>
               )}
+              {single && <Input aria-label={tl("Nome oggetto")} density="compact" value={single.name} className="font-semibold"
+                onChange={e => apply(objects.map(o => o.id === single.id ? { ...o, name: e.target.value } : o), false)} />}
+              {selected.length > 1 && <>
+                <p className="font-semibold">{tl("{0} oggetti selezionati", selected.length)}</p>
+                {!selected.some(o => o.kind === 'sketch') && (
+                  <Button fullWidth tone="accent" surface="solid" density="compact" onClick={doGroup}><Group />{tl("Raggruppa")}</Button>
+                )}
+                {selected.some(o => o.kind === 'sketch') && <section className="ds-well space-y-2 rounded-2xl p-3">
+                  <NumField label={tl("Distanza")} value={extrusionValue} suffix="mm" step={1} onCommit={v => setExtrudeDepth(String(v))} />
+                  <label className="flex items-center gap-2">
+                    <input type="checkbox" checked={extrudeSym} onChange={e => setExtrudeSym(e.target.checked)} />{tl("Simmetrico")}
+                  </label>
+                  <Button tone="accent" surface="solid" density="compact" fullWidth disabled={Math.abs(extrusionValue) < 0.05} onClick={() => extrudeMany(extrusionValue)}>{tl("Estrudi gli sketch")}</Button>
+                </section>}
+              </>}
               {single?.kind === 'sketch' && (() => {
-                const info = sketchRegionsOf(single)
-                const plane = planeOfSketch(single)
-                return (
-                  <div className="space-y-3">
-                    <input
-                      value={single.name}
-                      onChange={e => apply(objects.map(o => (o.id === single.id ? { ...o, name: e.target.value } : o)), false)}
-                      className="w-full rounded-lg border border-slate-200 px-2 py-1.5 text-sm font-semibold text-slate-900 focus:border-blue-400 focus:outline-none"
-                    />
-                    <p className="text-[11px] leading-4 text-slate-500">
-                      {plane.label} · {info.regions.length === 1 ? tl("1 profilo chiuso") : tl("{0} profili chiusi", info.regions.length)}
-                    </p>
-                    <Button type="button" tone="neutral" surface="soft" density="compact" className="w-full rounded-full" onClick={() => openSketchObject(single)}>
-                      <PencilLine /> {tl("Modifica sketch")}
-                    </Button>
-                    <div className="space-y-2 rounded-lg bg-slate-50 p-2">
-                      <p className="text-[11px] font-semibold text-slate-700">{tl("Tubo da curve")}</p>
-                      <p className="text-[11px] text-slate-500">{tl("Crea un solido tubolare lungo i tratti dello sketch.")}</p>
-                      <NumField label={tl("Diametro")} value={tubeDiameter} min={0.1} suffix="mm" onCommit={setTubeDiameter} />
-                      <Button type="button" tone="accent" surface="solid" density="compact" className="w-full" onClick={() => {
-                        const tube = makeSketchTube(single, tubeDiameter)
-                        if (tube) { apply([...objectsRef.current, tube]); setSelection([tube.id]) }
-                      }}>{tl("Crea tubo")}</Button>
-                    </div>
-                    <div className="space-y-2">
-                      <p className="text-[11px] font-semibold text-slate-700">{tl("Posizione e rotazione")}</p>
-                      <div className="grid grid-cols-3 gap-1.5">{(['X', 'Y', 'Z'] as const).map((l, i) => <NumField key={l} label={l} value={single.position[i]} suffix="mm" onCommit={v => updateSelected(o => { const p = [...o.position] as Vec3; p[i] = v; return { ...o, position: p } })} />)}</div>
-                      <div className="grid grid-cols-3 gap-1.5">{(['X', 'Y', 'Z'] as const).map((l, i) => <NumField key={l} label={l} value={single.rotation[i]} suffix="°" onCommit={v => updateSelected(o => { const r = [...o.rotation] as Vec3; r[i] = v; return { ...o, rotation: r } })} />)}</div>
-                      <p className="text-[11px] font-semibold text-slate-700">{tl("Scala")}</p>
-                      <div className="grid grid-cols-2 gap-1.5">{(['X', 'Y'] as const).map((l, i) => <NumField key={l} label={l} value={single.size[i]} min={0.01} step={0.1} onCommit={v => updateSelected(o => { if (o.kind !== 'sketch') return o; const size = [...o.size] as Vec3; size[i] = v; return { ...o, size } })} />)}</div>
-                    </div>
-                    {info.regions.length > 0 ? (
-                      <>
-                        <div className="space-y-1.5 rounded-lg bg-slate-50 p-2">
-                          <p className="text-[11px] font-semibold text-slate-700">{tl("Estrudi")}</p>
-                          <p className="text-[11px] leading-4 text-slate-500">
-                            {tl("Attiva «Estrudi» (E) nella barra 3D: la freccia sul profilo (o la quota scritta) crea un modello unito all'oggetto della faccia; con valori negativi ottieni una foratura. Clicca su un profilo per usare solo quello.")}
-                          </p>
-                          <p className="text-[11px] font-semibold text-blue-700">{regionIndex == null ? tl("Profili: tutti") : Array.isArray(regionIndex) ? tl("Profili: {0} facce complanari", regionIndex.length) : tl("Profilo {0}", regionIndex + 1)}</p>
-                          <NumField label={tl("Distanza (negativa = verso l'interno / foro)")} value={Number(extrudeDepth.replace(',', '.')) || 10} suffix="mm" step={1} onCommit={v => setExtrudeDepth(String(v))} />
-                          <div className="flex flex-wrap gap-x-3 gap-y-1">
-                            <label className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-600">
-                              <input type="checkbox" checked={extrudeSym} onChange={e => setExtrudeSym(e.target.checked)} /> {tl("Simmetrico")}
-                            </label>
-                            {throughDepthOf(single) != null && (
-                              <label className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-600">
-                                <input type="checkbox" checked={extrudeThrough} onChange={e => setExtrudeThrough(e.target.checked)} /> {tl("Foro passante")}
-                              </label>
-                            )}
-                          </div>
-                          <Button type="button" tone="accent" surface="solid" density="compact" className="w-full rounded-full" onClick={() => runExtrude(Number(extrudeDepth.replace(',', '.')) || 10)}>{tl("Estrudi")}</Button>
-                        </div>
-                        <div className="space-y-1.5 rounded-lg bg-slate-50 p-2">
-                          <p className="text-[11px] font-semibold text-slate-700">{tl("Solido di rotazione")}</p>
-                          <p className="text-[11px] leading-4 text-slate-500">{tl("Scegli i segmenti e le curve da ruotare, poi l'asse, direttamente nello sketch (con anteprima 3D).")}</p>
-                          <Button type="button" tone="accent" surface="solid" density="compact" className="w-full rounded-full" onClick={() => openSketchObject(single, true)}>{tl("Rivoluziona…")}</Button>
-                        </div>
-                      </>
-                    ) : (
-                      <p className="rounded-lg border border-dashed border-orange-300 p-2 text-[11px] leading-4 text-orange-700">{tl("Nessun profilo chiuso: apri «Modifica sketch» e chiudi la forma per poterla estrudere o rivoluzionare.")}</p>
-                    )}
-                    <p className="text-[10px] leading-4 text-slate-400">{tl("Estrusioni e solidi di rotazione restano collegati allo sketch: modificandolo si aggiornano. Lo sketch non viene esportato (STL/AR). Elimina con Canc.")}</p>
-                  </div>
-                )
+                const { regions } = sketchRegionsOf(single)
+                return <>
+                  <p className="text-[var(--text-secondary)]">{planeOfSketch(single).label} · {tl("Profili chiusi · {0}", regions.length)}</p>
+                  <Button fullWidth surface="soft" density="compact" onClick={() => openSketchObject(single)}>
+                    <PencilLine /> {tl("Modifica sketch")}
+                  </Button>
+                  {regions.length > 0 ? <>
+                    <section className="ds-well space-y-2 rounded-2xl p-3">
+                      <p className="font-semibold">{regionIndex == null ? tl("Tutti i profili") : Array.isArray(regionIndex) ? tl("{0} facce", regionIndex.length) : tl("Profilo {0}", regionIndex + 1)}</p>
+                      <NumField label={tl("Distanza di estrusione")} value={extrusionValue} suffix="mm" step={1} onCommit={v => setExtrudeDepth(String(v))} />
+                      <div className="flex flex-wrap gap-3">
+                        <label className="flex items-center gap-1">
+                          <input type="checkbox" checked={extrudeSym} onChange={e => setExtrudeSym(e.target.checked)} />{tl("Simmetrico")}
+                        </label>
+                        {throughDepthOf(single) != null && <label className="flex items-center gap-1">
+                          <input type="checkbox" checked={extrudeThrough} onChange={e => setExtrudeThrough(e.target.checked)} />{tl("Foro passante")}
+                        </label>}
+                      </div>
+                      <Button tone="accent" surface="solid" density="compact" fullWidth disabled={Math.abs(extrusionValue) < 0.05} onClick={() => runExtrude(extrusionValue)}>{tl("Estrudi")}</Button>
+                    </section>
+                    <Button surface="soft" density="compact" fullWidth onClick={() => openSketchObject(single, true)}><RotateCw />{tl("Rivoluzione")}</Button>
+                  </> : <p className="text-[var(--text-secondary)]">{tl("Chiudi un profilo per estruderlo.")}</p>}
+                  <InspectorSection title={tl("Tubo da curve")} expanded={!regions.length}>
+                    <NumField label={tl("Diametro")} value={tubeDiameter} min={0.1} suffix="mm" onCommit={setTubeDiameter} />
+                    <Button tone="accent" surface="solid" density="compact" fullWidth onClick={() => {
+                      const tube = makeSketchTube(single, tubeDiameter)
+                      if (tube) { apply([...objectsRef.current, tube]); setSelection([tube.id]) }
+                      else setNotice(tl("Disegna una curva o una linea per creare il tubo."))
+                    }}>{tl("Crea tubo")}</Button>
+                  </InspectorSection>
+                </>
               })()}
-              {single && singleExtent && single.kind !== 'sketch' && (
-                <div className="space-y-4">
-                  <div>
-                    <input
-                      value={single.name}
-                      onChange={e => apply(objects.map(o => (o.id === single.id ? { ...o, name: e.target.value } : o)), false)}
-                      className="w-full rounded-lg border border-slate-200 px-2 py-1.5 text-sm font-semibold text-slate-900 focus:border-blue-400 focus:outline-none"
-                    />
-                    <p className="mt-1 text-[10px] font-semibold text-slate-400">
-                      {KIND_LABEL[single.kind]}{single.kind === 'group' ? ` · ${single.children.length} parti` : ''}
-                    </p>
+              {selected.some(o => o.kind !== 'sketch') && <Appearance objects={selected.filter(o => o.kind !== 'sketch')}
+                update={fn => updateSelected(o => o.kind === 'sketch' ? o : fn(o))} />}
+              {single && singleExtent && single.kind !== 'sketch' && <>
+                <section className="space-y-2">
+                  <p className="flex justify-between font-semibold">{tl("Dimensioni")} <span className="font-normal text-[var(--text-secondary)]">mm</span></p>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {[tl("Larg. X"), tl("Prof. Y"), tl("Alt. Z")].map((l, i) => <NumField key={l} label={l} value={singleExtent[i]} min={0.1} onCommit={v => setExtent(i, v)} />)}
                   </div>
-
-                  {single.kind !== 'group' && canEditSketch(single) && (
-                    <Button type="button" tone="neutral" surface="soft" density="compact" className="w-full" onClick={() => editFeatureSketch(single)}>
-                      <PencilLine /> {tl("Modifica sketch")}
-                    </Button>
-                  )}
-                  {(single.kind === 'group' || single.params.source) && (
-                    <Button type="button" tone="neutral" surface="soft" density="compact" className="w-full" onClick={() => setPanel('history')}>
-                      <History /> {tl("Modifica operazioni e parti")}
-                    </Button>
-                  )}
-
-                  <div className="space-y-2 rounded-lg bg-slate-50 p-2">
-                    <button type="button" aria-pressed={edgeMode} onClick={() => setEdgeMode(v => !v)} className={`w-full rounded-lg px-2 py-2 text-xs font-semibold ${edgeMode ? 'bg-blue-600 text-white' : 'border bg-white text-slate-700'}`}>{edgeMode ? tl("Spigoli attivi") : tl("Seleziona spigoli")}</button>
-                    {edgeMode && <p className="text-[11px] text-slate-500">{tl("Clicca uno spigolo e modifica la quota sulla forma. Gli spigoli paralleli agli assi modificano la relativa dimensione; quelli obliqui scalano il solido in proporzione.")}</p>}
+                </section>
+                {single.kind !== 'group' && canEditSketch(single) &&
+                  <Button fullWidth surface="soft" density="compact" onClick={() => editFeatureSketch(single)}><PencilLine />{tl("Modifica sketch")}</Button>}
+                {single.kind === 'group' && <Button fullWidth surface="soft" density="compact" onClick={doUngroup}><Ungroup />{tl("Separa {0} parti", single.children.length)}</Button>}
+                {(single.kind === 'group' || single.params.source) &&
+                  <Button fullWidth surface="ghost" density="compact" onClick={() => setPanel('history')}><History />{tl("Modifica operazioni e parti")}</Button>}
+                {edgeMode && <section className="ds-well space-y-2 rounded-2xl p-3">
+                  <div className="flex items-center justify-between font-semibold">{tl("Spigoli")}
+                    <Button surface="ghost" density="compact" onClick={() => setEdgeMode(false)}>{tl("Fine")}</Button>
+                  </div>
+                  {!activeEdge && <p>{tl("Scegli uno spigolo sul solido.")}</p>}
                     {edgeMode && activeEdge && <>
                       <NumField label={tl("Lunghezza spigolo")} value={edgeLength(single, activeEdge)} min={0.1} suffix="mm" onCommit={v => commitEdgeLength(activeEdge.id, v)} />
-                      {single.kind !== 'group' && supportsEdgeFillet(single.kind) && !(single.params.radius) && <NumField label={tl("Fillet dello spigolo (raggio)")} value={single.params.edgeFillets?.[activeEdge.id] ?? 0} min={0} step={0.1} suffix="mm" onCommit={v => updateSelected(o => o.kind === 'group' ? o : ({ ...o, params: { ...o.params, edgeFillets: { ...o.params.edgeFillets, [activeEdge.id]: Math.min(v, Math.min(...o.size) * 0.2, edgeLength(o, activeEdge) * 0.2) } } }))} />}
+                      {single.kind !== 'group' && supportsEdgeFillet(single.kind) && !(single.params.radius) && <NumField label={tl("Raggio del raccordo")} value={single.params.edgeFillets?.[activeEdge.id] ?? 0} min={0} step={0.1} suffix="mm" onCommit={v => updateSelected(o => o.kind === 'group' ? o : ({ ...o, params: { ...o.params, edgeFillets: { ...o.params.edgeFillets, [activeEdge.id]: Math.min(v, Math.min(...o.size) * 0.2, edgeLength(o, activeEdge) * 0.2) } } }))} />}
                       {single.kind !== 'group' && supportsEdgeFillet(single.kind) && !single.params.radius && <p className="text-[10px] text-slate-500">{tl("Raggio massimo:")} {Math.min(Math.min(...single.size) * 0.2, edgeLength(single, activeEdge) * 0.2).toFixed(2)} {tl("mm. Imposta 0 per rimuoverlo.")}</p>}
-                      {(single.kind === 'group' || !supportsEdgeFillet(single.kind) || !!single.params.radius) && <p className="text-[11px] text-slate-500">{tl("Fillet singolo disponibile sui solidi convessi senza raccordo globale. Separa i gruppi per lavorare sulle singole parti.")}</p>}
+                      {(single.kind === 'group' || !supportsEdgeFillet(single.kind) || !!single.params.radius) && <p className="text-[11px] text-slate-500">{tl("Per raccordare uno spigolo scegli un solido convesso senza raccordo globale.")}</p>}
                     </>}
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-1.5">
-                    <button type="button" onClick={() => updateSelected(o => ({ ...o, hole: false }))} className={`rounded-lg py-2 text-xs font-semibold ${!single.hole ? 'bg-slate-900 text-white' : 'border border-slate-200 text-slate-600 hover:bg-slate-50'}`}>{tl("Solido")}</button>
-                    <button type="button" onClick={() => updateSelected(o => ({ ...o, hole: true }))} className={`rounded-lg py-2 text-xs font-semibold ${single.hole ? 'bg-slate-500 text-white' : 'border border-dashed border-slate-300 text-slate-600 hover:bg-slate-50'}`}>{tl("Foro")}</button>
-                  </div>
-
-                  {!single.hole && (
-                    <div>
-                      <p className="mb-1 text-[10px] font-semibold text-slate-400">{tl("Colore")}</p>
-                      <div className="flex flex-wrap gap-1.5">
-                        {COLOR_SWATCHES.map(c => (
-                          <button key={c} type="button" title={c} onClick={() => updateSelected(o => ({ ...o, color: c }))} className={`h-6 w-6 rounded-full border ${single.color === c ? 'ring-2 ring-blue-500 ring-offset-1' : 'border-slate-300'}`} style={{ background: c }} />
-                        ))}
-                        <input type="color" value={single.color} onChange={e => updateSelected(o => ({ ...o, color: e.target.value }))} className="h-6 w-8 cursor-pointer rounded border border-slate-200" />
-                      </div>
-                    </div>
-                  )}
-
-                  <div>
-                    <p className="mb-1 text-[10px] font-semibold text-slate-500">{tl("Dimensioni")}</p>
-                    <div className="grid grid-cols-3 gap-1.5">
-                      {([tl("Larg. X"), tl("Prof. Y"), tl("Alt. Z")] as const).map((l, i) => (
-                        <NumField key={l} label={l} value={singleExtent[i]} min={0.1} suffix="mm" onCommit={v => setExtent(i, v)} />
-                      ))}
-                    </div>
-                  </div>
-                  <div>
-                    <p className="mb-1 text-[10px] font-semibold text-slate-500">{tl("Posizione (centro)")}</p>
-                    <div className="grid grid-cols-3 gap-1.5">
-                      {(['X', 'Y', 'Z'] as const).map((l, i) => (
-                        <NumField key={l} label={l} value={single.position[i]} suffix="mm" onCommit={v => updateSelected(o => { const p = [...o.position] as Vec3; p[i] = v; return { ...o, position: p } })} />
-                      ))}
-                    </div>
-                    <p className="mt-1 text-[10px] text-slate-400">{tl("Base a z =")} {baseZ} mm {Math.abs(baseZ) > 0.01 && <button type="button" onClick={doDrop} className="font-semibold text-blue-600 hover:underline">{tl("appoggia sul piano")}</button>}</p>
-                  </div>
-                  <div>
-                    <p className="mb-1 text-[10px] font-semibold text-slate-500">{tl("Rotazione")}</p>
-                    <div className="grid grid-cols-3 gap-1.5">
-                      {(['X', 'Y', 'Z'] as const).map((l, i) => (
-                        <NumField key={l} label={l} value={single.rotation[i]} step={15} suffix="°" onCommit={v => updateSelected(o => { const r = [...o.rotation] as Vec3; r[i] = v; return { ...o, rotation: r } })} />
-                      ))}
-                    </div>
-                  </div>
-
-                  {single.kind !== 'group' && <ParamsEditor key={single.id} obj={single} onParam={setParam} />}
-                  {single.kind === 'group' && (
-                    <div className="rounded-lg bg-slate-50 p-2 text-[11px] leading-4 text-slate-500">
-                      {tl("Scala:")} {scaleOf(single).map(s => s.toFixed(2)).join(' × ')}{tl(". Separa il gruppo (Ctrl+Shift+G) per modificare le singole parti.")}
-                    </div>
-                  )}
-                </div>
-              )}
+                </section>}
+                {single.kind !== 'group' && <ParamsEditor obj={single} onParam={setParam} />}
+              </>}
+              {single && <>
+                <InspectorSection key={'position' + transformMode} title={tl("Posizione")} expanded={transformMode === 'move'}>
+                  <div className="grid grid-cols-3 gap-1.5">{['X','Y','Z'].map((l, i) => <NumField key={l} label={l} aria-label={tl("Posizione {0}", l)} value={single.position[i]} suffix="mm" onCommit={v => updateSelected(o => { const position = [...o.position] as Vec3; position[i] = v; return { ...o, position } })} />)}</div>
+                  {single.kind !== 'sketch' && Math.abs(baseZ) > 0.01 && <Button fullWidth surface="soft" density="compact" onClick={doDrop}><ArrowDownToLine />{tl("Appoggia sul piano")}</Button>}
+                </InspectorSection>
+                <InspectorSection key={'rotation' + transformMode} title={tl("Rotazione")} expanded={transformMode === 'rotate'}>
+                  <div className="grid grid-cols-3 gap-1.5">{['X','Y','Z'].map((l, i) => <NumField key={l} label={l} aria-label={tl("Rotazione {0}", l)} value={single.rotation[i]} step={15} suffix="°" onCommit={v => updateSelected(o => { const rotation = [...o.rotation] as Vec3; rotation[i] = v; return { ...o, rotation } })} />)}</div>
+                </InspectorSection>
+                {single.kind === 'sketch' && <InspectorSection title={tl("Scala")} expanded={transformMode === 'scale'}>
+                  <div className="grid grid-cols-2 gap-1.5">{['X','Y'].map((l, i) => <NumField key={l} label={l} value={single.size[i]} min={0.01} step={0.1} onCommit={v => updateSelected(o => { if (o.kind !== 'sketch') return o; const size = [...o.size] as Vec3; size[i] = v; return { ...o, size } })} />)}</div>
+                </InspectorSection>}
+              </>}
             </div>
           )}
         </aside>
@@ -1276,6 +1152,54 @@ function SaveBadge({ status }: { status: SaveStatus }) {
   )
 }
 
+function InspectorSection({ title, children, expanded = false }: { title: string; children: ReactNode; expanded?: boolean }) {
+  return (
+    <details open={expanded || undefined} className="ds-well group rounded-2xl px-3 py-0 text-xs">
+      <summary className="flex cursor-pointer list-none items-center justify-between py-2.5 font-semibold">
+        {title}<ChevronDown className="h-4 w-4 transition-transform group-open:rotate-180" />
+      </summary>
+      <div className="space-y-2 pb-3">{children}</div>
+    </details>
+  )
+}
+
+function Appearance({ objects, update }: { objects: SceneObject[]; update: (fn: (o: SceneObject) => SceneObject) => void }) {
+  const allHoles = objects.every(o => o.hole)
+  const solids = objects.filter(o => !o.hole)
+  const materials = new Set(solids.map(o => o.material ?? 'plastic'))
+  const material = materials.size === 1 ? MATERIALS.find(m => m.id === [...materials][0]) : undefined
+  const color = solids[0]?.color ?? '#ffffff'
+  const setColor = (value: string) => update(o => o.hole ? o : { ...o, color: value })
+  return <>
+    <SegmentedControl label={tl("Tipo di corpo")} density="compact" className="flex w-full flex-nowrap [&>button]:flex-1"
+      value={allHoles ? 'hole' : solids.length === objects.length ? 'solid' : 'mixed'}
+      onChange={v => update(o => ({ ...o, hole: v === 'hole' }))}
+      options={[{ value: 'solid', label: tl("Solido"), icon: <Box /> }, { value: 'hole', label: tl("Foro"), icon: <Circle /> }]} />
+    {allHoles ? <p className="leading-5 text-[var(--text-secondary)]">{tl("Raggruppa il foro con il solido da scavare.")}</p> :
+      <div className="space-y-2">
+        <div className="flex items-end gap-2">
+          <label className="min-w-0 flex-1 space-y-1">
+            <span className="text-[11px] font-semibold">{tl("Materiale")}</span>
+            <Select density="compact" aria-label={tl("Materiale")} className="text-xs" value={material?.id ?? ''}
+              onChange={e => update(o => o.hole ? o : { ...o, material: e.target.value === 'plastic' ? undefined : e.target.value })}>
+              {!material && <option disabled value="">{tl("Materiali diversi")}</option>}
+              {MATERIALS.map(m => <option key={m.id} value={m.id}>{m.label}</option>)}
+            </Select>
+          </label>
+          {material?.color ? <span className="mb-1 h-7 w-7 rounded-full" title={material.label} style={{ background: material.swatch }} /> :
+            <input type="color" aria-label={tl("Colore personalizzato")} title={tl("Colore personalizzato")} value={color}
+              onChange={e => setColor(e.target.value)} className="h-9 w-9 cursor-pointer rounded-full bg-transparent p-0.5 [&::-webkit-color-swatch]:rounded-full [&::-webkit-color-swatch]:border-0" />}
+        </div>
+        {!material?.color && <div className="flex items-center justify-between" role="group" aria-label={tl("Colore")}>
+          {COLOR_SWATCHES.map(c => <button key={c} title={c} aria-label={c} aria-pressed={solids.every(o => o.color === c)}
+            type="button" onClick={() => setColor(c)} className="h-5 w-5 rounded-full p-0.5 aria-pressed:ring-1 aria-pressed:ring-[var(--text-primary)]">
+            <span className="block h-full w-full rounded-full ring-1 ring-black/10" style={{ background: c }} />
+          </button>)}
+        </div>}
+      </div>}
+  </>
+}
+
 function ParamsEditor({ obj, onParam }: { obj: PrimitiveObject; onParam: (k: keyof PrimitiveObject['params'], v: number | string) => void }) {
   const p = obj.params
   const slider = (key: keyof PrimitiveObject['params'], label: string, min: number, max: number, step: number, def: number) => (
@@ -1296,16 +1220,13 @@ function ParamsEditor({ obj, onParam }: { obj: PrimitiveObject; onParam: (k: key
     rows.push(
       <label key="text" className="block">
         <span className="text-[10px] font-semibold text-slate-400">{tl("Testo")}</span>
-        <input defaultValue={p.text ?? ''} maxLength={24} onBlur={e => onParam('text', e.target.value || 'Testo')} onKeyDown={e => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur() }} className="mt-0.5 w-full rounded-lg border border-slate-200 px-2 py-1 text-xs font-semibold" />
+        <Input density="compact" defaultValue={p.text ?? ''} maxLength={24} onBlur={e => onParam('text', e.target.value || 'Testo')} onKeyDown={e => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur() }} className="mt-0.5 w-full rounded-lg border border-slate-200 px-2 py-1 text-xs font-semibold" />
       </label>,
     )
   }
   if (!rows.length) return null
   return (
-    <div>
-      <p className="mb-1 text-[10px] font-semibold text-slate-500">{tl("Parametri forma")}</p>
-      <div className="space-y-2">{rows}</div>
-    </div>
+    <InspectorSection title={tl("Dettagli forma")} expanded={obj.kind === 'text'}>{rows}</InspectorSection>
   )
 }
 

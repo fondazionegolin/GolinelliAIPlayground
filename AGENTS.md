@@ -7,3 +7,4 @@
 # Design system
 
 - Before changing frontend UI, read `frontend/src/design/README.md` and preserve the approved styles for fields, buttons, switches, dropdowns and section illustrations. Use shared components and tokens; update the design system when the user changes a style preference.
+- For workflows that ask the user to draft a prompt for an AI task, offer the contextual Supporto Docente sidebar next to that field. Let the user discuss and insert a proposed prompt before running the task. Reuse `AskSupportButton` and the support context integration in Video Studio.

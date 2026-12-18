@@ -1,3 +1,4 @@
+import type { Relations } from './relations'
 import type { SketchOperation } from './operations'
 
 // Pure 2D sketch geometry: entities, tessellation, closed-profile detection (planar arrangement),
@@ -5,7 +6,7 @@ import type { SketchOperation } from './operations'
 
 export type P = [number, number]
 
-export type SketchEntity = { operation?: SketchOperation } & (
+export type SketchEntity = { operation?: SketchOperation; construction?: boolean; relations?: Relations } & (
   | { id: string; type: 'line'; a: P; b: P }
   /** Counter-clockwise from a0 to a1 (radians). */
   | { id: string; type: 'arc'; c: P; r: number; a0: number; a1: number }
@@ -201,6 +202,14 @@ export function closestOnSegment(p: P, a: P, b: P): { point: P; t: number; d: nu
   const t = l2 < 1e-12 ? 0 : Math.max(0, Math.min(1, dot(sub(p, a), ab) / l2))
   const point: P = [a[0] + ab[0] * t, a[1] + ab[1] * t]
   return { point, t, d: dist(p, point) }
+}
+
+export function regionPerimeter(r: Region): number {
+  let total = 0
+  for (const loop of [r.outer, ...r.holes]) {
+    for (let i = 0; i < loop.length; i++) total += dist(loop[i], loop[(i + 1) % loop.length])
+  }
+  return total
 }
 
 export function regionContains(r: Region, p: P): boolean {
@@ -431,6 +440,7 @@ function regionKey(outer: P[], area: number): string {
 
 /** Closed profiles (minimal regions with their holes) and open strokes of a sketch. */
 export function analyzeSketch(entities: SketchEntity[], boundary: [P, P][] = []): SketchAnalysis {
+  entities = entities.filter(e => !e.construction)
   const segs = segmentsOf(entities)
   // Edges of the face the sketch lies on close regions too (arcs ending on a side of the face), but a region made
   // only of those edges is not part of the sketch.
@@ -613,7 +623,7 @@ export function chainFrom(entities: SketchEntity[], startId: string): { pts: P[]
   const own = tessellate(start)
   if (!entityEnds(start)) return { pts: own.pts, closed: own.closed, ids: [start.id] }
   const tol = MERGE_TOL * 10
-  const open = entities.filter(e => entityEnds(e))
+  const open = entities.filter(e => !!e.construction === !!start.construction && entityEnds(e))
   const at = (p: P) => open.filter(e => entityEnds(e)!.some(q => dist(p, q) <= tol))
   const used = new Set([start.id])
   let pts = [...own.pts]

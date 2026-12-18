@@ -1,4 +1,3 @@
-import { storedModelChoice } from '@/components/models/ScopedModelSelect'
 import { useEffect, useRef, useState } from 'react'
 import { AlertTriangle, Bot, Check, GitCompare, History, ImagePlus, Loader2, Send, ShieldCheck, X } from '@/components/icons'
 import { Textarea } from '@/design/primitives/Textarea'
@@ -468,7 +467,7 @@ export default function NotebookMicrobitAgentChat({
       method: 'POST',
       headers,
       credentials: 'include',
-      body: JSON.stringify({ message: text, current_cell_source: currentCellSource, last_output: lastOutput, ...(image ? { image } : {}), ...storedModelChoice('notebook'), ...extra }),
+      body: JSON.stringify({ message: text, current_cell_source: currentCellSource, last_output: lastOutput, ...(image ? { image } : {}), ...extra }),
     })
     if (response.status === 402) throw new Error('CREDIT_LIMIT_EXCEEDED')
     if (!response.ok || !response.body) throw new Error(tl("stream non partito"))

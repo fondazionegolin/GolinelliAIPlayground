@@ -2,17 +2,13 @@ import { motion, useReducedMotion } from 'framer-motion'
 import { useSlideRailDrag } from '@/hooks/useSlideRailDrag'
 import { rememberSlide, recalledSlideIndex } from '@/lib/slideNavigation'
 import { useAuthStore } from '@/stores/auth'
-import DuplicateDocumentButton from '@/components/documents/DuplicateDocumentButton'
 import { InteractiveHtmlFrame } from '@/components/documents/InteractiveHtmlFrame'
 import { OfflineCopyBar, type OfflineCopies } from '@/components/documents/OfflineCopyBar'
 import { lessonMarkdownToHtml } from '@/lib/docMarkdown'
-import { SearchPill } from '@/design/primitives/SearchPill'
-import { NewBadge } from '@/design/primitives/Badge'
 import { Calendar } from '@/components/icons'
 import { useState, useRef, useEffect, useCallback } from 'react'
-import { useMobile } from '@/hooks/useMobile'
 import { Button } from '@/components/ui/button'
-import { Copy, Layers, Plus, Save, Sparkles, Trash2, Monitor, FileText, ChevronLeft, ChevronRight, Send, CheckCircle, FileSpreadsheet, BookOpen, PenTool, Share2, User, Clock, MonitorPlay, X, Loader2, FileUp, PanelTop, ShieldCheck } from '@/components/icons'
+import { Copy, Layers, Plus, Save, Sparkles, Trash2, Monitor, FileText, ChevronLeft, ChevronRight, Send, CheckCircle, FileSpreadsheet, BookOpen, PenTool, Share2, User, Clock, MonitorPlay, X, FileUp, PanelTop } from '@/components/icons'
 import { studentApi, filesApi } from '@/lib/api'
 import { DOCUMENT_IMPORT_ACCEPT, downloadExportedDocument, isSupportedDocumentFile } from '@/lib/documentFiles'
 import { printSlidesAsPdf } from '@/lib/slidesPdf'
@@ -43,7 +39,11 @@ import { applyWriteProposal, buildAnalysisText, buildPlanStats, buildWritingCont
 import { SlideLayersPanel } from '@/components/documents/SlideLayersPanel'
 import { SlideImageAdder, SlideLayoutPanel } from '@/components/presentation/SlideLayoutPanel'
 import { applyAgentPatch, type AgentPatch } from '@/lib/presentationStudio'
-import DocumentThumbnail from '@/components/documents/DocumentThumbnail'
+import DocumentCard from '@/components/documents/DocumentCard'
+import DocumentCreateRow from '@/components/documents/DocumentCreateRow'
+import DocumentLibrarySection, { DOCUMENT_LIBRARY_GRID } from '@/components/documents/DocumentLibrarySection'
+import type { DocumentKind } from '@/components/documents/DocumentTypeBadge'
+import { LibraryEmpty, LibraryHeader, LibrarySearch, SegmentedControl } from '@/design'
 import DocumentOpenModal, { type OpenableDocument } from '@/components/documents/DocumentOpenModal'
 import { DocumentEditorHeader, HeaderExportMenu, HeaderAssistantButton, HeaderIconButton, HeaderPageSetupMenu, HeaderToolDivider } from '@/components/documents/DocumentEditorHeader'
 import { collectDocumentColors } from '@/components/ui/ColorPicker'
@@ -226,8 +226,6 @@ export default function StudentDocumentsModule({ sessionId, openLessonTaskId, re
   const defaultPresentationTitle = t('documents.default_presentation_title')
   const defaultSheetTitle = isEnglishUi ? 'New Table' : 'Nuova Tabella'
   const filenamePlaceholder = t('documents.filename_placeholder')
-  const { isMobile } = useMobile()
-  const [headerCollapsed, setHeaderCollapsed] = useState(false)
 
   // State
   const [mode, setMode] = useState<EditorMode>('document')
@@ -257,7 +255,7 @@ export default function StudentDocumentsModule({ sessionId, openLessonTaskId, re
   const [docSearch, setDocSearch] = useState('')
   const [docTypeFilter, setDocTypeFilter] = useState<'all' | 'document' | 'presentation' | 'sheet' | 'canvas' | 'pdf' | 'web'>('all')
   const [catalogRefreshKey, setCatalogRefreshKey] = useState(0)
-  const isCatalogGrid = true
+  const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>({})
   const [draftId, setDraftIdState] = useState<string | null>(null)
   const documentPresence = useResourcePresence('document', draftId, 'student')
   const draftIdRef = useRef<string | null>(null)
@@ -862,8 +860,8 @@ export default function StudentDocumentsModule({ sessionId, openLessonTaskId, re
     upsertDraft(value)
   }
 
-  const handleDeleteDraft = async (e: React.MouseEvent, id: string) => {
-    e.stopPropagation()
+  const handleDeleteDraft = async (e: React.MouseEvent | null, id: string) => {
+    e?.stopPropagation()
     try {
       await studentApi.deleteDocumentDraft(id)
       setDraftDocuments(prev => prev.filter(d => d.id !== id))
@@ -1660,45 +1658,15 @@ export default function StudentDocumentsModule({ sessionId, openLessonTaskId, re
     const filteredDrafts = readOnlyCatalog ? [] : draftDocuments.filter(d => matchesType(d.type) && fuzzyMatch(docSearch, d.title, d.type))
     const filteredSubmitted = submittedDocuments.filter(d => matchesType(d.type) && fuzzyMatch(docSearch, d.title, d.type, d.correction?.teacher_name || ''))
     const filteredLessons = lessonDocuments.filter(d => matchesType(d.type) && fuzzyMatch(docSearch, d.title, d.type, d.authorName || ''))
-    const docIcon = (type: string) => {
-      if (type === 'presentation') return <Monitor className="h-5 w-5" />
-      if (type === 'web') return <MonitorPlay className="h-5 w-5" />
-      if (type === 'sheet') return <FileSpreadsheet className="h-5 w-5" />
-      if (type === 'canvas') return <PenTool className="h-5 w-5" />
-      return <FileText className="h-5 w-5" />
-    }
-    const docColor = (type: string) => {
-      if (type === 'presentation') return 'border border-indigo-200 bg-indigo-100 text-indigo-800'
-      if (type === 'web') return 'border border-fuchsia-200 bg-fuchsia-100 text-fuchsia-800'
-      if (type === 'sheet') return 'border border-sky-200 bg-sky-100 text-sky-800'
-      if (type === 'canvas') return 'border border-amber-200 bg-amber-100 text-amber-800'
-      return 'border border-emerald-200 bg-emerald-100 text-emerald-800'
-    }
-    const docCardStyle = (type: string) => {
-      if (type === 'presentation') return 'border-[rgba(123,105,201,0.18)] bg-[rgba(123,105,201,0.075)] hover:border-[rgba(123,105,201,0.30)] hover:bg-[rgba(123,105,201,0.11)]'
-      if (type === 'web') return 'border-[rgba(254,0,77,0.18)] bg-[rgba(254,0,77,0.075)] hover:border-[rgba(254,0,77,0.28)] hover:bg-[rgba(254,0,77,0.11)]'
-      if (type === 'sheet') return 'border-[rgba(62,169,244,0.18)] bg-[rgba(62,169,244,0.075)] hover:border-[rgba(62,169,244,0.30)] hover:bg-[rgba(62,169,244,0.11)]'
-      if (type === 'canvas') return 'border-[rgba(123,105,201,0.18)] bg-[rgba(123,105,201,0.075)] hover:border-[rgba(123,105,201,0.30)] hover:bg-[rgba(123,105,201,0.11)]'
-      return 'border-[rgba(62,169,244,0.18)] bg-[rgba(62,169,244,0.075)] hover:border-[rgba(62,169,244,0.30)] hover:bg-[rgba(62,169,244,0.11)]'
-    }
-    const docBadge = (type: string) => {
-      if (type === 'presentation') return 'border-indigo-200 bg-indigo-100 text-indigo-800'
-      if (type === 'web') return 'border-fuchsia-200 bg-fuchsia-100 text-fuchsia-800'
-      if (type === 'sheet') return 'border-sky-200 bg-sky-100 text-sky-800'
-      if (type === 'canvas') return 'border-amber-200 bg-amber-100 text-amber-800'
-      return 'border-emerald-200 bg-emerald-100 text-emerald-800'
-    }
-    const docLabel = (type: string) => {
-      if (type === 'presentation') return 'Slide'
-      if (type === 'sheet') return isEnglishUi ? 'Tables' : 'Tabelle'
-      if (type === 'canvas') return 'Canvas'
-      if (type === 'web') return 'Web'
-      return 'Doc'
-    }
+    const hasAny = filteredDrafts.length > 0 || filteredSubmitted.length > 0 || filteredLessons.length > 0
+    const isEmpty = (!readOnlyCatalog ? draftDocuments.length === 0 : true) && submittedDocuments.length === 0 && lessonDocuments.length === 0
+    const formatDate = (value: string) => new Date(value).toLocaleDateString(dateLocale, { day: 'numeric', month: 'short', year: 'numeric' })
+    const toggleSection = (key: string) => setCollapsedSections(prev => ({ ...prev, [key]: !prev[key] }))
+    const openCopy = (doc: SubmittedDocument | LessonDocument, editable = true) => setDocumentToOpen({ document: doc, onEdit: editable ? () => editAsCopy(doc) : undefined, editLabel: isEnglishUi ? 'Edit a copy' : 'Modifica una copia' })
     return (
       <>
         <div
-          className="relative h-full flex flex-col bg-slate-100 md:bg-transparent overflow-hidden"
+          className="relative flex h-full flex-col overflow-hidden"
           onDragEnter={(event) => { if (!readOnlyCatalog) { event.preventDefault(); setDocumentDragActive(true) } }}
           onDragOver={(event) => { if (!readOnlyCatalog) { event.preventDefault(); setDocumentDragActive(true) } }}
           onDragLeave={(event) => { if (event.currentTarget === event.target) setDocumentDragActive(false) }}
@@ -1713,241 +1681,125 @@ export default function StudentDocumentsModule({ sessionId, openLessonTaskId, re
             />
           )}
           {!readOnlyCatalog && <input ref={documentFileInputRef} type="file" multiple accept={DOCUMENT_IMPORT_ACCEPT} className="hidden" onChange={(event) => void importDocumentFiles(Array.from(event.target.files || []))} />}
-          <section className={`relative shrink-0 border-b border-slate-200/80 bg-white/95 shadow-sm md:border-0 md:ds-frame-header ${headerCollapsed ? 'py-1.5' : 'py-4 md:py-7'}`}>
-            <div className="mx-auto max-w-6xl px-4 md:px-6">
-              <div className="mx-auto max-w-3xl text-center">
-                <div className={headerCollapsed ? 'hidden' : 'grid grid-rows-[1fr]'}>
-                  <div className="overflow-hidden">
-                    <p className="text-[11px] font-semibold text-emerald-700">{tl("Documenti")}</p>
-                    <h1 className="mt-2 text-3xl font-semibold tracking-tight text-slate-950">{t('documents.title_my_documents')}</h1>
-                    <p className="mx-auto mt-3 hidden max-w-2xl text-sm leading-6 text-slate-600 md:block">
-                      {readOnlyCatalog
-                        ? (isEnglishUi ? 'Teacher materials and submitted work, in read-only mode' : 'Materiali del docente e consegne, in sola lettura')
-                        : (isEnglishUi ? 'Drafts, teacher materials, and deliverables' : 'Bozze, materiali del docente e consegne')}
-                    </p>
-                  </div>
-                </div>
-                <div className={`mx-auto flex max-w-3xl flex-col gap-2 sm:flex-row ${headerCollapsed ? '' : 'mt-6'}`}>
-                  <SearchPill value={docSearch} placeholder={isEnglishUi ? 'Search documents...' : 'Cerca documenti...'} onValueChange={setDocSearch} className="min-w-0 flex-1" />
-                  <select value={docTypeFilter} onChange={event => setDocTypeFilter(event.target.value as typeof docTypeFilter)} className="h-11 rounded-2xl border border-slate-300 bg-white px-4 text-sm font-semibold text-slate-700 shadow-sm focus:border-slate-500 focus:outline-none">
-                    <option value="all">{isEnglishUi ? 'All types' : 'Tutti i tipi'}</option><option value="document">{tl("Documenti")}</option><option value="presentation">{tl("Presentazioni")}</option><option value="sheet">{tl("Tabelle")}</option><option value="canvas">{tl("Lavagne")}</option><option value="pdf">PDF</option><option value="web">Web</option>
-                  </select>
-                </div>
-                {!readOnlyCatalog && (
-                <div className={headerCollapsed ? 'hidden' : 'grid grid-rows-[1fr]'}>
-                  <div className="overflow-hidden">
-                  <div className="mx-auto mt-5 grid w-full max-w-5xl grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5">
-                    <button
-                      type="button"
-                      onClick={createNewDocument}
-                      className="group flex min-h-[7.5rem] flex-col justify-between gap-3 rounded-2xl border border-sky-200/80 bg-sky-50/70 p-3 text-left shadow-sm transition hover:-translate-y-0.5 hover:border-sky-300 hover:bg-sky-100/70 hover:shadow-md md:min-h-[76px] md:flex-row md:justify-start md:rounded-xl"
-                    >
-                      <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white text-sky-700 shadow-sm"><FileText className="h-5 w-5" /></span>
-                      <span className="min-w-0 pt-0.5">
-                        <span className="block text-[13px] font-semibold leading-5 text-slate-950">{isEnglishUi ? 'New document' : 'Nuovo documento'}</span>
-                        <span className="mt-0.5 hidden text-[11px] leading-4 text-slate-500 md:block">{isEnglishUi ? 'Write and format.' : 'Scrivi e impagina.'}</span>
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setShowPresentationStudio(true)}
-                      className="group flex min-h-[7.5rem] flex-col justify-between gap-3 rounded-2xl border border-violet-200/80 bg-violet-50/70 p-3 text-left shadow-sm transition hover:-translate-y-0.5 hover:border-violet-300 hover:bg-violet-100/70 hover:shadow-md md:min-h-[76px] md:flex-row md:justify-start md:rounded-xl"
-                    >
-                      <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white text-violet-700 shadow-sm"><MonitorPlay className="h-5 w-5" /></span>
-                      <span className="min-w-0 pt-0.5">
-                        <span className="block text-[13px] font-semibold leading-5 text-slate-950">{isEnglishUi ? 'New presentation' : 'Nuova presentazione'}</span>
-                        <span className="mt-0.5 hidden text-[11px] leading-4 text-slate-500 md:block">{isEnglishUi ? 'Create slides.' : 'Crea slide.'}</span>
-                      </span>
-                    </button>
-                    <button type="button" onClick={createAuthenticatedDocument} className="group relative flex min-h-[7.5rem] flex-col justify-between gap-3 rounded-2xl border border-blue-200/80 bg-blue-50/70 p-3 text-left shadow-sm transition hover:-translate-y-0.5 hover:border-blue-300 hover:bg-blue-100/70 hover:shadow-md md:min-h-[76px] md:flex-row md:justify-start md:rounded-xl">
-                      <NewBadge className="absolute right-2 top-2 text-[10px]" />
-                      <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white text-blue-700 shadow-sm"><ShieldCheck className="h-5 w-5" /></span>
-                      <span className="min-w-0 pt-0.5 md:pt-3"><span className="block text-[13px] font-semibold leading-5 text-slate-950">{tl("Scrittura autenticata")}</span><span className="mt-0.5 hidden text-[11px] leading-4 text-slate-500 md:block">{tl("Solo tastiera, senza AI.")}</span></span>
-                    </button>
-                    <button type="button" onClick={createNewSheet} className="group flex min-h-[7.5rem] flex-col justify-between gap-3 rounded-2xl border border-cyan-200/80 bg-cyan-50/70 p-3 text-left shadow-sm transition hover:-translate-y-0.5 hover:border-cyan-300 hover:bg-cyan-100/70 hover:shadow-md md:min-h-[76px] md:flex-row md:justify-start md:rounded-xl">
-                      <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white text-cyan-700 shadow-sm"><FileSpreadsheet className="h-5 w-5" /></span>
-                      <span className="min-w-0 pt-0.5"><span className="block text-[13px] font-semibold leading-5 text-slate-950">{isEnglishUi ? 'New table' : 'Nuova tabella'}</span><span className="mt-0.5 hidden text-[11px] leading-4 text-slate-500 md:block">{isEnglishUi ? 'Data and formulas.' : 'Dati e formule.'}</span></span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={documentImporting}
-                      onClick={() => documentFileInputRef.current?.click()}
-                      className="group flex min-h-[7.5rem] flex-col justify-between gap-3 rounded-2xl border border-emerald-200/80 bg-emerald-50/70 p-3 text-left shadow-sm transition hover:-translate-y-0.5 hover:border-emerald-300 hover:bg-emerald-100/70 hover:shadow-md disabled:cursor-wait disabled:opacity-60 md:min-h-[76px] md:flex-row md:justify-start md:rounded-xl"
-                    >
-                      <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white text-emerald-700 shadow-sm">{documentImporting ? <Loader2 className="h-5 w-5 animate-spin" /> : <FileUp className="h-5 w-5" />}</span>
-                      <span className="min-w-0 pt-0.5"><span className="block text-[13px] font-semibold leading-5 text-slate-950">{isEnglishUi ? 'Import file' : 'Importa file'}</span><span className="mt-0.5 hidden text-[11px] leading-4 text-slate-500 md:block">PDF · PPT · DOC · XLS · CSV</span></span>
-                    </button>
-                  </div>
-                  </div>
-                </div>
-                )}
-              </div>
-            </div>
-          </section>
+          <div className="flex-1 overflow-y-auto">
+            <div className="mx-auto max-w-[1400px] space-y-6 px-5 py-7 md:space-y-7 md:px-8">
+              <LibraryHeader section="/teacher/documents" title={isEnglishUi ? 'Documents' : 'Documenti'}
+                subtitle={readOnlyCatalog
+                  ? (isEnglishUi ? 'Teacher materials and submitted work, in read-only mode.' : 'Materiali del docente e consegne, in sola lettura.')
+                  : (isEnglishUi ? 'Documents, presentations and tables: write them with the assistant, hand them in to your teacher, import Word, PowerPoint and PDF files.'
+                    : 'Documenti, presentazioni e tabelle: scrivili con l’assistente, consegnali al docente, importa file Word, PowerPoint e PDF.')} />
 
-          <div
-            className="flex-1 overflow-y-auto px-4 pb-8 pt-5 md:px-6"
-            onScroll={isMobile ? (e) => {
-              const scrollTop = e.currentTarget.scrollTop
-              setHeaderCollapsed((collapsed) => collapsed ? scrollTop > 2 : scrollTop > 40)
-            } : undefined}
-          >
-            <div className="mx-auto w-full max-w-6xl space-y-8">
-
-              {docSearch && filteredDrafts.length === 0 && filteredSubmitted.length === 0 && filteredLessons.length === 0 && (
-                <p className="text-center text-sm text-slate-400 py-12">
-                  {isEnglishUi ? `No document matches "${docSearch}"` : `Nessun documento corrisponde a "${docSearch}"`}
-                </p>
+              {!readOnlyCatalog && (
+                <DocumentCreateRow
+                  isEnglish={isEnglishUi}
+                  importing={documentImporting}
+                  dragActive={documentDragActive}
+                  onNewDocument={createNewDocument}
+                  onNewPresentation={() => setShowPresentationStudio(true)}
+                  onNewSheet={createNewSheet}
+                  onBrowseFiles={() => documentFileInputRef.current?.click()}
+                  onNewAuthenticated={createAuthenticatedDocument}
+                />
               )}
 
-              {!docSearch && (!readOnlyCatalog ? draftDocuments.length === 0 : true) && submittedDocuments.length === 0 && lessonDocuments.length === 0 && (
-                <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-slate-300 bg-white px-6 py-20 text-center shadow-sm">
-                  <div className="w-20 h-20 rounded-xl border border-emerald-200 bg-emerald-100 flex items-center justify-center mb-5 shadow-sm">
-                    <FileText className="h-10 w-10 text-emerald-800" />
-                  </div>
-                  <h3 className="text-lg font-semibold text-slate-950 mb-1">{isEnglishUi ? 'No documents yet' : 'Nessun documento'}</h3>
-                  <p className={`text-sm text-slate-500 ${readOnlyCatalog ? '' : 'mb-6'}`}>{readOnlyCatalog ? (isEnglishUi ? 'Teacher materials will appear here.' : 'I materiali condivisi dal docente appariranno qui.') : (isEnglishUi ? 'Create a document or a slide presentation to get started.' : 'Crea un documento oppure una presentazione per iniziare.')}</p>
-                  {!readOnlyCatalog && <Button tone="neutral" surface="solid" onClick={() => setShowNewModal(true)}>
-                    <Plus className="h-4 w-4 mr-2" />
-                    {isEnglishUi ? 'Choose what to create' : 'Scegli cosa creare'}
-                  </Button>}
-                </div>
+              {!isEmpty && (
+                <LibrarySearch value={docSearch} onValueChange={setDocSearch} placeholder={isEnglishUi ? 'Search documents...' : 'Cerca documenti...'} className="!mb-0">
+                  <SegmentedControl label={isEnglishUi ? 'Filter by type' : 'Filtra per tipo'} value={docTypeFilter} onChange={(value) => setDocTypeFilter(value)}
+                    options={[{ value: 'all', label: isEnglishUi ? 'All' : 'Tutti' }, { value: 'document', label: isEnglishUi ? 'Documents' : 'Documenti' }, { value: 'presentation', label: isEnglishUi ? 'Presentations' : 'Presentazioni' }, { value: 'sheet', label: isEnglishUi ? 'Tables' : 'Tabelle' }, { value: 'canvas', label: isEnglishUi ? 'Boards' : 'Lavagne' }]} />
+                </LibrarySearch>
               )}
 
-              <div className={(filteredDrafts.length > 0 || filteredSubmitted.length > 0 || filteredLessons.length > 0) ? 'ds-well space-y-7' : ''}>
+              {isEmpty && (
+                <LibraryEmpty icon={<FileText />} title={readOnlyCatalog ? (isEnglishUi ? 'No documents yet' : 'Nessun documento') : (isEnglishUi ? 'Create your first document' : 'Crea il tuo primo documento')}
+                  onClick={readOnlyCatalog ? undefined : createNewDocument}>
+                  {readOnlyCatalog
+                    ? (isEnglishUi ? 'Teacher materials will appear here.' : 'I materiali condivisi dal docente appariranno qui.')
+                    : (isEnglishUi ? 'Or pick a presentation or a table above, or drop a file here.' : 'Oppure scegli sopra una presentazione o una tabella, o trascina qui un file.')}
+                </LibraryEmpty>
+              )}
+
+              {docSearch && !hasAny && <LibraryEmpty title="" query={docSearch} />}
+
+              <div className={hasAny ? 'ds-well space-y-7' : ''}>
               {filteredDrafts.length > 0 && (
-                <section>
-                  <div className="mb-3 flex items-center justify-between">
-                    <h2 className="text-[11px] font-semibold text-slate-600">{t('documents.my_drafts')}</h2>
-                    <span className="rounded-full border border-emerald-200 bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold text-emerald-800">{filteredDrafts.length}</span>
-                  </div>
-                  <div className={isCatalogGrid ? 'grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5' : 'flex flex-col gap-2'}>
+                <DocumentLibrarySection title={t('documents.my_drafts')} count={filteredDrafts.length}
+                  collapsed={!docSearch && !!collapsedSections.drafts} onToggle={() => toggleSection('drafts')}>
+                  <div className={DOCUMENT_LIBRARY_GRID}>
                     {filteredDrafts.map(doc => (
-                      <div
+                      <DocumentCard
                         key={doc.id}
-                        onClick={() => void loadDraft(doc)}
-                        className={`ds-well-tile group relative cursor-pointer overflow-hidden !border-0 transition-all hover:-translate-y-0.5 hover:shadow-md ${isCatalogGrid ? 'flex flex-col rounded-2xl border-slate-200/80 bg-white/95 p-1.5 shadow-[0_6px_20px_-14px_rgba(23,23,23,0.55)] hover:border-slate-300' : `grid min-h-[64px] grid-cols-[36px_minmax(0,1fr)_auto_28px] grid-rows-2 items-center gap-x-3 rounded-xl px-3 py-2 shadow-sm ${docCardStyle(doc.type)}`}`}
-                      >
-                        {isCatalogGrid && <DocumentThumbnail className="w-full shrink-0" contentJson={doc.contentJson} type={doc.type} title={doc.title} />}
-                        {!readOnlyCatalog && <DuplicateDocumentButton title={doc.title} onDuplicate={() => editAsCopy(doc, false)}
-                          className="absolute left-3 top-3 transition-opacity focus-visible:opacity-100 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100" />}
-                        {!isCatalogGrid && <div className={`col-start-1 row-span-2 row-start-1 flex h-9 w-9 items-center justify-center rounded-lg shadow-sm ${docColor(doc.type)}`}>{docIcon(doc.type)}</div>}
-                        {!isCatalogGrid && <span className={`col-start-3 row-span-2 row-start-1 self-center rounded-full border px-2.5 py-1 text-[10px] font-semibold shadow-sm ${docBadge(doc.type)}`}>{docLabel(doc.type)}</span>}
-                        <p className={`${isCatalogGrid ? 'mt-2 px-1.5' : 'col-start-2 row-start-1 self-end'} truncate text-[13px] font-semibold text-slate-950`}>{doc.title}</p>
-                        <p className={`${isCatalogGrid ? 'mobile-document-meta px-1.5 pb-1.5' : 'col-start-2 row-start-2 self-start'} text-[10px] font-medium text-slate-500`}>{new Date(doc.updatedAt).toLocaleDateString(dateLocale, { day: 'numeric', month: 'short', year: 'numeric' })}</p>
-                        <button
-                          onClick={(e) => handleDeleteDraft(e, doc.id)}
-                          className={`${isCatalogGrid ? 'absolute right-3 top-3 flex h-10 w-10 items-center justify-center bg-white/90 shadow-sm md:opacity-0 md:group-hover:opacity-100' : 'col-start-4 row-span-2 row-start-1 opacity-70'} rounded-lg p-1 text-slate-400 transition hover:bg-red-50 hover:text-red-600`}
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
+                        title={doc.title}
+                        type={doc.type as DocumentKind}
+                        contentJson={doc.contentJson}
+                        onOpen={() => void loadDraft(doc)}
+                        onDuplicate={() => editAsCopy(doc, false)}
+                        onDelete={() => void handleDeleteDraft(null, doc.id)}
+                        deleteLabel={isEnglishUi ? 'Delete draft' : 'Elimina bozza'}
+                        meta={<p className="truncate">{formatDate(doc.updatedAt)}</p>}
+                      />
                     ))}
                   </div>
-                </section>
+                </DocumentLibrarySection>
               )}
 
               {filteredSubmitted.length > 0 && (
-                <section>
-                  <div className="mb-3 flex items-center justify-between">
-                    <h2 className="text-[11px] font-semibold text-slate-600">
-                      {isEnglishUi ? 'Submitted work' : 'Le mie consegne'}
-                    </h2>
-                    <span className="rounded-full border border-amber-200 bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800">{filteredSubmitted.length}</span>
-                  </div>
-                  <div className={isCatalogGrid ? 'grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5' : 'flex flex-col gap-2'}>
+                <DocumentLibrarySection title={isEnglishUi ? 'Submitted work' : 'Le mie consegne'} count={filteredSubmitted.length}
+                  collapsed={!docSearch && !!collapsedSections.submitted} onToggle={() => toggleSection('submitted')}>
+                  <div className={DOCUMENT_LIBRARY_GRID}>
                     {filteredSubmitted.map(doc => {
                       const hasCorrection = doc.correction?.status === 'pending'
                       return (
-                        <div
+                        <DocumentCard
                           key={doc.id}
-                          onClick={() => setDocumentToOpen({ document: doc, onEdit: () => editAsCopy(doc), editLabel: isEnglishUi ? 'Edit a copy' : 'Modifica una copia' })}
-                          className={`ds-well-tile group relative cursor-pointer overflow-hidden !border-0 transition-all hover:-translate-y-0.5 hover:shadow-md ${isCatalogGrid ? `flex flex-col rounded-2xl bg-white/95 p-1.5 shadow-[0_6px_20px_-14px_rgba(23,23,23,0.55)] ${hasCorrection ? 'border-amber-300' : 'border-slate-200/80 hover:border-slate-300'}` : `grid min-h-[64px] grid-cols-[36px_minmax(0,1fr)_auto_auto] grid-rows-2 items-center gap-x-3 rounded-xl px-3 py-2 shadow-sm ${hasCorrection ? 'border-amber-300 bg-amber-50 hover:bg-amber-100/70' : docCardStyle(doc.type)}`}`}
-                        >
-                          {isCatalogGrid && <DocumentThumbnail className="w-full shrink-0" contentJson={doc.contentJson} type={doc.type} title={doc.title} />}
-                        {!readOnlyCatalog && <DuplicateDocumentButton title={doc.title} onDuplicate={() => editAsCopy(doc, false)}
-                          className="absolute left-3 top-3 transition-opacity focus-visible:opacity-100 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100" />}
-                          {!isCatalogGrid && <div className={`col-start-1 row-span-2 row-start-1 flex h-9 w-9 items-center justify-center rounded-lg shadow-sm ${hasCorrection ? 'border border-amber-300 bg-amber-200 text-amber-900' : docColor(doc.type)}`}>{docIcon(doc.type)}</div>}
-                          <span className={`${isCatalogGrid ? 'absolute right-3 top-3 shadow-sm' : 'col-start-4 row-span-2 row-start-1 self-center'} rounded-full border px-2.5 py-1 text-[10px] font-semibold ${hasCorrection ? 'border-amber-300 bg-amber-200 text-amber-900' : docBadge(doc.type)}`}>
-                            {hasCorrection ? (isEnglishUi ? 'Corrections' : 'Correzioni') : docLabel(doc.type)}
-                          </span>
-                          <p className={`${isCatalogGrid ? 'mt-2 px-1.5' : 'col-start-2 row-start-1 self-end'} truncate text-[13px] font-semibold text-slate-950`}>{doc.title}</p>
-                          <p className={`${isCatalogGrid ? 'mobile-document-meta px-1.5' : 'col-start-2 row-start-2 self-start'} text-[10px] font-medium text-slate-500`}>{new Date(doc.updatedAt).toLocaleDateString(dateLocale, { day: 'numeric', month: 'short', year: 'numeric' })}</p>
-                          <div className={`${isCatalogGrid ? 'mobile-document-meta mx-1 mb-1 mt-2 inline-flex' : 'col-start-3 row-span-2 row-start-1 hidden self-center sm:inline-flex'} items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${hasCorrection ? 'border-amber-300 bg-amber-200 text-amber-900' : 'border-slate-200 bg-white/80 text-slate-600'}`}>
-                            {hasCorrection ? <Sparkles className="h-3 w-3" /> : <CheckCircle className="h-3 w-3" />}
-                            {hasCorrection ? (isEnglishUi ? 'Review requested' : 'Da revisionare') : (isEnglishUi ? 'Submitted' : 'Consegnato')}
-                          </div>
-                        </div>
+                          title={doc.title}
+                          type={doc.type as DocumentKind}
+                          contentJson={doc.contentJson}
+                          onOpen={() => openCopy(doc)}
+                          onDuplicate={readOnlyCatalog ? undefined : () => editAsCopy(doc, false)}
+                          status={hasCorrection
+                            ? <span className="rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">{isEnglishUi ? 'Review requested' : 'Da revisionare'}</span>
+                            : <span className="rounded-full bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-800">{isEnglishUi ? 'Submitted' : 'Consegnato'}</span>}
+                          meta={<p className="truncate">{formatDate(doc.updatedAt)}</p>}
+                        />
                       )
                     })}
                   </div>
-                </section>
+                </DocumentLibrarySection>
               )}
 
-              {filteredLessons.length > 0 && (() => {
-                const LessonCard = ({ doc }: { doc: LessonDocument }) => (
-                  <div
-                    key={doc.id}
-                    onClick={() => setDocumentToOpen({ document: doc, onEdit: readOnlyCatalog ? undefined : () => editAsCopy(doc), editLabel: isEnglishUi ? 'Edit a copy' : 'Modifica una copia' })}
-                    className={`ds-well-tile group relative cursor-pointer overflow-hidden !border-0 transition-all hover:-translate-y-0.5 hover:shadow-md ${isCatalogGrid ? 'flex flex-col rounded-2xl border-slate-200/80 bg-white/95 p-1.5 shadow-[0_6px_20px_-14px_rgba(23,23,23,0.55)] hover:border-slate-300' : `grid min-h-[64px] grid-cols-[36px_minmax(0,1fr)_auto_auto] grid-rows-2 items-center gap-x-3 rounded-xl px-3 py-2 shadow-sm ${docCardStyle(doc.type)}`}`}
-                  >
-                    {isCatalogGrid && <DocumentThumbnail className="w-full shrink-0" contentJson={doc.contentJson} type={doc.type} title={doc.title} />}
-                        {!readOnlyCatalog && <DuplicateDocumentButton title={doc.title} onDuplicate={() => editAsCopy(doc, false)}
-                          className="absolute left-3 top-3 transition-opacity focus-visible:opacity-100 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100" />}
-                    {!isCatalogGrid && <div className={`col-start-1 row-span-2 row-start-1 flex h-9 w-9 items-center justify-center rounded-lg shadow-sm ${docColor(doc.type)}`}>{docIcon(doc.type)}</div>}
-                    <span className={`${isCatalogGrid ? 'absolute right-3 top-3 shadow-sm' : 'col-start-4 row-span-2 row-start-1 self-center'} rounded-full border px-2.5 py-1 text-[10px] font-semibold ${docBadge(doc.type)}`}>{docLabel(doc.type)}</span>
-                    <p className={`${isCatalogGrid ? 'mt-2 px-1.5' : 'col-start-2 row-start-1 self-end'} truncate text-[13px] font-semibold text-slate-950`}>{doc.title}</p>
-                    <p className={`${isCatalogGrid ? 'mobile-document-meta px-1.5' : 'col-start-2 row-start-2 self-start truncate'} text-[10px] font-medium text-slate-500`}>{doc.authorName} · {new Date(doc.updatedAt).toLocaleDateString(dateLocale, { day: 'numeric', month: 'short', year: 'numeric' })}</p>
-                    <div className={`${isCatalogGrid ? 'mobile-document-meta mx-1 mb-1 mt-2 inline-flex' : 'col-start-3 row-span-2 row-start-1 hidden self-center sm:inline-flex'} items-center gap-1 rounded-full border border-emerald-200 bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold text-emerald-800`}>
-                      <BookOpen className="h-3 w-3" />
-                      {t('documents.read_only')}
-                    </div>
+              {filteredLessons.length > 0 && (
+                <DocumentLibrarySection title={t('documents.teacher_materials')} count={filteredLessons.length}
+                  collapsed={!docSearch && !!collapsedSections.lessons} onToggle={() => toggleSection('lessons')}>
+                  <div className={DOCUMENT_LIBRARY_GRID}>
+                    {filteredLessons.map(doc => (
+                      <DocumentCard
+                        key={doc.id}
+                        title={doc.title}
+                        type={doc.type as DocumentKind}
+                        contentJson={doc.contentJson}
+                        onOpen={() => openCopy(doc, !readOnlyCatalog)}
+                        onDuplicate={readOnlyCatalog ? undefined : () => editAsCopy(doc, false)}
+                        status={<span className="rounded-full bg-slate-200 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700">{t('documents.read_only')}</span>}
+                        meta={<>
+                          {doc.authorName && <p className="truncate">{doc.authorName}</p>}
+                          <p className="truncate text-slate-400">{formatDate(doc.updatedAt)}</p>
+                        </>}
+                      />
+                    ))}
                   </div>
-                )
-                return (
-                  <section>
-                    <h2 className="mb-3 text-[11px] font-semibold text-slate-600">{t('documents.teacher_materials')}</h2>
-                    <div className={isCatalogGrid ? 'grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5' : 'flex flex-col gap-2'}>
-                      {filteredLessons.map(doc => <LessonCard key={doc.id} doc={doc} />)}
-                    </div>
-                  </section>
-                )
-              })()}
+                </DocumentLibrarySection>
+              )}
               </div>
             </div>
           </div>
           {documentDragActive && !readOnlyCatalog && (
-            <div className="pointer-events-none absolute inset-4 z-50 flex items-center justify-center rounded-[28px] border-2 border-dashed border-emerald-500 bg-emerald-50/95 shadow-2xl backdrop-blur-sm">
-              <div className="text-center"><FileUp className="mx-auto h-12 w-12 text-emerald-600" /><p className="mt-3 text-lg font-semibold text-slate-900">{isEnglishUi ? 'Drop files to import' : 'Rilascia i file per importarli'}</p><p className="mt-1 text-sm text-slate-600">PDF, PPT/PPTX, DOC/DOCX, MD, XLS/XLSX, CSV</p></div>
+            <div className="pointer-events-none absolute inset-4 z-50 flex items-center justify-center rounded-[28px] border-2 border-dashed border-sky-500 bg-sky-50/95 shadow-2xl backdrop-blur-sm">
+              <div className="text-center"><FileUp className="mx-auto h-12 w-12 text-sky-600" /><p className="mt-3 text-lg font-semibold text-slate-900">{isEnglishUi ? 'Drop files to import' : 'Rilascia i file per importarli'}</p><p className="mt-1 text-sm text-slate-600">PDF, PPT/PPTX, DOC/DOCX, MD, XLS/XLSX, CSV</p></div>
             </div>
           )}
         </div>
 
         {documentToOpen && <DocumentOpenModal document={documentToOpen.document} onEdit={documentToOpen.onEdit} editLabel={documentToOpen.editLabel} onClose={() => setDocumentToOpen(null)} isEnglish={isEnglishUi} />}
-        {!readOnlyCatalog && showNewModal && (
-          <div className="fixed inset-0 bg-slate-950/60 flex items-center justify-center z-50 p-4">
-            <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 shadow-2xl">
-              <h3 className="text-lg font-semibold text-slate-950 mb-2">{t('documents.create_new_title')}</h3>
-              <p className="text-sm text-slate-600 mb-4">{isEnglishUi ? 'Choose whether to create a new document or a new presentation.' : 'Scegli se creare un nuovo documento o una nuova presentazione.'}</p>
-              <div className="flex flex-col gap-2">
-                <button className="w-full flex items-center gap-3 p-3 rounded-lg border border-emerald-200 bg-emerald-100 text-emerald-900 hover:border-emerald-300 hover:bg-emerald-200 transition text-left shadow-sm" onClick={() => { createNewDocument(); setShowNewModal(false) }}>
-                  <div className="w-9 h-9 rounded-lg border border-emerald-200 bg-white/80 flex items-center justify-center text-emerald-800 flex-shrink-0"><FileText className="h-4 w-4" /></div>
-                  <span className="text-sm font-semibold">{t('documents.new_document')}</span>
-                </button>
-                <button className="w-full flex items-center gap-3 p-3 rounded-lg border border-emerald-200 bg-white text-emerald-900 hover:border-emerald-300 hover:bg-emerald-50 transition text-left shadow-sm" onClick={() => { setShowPresentationStudio(true); setShowNewModal(false) }}>
-                  <div className="w-9 h-9 rounded-lg border border-emerald-200 bg-emerald-100 flex items-center justify-center text-emerald-800 flex-shrink-0"><Monitor className="h-4 w-4" /></div>
-                  <span className="text-sm font-semibold">{t('documents.new_presentation')}</span>
-                </button>
-                <button className="w-full flex items-center gap-3 p-3 rounded-lg border border-cyan-200 bg-cyan-50 text-cyan-900 hover:bg-cyan-100 transition text-left shadow-sm" onClick={() => { createNewSheet(); setShowNewModal(false) }}>
-                  <div className="w-9 h-9 rounded-lg border border-cyan-200 bg-white flex items-center justify-center text-cyan-800 flex-shrink-0"><FileSpreadsheet className="h-4 w-4" /></div><span className="text-sm font-semibold">{isEnglishUi ? 'Tables' : 'Tabelle'}</span>
-                </button>
-              </div>
-              <div className="flex justify-end mt-4">
-                <Button variant="outline" onClick={() => setShowNewModal(false)}>{isEnglishUi ? 'Cancel' : 'Annulla'}</Button>
-              </div>
-            </div>
-          </div>
-        )}
       </>
     )
   }

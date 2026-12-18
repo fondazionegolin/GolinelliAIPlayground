@@ -1,8 +1,8 @@
-import { FileSpreadsheet, FileText, Globe2, MonitorPlay, PenTool, type LucideIcon } from '@/components/icons'
+import { FileCode2, FileSpreadsheet, ListChecks, FileText, Globe2, MonitorPlay, PenTool, type LucideIcon } from '@/components/icons'
 import { useTranslation } from 'react-i18next'
 import { tl } from '@/i18n/tl'
 
-export type DocumentKind = 'presentation' | 'document' | 'sheet' | 'canvas' | 'pdf' | 'web'
+export type DocumentKind = 'presentation' | 'document' | 'sheet' | 'canvas' | 'pdf' | 'web' | 'python' | 'workbook'
 
 type ParsedForKind = {
   type?: string
@@ -20,6 +20,8 @@ const KIND_META: Record<DocumentKind, { icon: LucideIcon; it: string; en: string
   sheet: { icon: FileSpreadsheet, it: tl("Tabella"), en: 'Table', badge: 'bg-sky-600 text-white', soft: 'bg-sky-50 text-sky-600' },
   canvas: { icon: PenTool, it: tl("Lavagna"), en: 'Board', badge: 'bg-amber-500 text-white', soft: 'bg-amber-50 text-amber-600' },
   pdf: { icon: FileText, it: 'PDF', en: 'PDF', badge: 'bg-rose-600 text-white', soft: 'bg-rose-50 text-rose-600' },
+  python: { icon: FileCode2, it: tl("Eserciziario Python"), en: 'Python workbook', badge: 'bg-teal-600 text-white', soft: 'bg-teal-50 text-teal-600' },
+  workbook: { icon: ListChecks, it: tl("Eserciziario"), en: 'Workbook', badge: 'bg-amber-500 text-white', soft: 'bg-amber-50 text-amber-600' },
   web: { icon: Globe2, it: tl("Pagina web"), en: 'Web page', badge: 'bg-fuchsia-600 text-white', soft: 'bg-fuchsia-50 text-fuchsia-600' },
 }
 
@@ -30,6 +32,10 @@ export function resolveDocumentKind(content: ParsedForKind, declared: DocumentKi
   if (content.type === 'sheet_v1' || Array.isArray(content.data)) return 'sheet'
   if (content.type === 'canvas_v1' || Array.isArray(content.items)) return 'canvas'
   if (/^\s*(?:<!doctype\s+html|<html)/i.test(content.htmlContent || content.content || '')) return 'web'
+  // A document with exercises checked in the page is an «Eserciziario» («Eserciziario Python» when they are all Python cells).
+  const html = content.htmlContent || content.content || ''
+  if ((declared === 'document' || !declared) && /data-type="check-exercise"/.test(html)) return 'workbook'
+  if ((declared === 'document' || !declared) && /data-type="python-exercise"/.test(html)) return 'python'
   return declared
 }
 

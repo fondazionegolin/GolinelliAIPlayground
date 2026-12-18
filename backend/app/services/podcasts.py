@@ -81,12 +81,13 @@ def speech_chunks(text: str, limit: int = 4500) -> list[str]:
     return chunks
 
 
-async def synthesize(script: str, options: PodcastOptions) -> bytes:
+async def synthesize(script: str, options: PodcastOptions, *, model: str | None = None) -> bytes:
     key = api_key()
     if not script.strip():
         raise HTTPException(422, "Il testo del podcast è vuoto.")
     if options.voice_id not in {v["voice_id"] for v in await list_voices()}:
         raise HTTPException(422, "Scegli una voce disponibile nel tuo account ElevenLabs.")
+    model = model or settings.ELEVENLABS_TTS_MODEL
     parts: list[bytes] = []
     previous = ""
     try:
@@ -96,7 +97,7 @@ async def synthesize(script: str, options: PodcastOptions) -> bytes:
                     f"{BASE_URL}/v1/text-to-speech/{options.voice_id}",
                     headers={"xi-api-key": key, "Accept": "audio/mpeg"},
                     params={"output_format": "mp3_44100_128"},
-                    json={"text": chunk, "model_id": settings.ELEVENLABS_TTS_MODEL,
+                    json={"text": chunk, "model_id": model,
                           "language_code": options.language, "previous_text": previous[-1000:] or None,
                           "voice_settings": {"stability": options.stability, "similarity_boost": 0.75,
                                              "speed": options.speed, "use_speaker_boost": True}},

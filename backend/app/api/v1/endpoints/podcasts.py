@@ -157,7 +157,9 @@ async def generate(message_id: UUID, request: GenerateAudio, db: Db, teacher: Te
         raise HTTPException(409, "Prepara prima il testo del podcast.")
     options = podcasts.PodcastOptions.model_validate(state["options"])
     from app.services.voice_lab_billing import quote
-    estimated_cost = quote("tts", characters=len(request.script), model=settings.ELEVENLABS_TTS_MODEL)["cost"]
+    model = settings.ELEVENLABS_TTS_MODEL
+    price = quote("tts", characters=len(request.script), model=model)
+    estimated_cost = price["cost"]
     if not await credit_service.check_availability(db, teacher.tenant_id, estimated_cost, teacher.id):
         raise HTTPException(402, "Crediti insufficienti per generare l’audio.")
     used = await drive.drive_usage_bytes(db, teacher.id)
@@ -166,7 +168,7 @@ async def generate(message_id: UUID, request: GenerateAudio, db: Db, teacher: Te
         raise HTTPException(413, "Spazio nei Files insufficiente per salvare il podcast.")
     if options.voice_id not in {voice["voice_id"] for voice in await voice_lab.visible_voices(db, teacher)}:
         raise HTTPException(422, "Scegli una voce disponibile nella tua libreria")
-    audio = await podcasts.synthesize(request.script, options)
+    audio = await podcasts.synthesize(request.script, options, model=model)
     file_id, item_id = uuid4(), uuid4()
     name = f"Podcast - {state['prompt'][:70].replace('/', '-').replace(chr(10), ' ')}.mp3"
     key = f"drive/{teacher.tenant_id}/{teacher.id}/{file_id}.mp3"
@@ -182,8 +184,8 @@ async def generate(message_id: UUID, request: GenerateAudio, db: Db, teacher: Te
         "audio_url": f"/api/v1/drive/items/{item_id}/content", "drive_item_id": str(item_id), "filename": name,
         "size_bytes": len(audio), "characters": len(request.script)}}
     conv = await db.get(TeacherConversation, message.conversation_id); conv.updated_at = datetime.now(timezone.utc)
-    await credit_service.track_usage(db, teacher.tenant_id, "elevenlabs", settings.ELEVENLABS_TTS_MODEL, estimated_cost,
+    await credit_service.track_usage(db, teacher.tenant_id, "elevenlabs", model, estimated_cost,
         {"type": "podcast_audio", "characters": len(request.script), "voice_id": options.voice_id,
-         "service": "Podcast", "pricing": quote("tts", characters=len(request.script), model=settings.ELEVENLABS_TTS_MODEL)}, teacher_id=teacher.id)
+         "service": "Podcast", "pricing": price}, teacher_id=teacher.id)
     await db.refresh(message)
     return serialize(message)

@@ -1,3 +1,4 @@
+import { LibraryHeader } from '@/design/primitives/ProjectLibrary'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -232,17 +233,13 @@ export default function TasksModule({ openTaskId, studentId = 'anonymous', onOpe
 
   const total = tasks?.length ?? 0
   return (
-    <div className="h-full overflow-y-auto px-4 pb-24 pt-6 md:px-6 md:pb-10">
-      <div className={`mx-auto w-full space-y-8 ${view === 'grid' ? 'max-w-6xl' : 'max-w-3xl'}`}>
+    <div className="h-full overflow-y-auto pb-24 md:pb-10">
+      <div className="mx-auto w-full max-w-[1400px] space-y-8 px-5 py-7 md:px-8">
         <header className="space-y-4">
-          <div>
-            <h2 className="text-2xl font-semibold text-[var(--text-primary)]">{t('tasks.title')}</h2>
-            <p className="mt-1 text-sm text-[var(--text-secondary)]">
-              {total === 0 ? t('tasks.empty_body')
-                : readOnly ? tl("Consulta attività e istruzioni in sola lettura.")
-                : todo.length ? tl("{0} da fare · {1} consegnati", todo.length, done.length) : tl("Hai consegnato tutto.")}
-            </p>
-          </div>
+          <LibraryHeader section="/teacher/sessions" title={t('tasks.title')}
+            subtitle={total === 0 ? t('tasks.empty_body')
+              : readOnly ? tl("Consulta attività e istruzioni in sola lettura.")
+              : todo.length ? tl("{0} da fare · {1} consegnati", todo.length, done.length) : tl("Hai consegnato tutto.")} />
           {total > 0 && !readOnly && (
             <ProgressBar value={((tasks || []).filter(task => task.submission).length / total) * 100} tone="done" size="md" label={tl("Compiti consegnati")} className="max-w-md" />
           )}

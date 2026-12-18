@@ -7,6 +7,7 @@ import { BotAvatar } from '@/components/teacherbots/BotAvatar'
 import { cueForReply, cueForUser, type AvatarCue } from '@/components/teacherbots/avatarDirector'
 import type { BotAvatarStyle } from '@/lib/botAvatar'
 import { SpeechQueue, takeSpeakable } from '@/lib/lipSync'
+import nearbyVoiceWorkletUrl from '@/lib/nearbyVoice.worklet?worker&url'
 import { tl } from '@/i18n/tl'
 
 interface AccentColors {
@@ -21,6 +22,8 @@ interface AccentColors {
 export type VoiceSessionSource =
   | { kind: 'interrogation' }
   | { kind: 'support'; botName: string; avatarStyle?: BotAvatarStyle | null; showAvatar: boolean }
+  /** The student's base Tutor AI (Marino): same call mode as the teacher's support assistant. */
+  | { kind: 'tutor'; botName: string; avatarStyle?: BotAvatarStyle | null; showAvatar: boolean }
   | { kind: 'teacherbot' | 'inquiry'; teacherbotId: string; botName: string; avatarStyle?: BotAvatarStyle | null; showAvatar?: boolean }
 
 export interface InlineVoiceState {
@@ -73,6 +76,8 @@ interface TranscriptTurn {
 
 const REALTIME_CALLS_URL = 'https://api.openai.com/v1/realtime/calls'
 const MIN_HOLD_MS = 250
+const NEARBY_VOICE_LOOKBACK_SECONDS = 0.35
+const INTERRUPTION_FADE_SECONDS = 0.12
 
 type Gender = 'female' | 'male'
 type Style = 'warm' | 'natural' | 'strict'
@@ -265,7 +270,7 @@ export default function RealtimeInterrogationPanel({
   const isInquiry = sessionSource.kind === 'inquiry'
   const isBotChat = sessionSource.kind !== 'interrogation'
   const usesChatVoice = !!answerVoiceTurn
-  const automaticTurns = sessionSource.kind === 'support' && usesChatVoice
+  const automaticTurns = (sessionSource.kind === 'support' || sessionSource.kind === 'tutor') && usesChatVoice
   const seededHistory = (isInquiry ? [] : conversationHistory)
     .filter(turn => turn.content?.trim())
     .slice(-24)
@@ -315,6 +320,8 @@ export default function RealtimeInterrogationPanel({
   const pcRef = useRef<RTCPeerConnection | null>(null)
   const dcRef = useRef<RTCDataChannel | null>(null)
   const micStreamRef = useRef<MediaStream | null>(null)
+  const nearbyVoiceRef = useRef<{ node: AudioWorkletNode; heardAt: number } | null>(null)
+  const automaticSpeechIdRef = useRef<string | null>(null)
   const audioElRef = useRef<HTMLAudioElement | null>(null)
   const audioCtxRef = useRef<AudioContext | null>(null)
   // The speech queue reads the chat's streamed reply and drives the avatar's lips.
@@ -368,6 +375,9 @@ export default function RealtimeInterrogationPanel({
     }
     micStreamRef.current?.getTracks().forEach((t) => { try { t.stop() } catch { /* noop */ } })
     micStreamRef.current = null
+    nearbyVoiceRef.current?.node.port.close()
+    nearbyVoiceRef.current = null
+    automaticSpeechIdRef.current = null
     if (audioElRef.current) {
       audioElRef.current.srcObject = null
       audioElRef.current.muted = false
@@ -406,7 +416,7 @@ export default function RealtimeInterrogationPanel({
     }
   }, [])
 
-  const interruptReply = useCallback((replyExpected: boolean) => {
+  const interruptReply = useCallback((replyExpected: boolean, fadeSeconds = 0) => {
     if (partialVoiceTurnRef.current) progressCallbackRef.current?.(partialVoiceTurnRef.current, '')
     partialVoiceTurnRef.current = null
     voiceAbortRef.current?.abort()
@@ -428,12 +438,23 @@ export default function RealtimeInterrogationPanel({
     pendingDirectiveRef.current = null
     inquiryTurnVersion.current++
     aiBufferRef.current = {}
-    speechRef.current?.stop()
+    speechRef.current?.stop(fadeSeconds)
     setVoiceProgress(null)
     setVoiceStatus('')
     speechTextRef.current = {}
     setTurns(previous => previous.filter(turn => turn.role !== 'assistant' || turn.final))
   }, [sendEvent])
+
+  const confirmAutomaticSpeech = useCallback(() => {
+    if (!automaticSpeechIdRef.current || recordingRef.current || !micStreamRef.current?.getAudioTracks()[0]?.enabled) return
+    const nearbyVoice = nearbyVoiceRef.current
+    const context = audioCtxRef.current
+    if (!nearbyVoice || context?.state !== 'running' || context.currentTime - nearbyVoice.heardAt > NEARBY_VOICE_LOOKBACK_SECONDS) return
+    recordingRef.current = true
+    interruptReply(false, INTERRUPTION_FADE_SECONDS)
+    setError(null)
+    setTurnState('recording')
+  }, [interruptReply])
 
   const upsertTurn = useCallback((id: string, role: 'user' | 'assistant', text: string, final: boolean) => {
     setTurns((prev) => {
@@ -599,13 +620,21 @@ export default function RealtimeInterrogationPanel({
 
     if (automaticTurns) {
       if (type === 'input_audio_buffer.speech_started') {
-        recordingRef.current = true
-        interruptReply(false)
-        setError(null)
-        setTurnState('recording')
+        if (micStreamRef.current?.getAudioTracks()[0]?.enabled) {
+          automaticSpeechIdRef.current = evt.item_id
+          confirmAutomaticSpeech()
+        }
         return
       }
       if (type === 'input_audio_buffer.speech_stopped') {
+        if (automaticSpeechIdRef.current !== evt.item_id) return
+        automaticSpeechIdRef.current = null
+        if (!recordingRef.current) {
+          // On browsers without local analysis, allow server-detected turns between replies.
+          if ((nearbyVoiceRef.current && audioCtxRef.current?.state === 'running') ||
+              voiceAbortRef.current || speechRef.current?.speaking) return
+          setError(null)
+        }
         recordingRef.current = false
         automaticTranscriptsRef.current.set(evt.item_id, null)
         setTurnState('responding')
@@ -619,6 +648,7 @@ export default function RealtimeInterrogationPanel({
         return
       }
       if (type.endsWith('input_audio_transcription.failed')) {
+        if (!automaticTranscriptsRef.current.has(evt.item_id)) return
         finishAutomaticTranscript(evt.item_id, '')
         setError(isEnglish ? 'Could not transcribe the audio. Please try again.' : 'Trascrizione audio non riuscita. Riprova.')
         return
@@ -747,7 +777,7 @@ export default function RealtimeInterrogationPanel({
       const message = evt?.error?.message
       if (message) setError(message)
     }
-  }, [automaticTurns, finishAutomaticTranscript, interruptReply, upsertTurn, flushInquiryReply, runInquiryTurn, runChatVoiceTurn, answerVoiceTurn, sendEvent, isEnglish])
+  }, [automaticTurns, confirmAutomaticSpeech, finishAutomaticTranscript, upsertTurn, flushInquiryReply, runInquiryTurn, runChatVoiceTurn, answerVoiceTurn, sendEvent, isEnglish])
 
   const start = useCallback(async (suspectId?: string) => {
     setError(null)
@@ -782,6 +812,8 @@ export default function RealtimeInterrogationPanel({
         setDebugInfo(null)
       } else if (sessionSource.kind === 'support') {
         data = (await llmApi.createRealtimeSupportChatSession(language, seededHistory, automaticTurns)).data
+      } else if (sessionSource.kind === 'tutor') {
+        data = (await llmApi.createRealtimeTutorSession(language, seededHistory)).data
       } else {
         data = (sessionSource.kind === 'teacherbot'
           ? await llmApi.createRealtimeTeacherbotSession(sessionSource.teacherbotId, language, { history: seededHistory })
@@ -793,7 +825,7 @@ export default function RealtimeInterrogationPanel({
       const elevenVoice = !!answerVoiceTurn || (sessionSource.kind === 'support' && (data as { voice_engine?: string }).voice_engine === 'elevenlabs')
 
       const micStream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: !automaticTurns },
       })
       if (audioCtxRef.current !== audioCtx) {
         micStream.getTracks().forEach(track => track.stop())
@@ -813,6 +845,35 @@ export default function RealtimeInterrogationPanel({
       micSource.connect(micAn)
       setMicAnalyser(micAn)
 
+      if (automaticTurns && audioCtx.audioWorklet) {
+        try {
+          await audioCtx.audioWorklet.addModule(nearbyVoiceWorkletUrl)
+          if (audioCtxRef.current !== audioCtx) return
+          const node = new AudioWorkletNode(audioCtx, 'nearby-voice', {
+            numberOfOutputs: 0,
+            channelCount: 1,
+            channelCountMode: 'explicit',
+          })
+          const nearbyVoice = { node, heardAt: -Infinity }
+          node.port.onmessage = ({ data }: MessageEvent<number>) => {
+            if (nearbyVoiceRef.current !== nearbyVoice || !micTrack.enabled) return
+            nearbyVoice.heardAt = data
+            confirmAutomaticSpeech()
+          }
+          node.onprocessorerror = () => {
+            if (nearbyVoiceRef.current !== nearbyVoice) return
+            nearbyVoiceRef.current = null
+            micSource.disconnect(node)
+            node.port.close()
+          }
+          micSource.connect(node)
+          nearbyVoiceRef.current = nearbyVoice
+        } catch (err) {
+          if (audioCtxRef.current !== audioCtx) return
+          console.warn('Nearby voice analysis unavailable:', err)
+        }
+      }
+
       if (elevenVoice) {
         const aiAn = audioCtx.createAnalyser()
         aiAn.fftSize = 256
@@ -822,7 +883,9 @@ export default function RealtimeInterrogationPanel({
           audioCtx, aiAn,
           async text => studentSpeech && sessionSource.kind === 'teacherbot'
             ? (await llmApi.synthesizeTeacherbotSpeech(sessionSource.teacherbotId, text, language)).data
-            : (await llmApi.synthesizeSupportSpeech(text, language)).data,
+            : sessionSource.kind === 'tutor'
+              ? (await llmApi.synthesizeTutorSpeech(text, language)).data
+              : (await llmApi.synthesizeSupportSpeech(text, language)).data,
           {
             onStart: text => {
               setTurnState('responding')
@@ -919,7 +982,7 @@ export default function RealtimeInterrogationPanel({
       cleanup()
       setPhase('error')
     }
-  }, [topic, language, prefs, isEnglish, handleServerEvent, cleanup, sessionSource, hasPreviousContext, seededHistory, restartNext, answerVoiceTurn, studentSpeech, autoStart, automaticTurns, runChatVoiceTurn])
+  }, [topic, language, prefs, isEnglish, handleServerEvent, cleanup, sessionSource, hasPreviousContext, seededHistory, restartNext, answerVoiceTurn, studentSpeech, autoStart, automaticTurns, confirmAutomaticSpeech, runChatVoiceTurn])
 
   const autoStarted = useRef(false)
   useEffect(() => {
@@ -1017,6 +1080,10 @@ export default function RealtimeInterrogationPanel({
       const track = micStreamRef.current?.getAudioTracks()[0]
       if (phase !== 'live' || !track) return
       track.enabled = !track.enabled
+      if (!track.enabled) {
+        if (nearbyVoiceRef.current) nearbyVoiceRef.current.heardAt = -Infinity
+        if (!recordingRef.current) automaticSpeechIdRef.current = null
+      }
       setMicMuted(!track.enabled)
       if (track.enabled) unlockAudio()
       return

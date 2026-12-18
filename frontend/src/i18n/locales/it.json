@@ -143,6 +143,7 @@
     "profile": "Profilo",
     "role_student": "Studente",
     "role_teacher": "Docente",
+    "role_admin": "Admin",
     "language_label": "Lingua interfaccia",
     "nav_support": "Supporto",
     "nav_classes": "Classi",

@@ -205,6 +205,8 @@ import { SmartPaste } from '@/lib/tiptapPaste'
 import { SmartLists } from '@/lib/tiptapSmartLists'
 import 'katex/dist/katex.min.css'
 import { tl } from '@/i18n/tl'
+import { DocPythonProvider, PythonExercise } from '@/components/documents/PythonExerciseNode'
+import { CheckExercise } from '@/components/documents/CheckExerciseNode'
 
 interface RichTextEditorProps {
   content: string
@@ -336,6 +338,8 @@ export function RichTextEditor({
       LinkShortcut,
       Mathematics,
       PersistentSelectionHighlight,
+      PythonExercise,
+      CheckExercise,
       ...(hasPagination ? [DocumentPagination.configure({ getOptions: () => paginationRef.current ?? null })] : []),
     ],
     content: content,
@@ -492,12 +496,15 @@ export function RichTextEditor({
 
   return (
     <div className="flex flex-col min-h-full bg-transparent relative">
-      <EditorContent
-        editor={editor}
-        className={`${contentClassName || "flex-1 p-8 prose max-w-none focus:outline-none min-h-[500px]"} ${enableSelectionAssist && selection && !readOnly ? 'pb-64' : ''}`}
-        onMouseUp={handleMouseUp}
-        onMouseDown={handleMouseDown}
-      />
+      {/* Python exercise cells of the document share one runtime (started on the first run). */}
+      <DocPythonProvider>
+        <EditorContent
+          editor={editor}
+          className={`${contentClassName || "flex-1 p-8 prose max-w-none focus:outline-none min-h-[500px]"} ${enableSelectionAssist && selection && !readOnly ? 'pb-64' : ''}`}
+          onMouseUp={handleMouseUp}
+          onMouseDown={handleMouseDown}
+        />
+      </DocPythonProvider>
 
       {/* AI Assist Panel */}
       {enableSelectionAssist && selection && !readOnly && (

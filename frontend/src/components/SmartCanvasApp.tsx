@@ -7,7 +7,7 @@ import remarkMath from 'remark-math'
 import rehypeKatex from 'rehype-katex'
 import 'katex/dist/katex.min.css'
 import { useOpenParam } from '@/lib/useOpenParam'
-import { Check, ChevronRight, Download, FileText, Loader2, Pencil, Sparkles, Trash2, Users, X } from '@/components/icons'
+import { Check, ChevronRight, Download, FileText, Loader2, Mic, Pencil, Sparkles, Trash2, Users, X } from '@/components/icons'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { CanvasEaselIcon } from '@/components/icons/CustomIcons'
 import { AssistantBubble, AssistantComposer, AssistantHeader, AssistantIntro, AssistantLog, AssistantPanel, AssistantStatus, AssistantSuggestions, Badge, Button, LibraryCard, LibraryEmpty, LibraryGrid, LibraryHeader, LibraryLoading, LibraryNotice, LibraryPage, LibraryPill, LibrarySearch, LibrarySection, ToolbarButton, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, Input, Select } from '@/design'
@@ -22,6 +22,8 @@ import { tl } from '@/i18n/tl'
 import { BRAINSTORM_ACTIONS } from '@/components/canvasBrainstorm'
 import { CanvasModelWizard } from '@/components/CanvasModelWizard'
 import type { AreaLabelResult } from '@/components/canvasArea'
+import { CanvasVoicePanel } from '@/components/CanvasVoicePanel'
+import type { CanvasVoiceRequest } from '@/lib/canvasVoice'
 
 const BASE = '/smart-canvases'
 const SOCRATIC_SUGGESTIONS = [tl("Non so da dove iniziare"), tl("Dammi un indizio"), tl("Controlla il mio ragionamento"), tl("Aiutami a visualizzare il problema")]
@@ -262,7 +264,7 @@ function CreateDialog({ role, sessions, onClose, onCreated }: { role: Role; sess
     } catch (err) { setError(errorMessage(err, tl("Impossibile creare la lavagna."))); setBusy(false) }
   }
   return <Dialog open onOpenChange={open => { if (!open) onClose() }}>
-    <DialogContent size="sm">
+    <DialogContent size="sm" data-tour="canvas-create-dialog">
       <DialogHeader><DialogTitle>{tl("Nuova lavagna")}</DialogTitle>
         <DialogDescription>{role === 'teacher' ? tl("Scegli un nome e, se vuoi, condividila con una sessione.") : tl("Nasce privata: la vedete solo tu e i docenti della sessione. Potrai condividerla con la sessione quando vuoi, dal pulsante «Condividi».")}</DialogDescription></DialogHeader>
       <form onSubmit={submit} className="grid gap-4">
@@ -295,6 +297,7 @@ function Workspace({ role, boardId, sessions, autoTutorial, onBack, onGone }: { 
   const [board, setBoard] = useState<Board | null>(null)
   const [messages, setMessages] = useState<ChatMessage[]>([])
   const [panelOpen, setPanelOpen] = useState(true)
+  const [voiceOpen, setVoiceOpen] = useState(false)
   const [shareOpen, setShareOpen] = useState(false)
   const [draft, setDraft] = useState('')
   const [busy, setBusy] = useState(false)
@@ -312,6 +315,9 @@ function Workspace({ role, boardId, sessions, autoTutorial, onBack, onGone }: { 
   const handle = useRef<CanvasHandle>(null)
   const history = useRef<HTMLDivElement>(null)
   const saveTimer = useRef<number | null>(null)
+  const saveInFlight = useRef<Promise<void> | null>(null)
+  const turnInFlight = useRef(false)
+  const voiceTurn = useRef<AbortController | null>(null)
   const pending = useRef<string | null>(null)
   const savedJson = useRef('')
   const lastSeen = useRef('')
@@ -335,18 +341,25 @@ function Workspace({ role, boardId, sessions, autoTutorial, onBack, onGone }: { 
 
   const flush = useCallback(async () => {
     if (saveTimer.current) { window.clearTimeout(saveTimer.current); saveTimer.current = null }
+    while (saveInFlight.current) await saveInFlight.current
     const json = pending.current
     if (json === null || json === savedJson.current) return
     pending.current = null
-    try { await api.patch(`${BASE}/${boardId}`, { content_json: json }); savedJson.current = json; setSaving('saved') } catch { pending.current = json }
+    saveInFlight.current = api.patch(`${BASE}/${boardId}`, { content_json: json })
+      .then(() => { savedJson.current = json; if (!pending.current) setSaving('saved') })
+      .catch(() => { pending.current ??= json })
+      .finally(() => { saveInFlight.current = null })
+    await saveInFlight.current
   }, [boardId])
   useEffect(() => () => { void flush() }, [flush])
+  useEffect(() => () => voiceTurn.current?.abort(), [])
 
   const shared = !!board?.shared
   const canWrite = liveCanWrite ?? board?.students_can_write ?? false
   // Teacher board: only the teacher who made and shared it (students never see the assistant there).
   // Student board: its owner while editable, and the session's teachers.
   const assistantAllowed = !!board?.can_chat
+  const voiceAllowed = assistantAllowed && !!(board?.can_edit || board?.mine || (shared && role === 'teacher'))
 
   /** The landing page shows a small picture of the board: redrawn a few seconds after the last change, and when leaving. */
   const uploadPreview = useCallback(async () => {
@@ -388,19 +401,19 @@ function Workspace({ role, boardId, sessions, autoTutorial, onBack, onGone }: { 
     } catch (err) { setError(errorMessage(err, tl("Impossibile aggiornare la condivisione."))) }
   }
 
-  async function send(content = draft, ids?: string[]) {
+  async function send(content = draft, ids?: string[], voice?: CanvasVoiceRequest) {
     const text = content.trim()
     const canvas = handle.current
-    if (!text || !canvas || busy || !assistantAllowed) return
-    setBusy(true); setError(''); setDraft('')
+    if (!text || !canvas || turnInFlight.current || !assistantAllowed) return false
+    const controller = voice ? new AbortController() : null
+    if (controller) voiceTurn.current = controller
+    turnInFlight.current = true
+    setBusy(true); setError('')
+    if (!voice) setDraft('')
     const userMessage: ChatMessage = { id: uuid(), role: 'user', content: text }
     setMessages(m => [...m, userMessage])
     try {
-      const snap = await canvas.snapshot()
-      if (ids?.length) {  // a request from an item's menu is about that item (or the selection it belongs to)
-        const alias = Object.fromEntries(Object.entries(snap.fromAlias).map(([a, real]) => [real, a]))
-        snap.selected = ids.map(id => alias[id]).filter(Boolean)
-      }
+      const snap = await canvas.snapshot({ includeImages: !voice || voice.mode === 'command', voice: !!voice, selection: ids })
       const before = JSON.parse(lastSeen.current || '{"type":"canvas_v1","items":[]}')
       const changes = diffDocs(before, snap.doc)
       // Where the user is working: what they selected, else what they just edited. New work is placed next to it.
@@ -409,7 +422,8 @@ function Workspace({ role, boardId, sessions, autoTutorial, onBack, onGone }: { 
       const { data } = await api.post<{ message: { id: string; content: string; ops?: AiOp[]; focus?: string[] } }>(`${BASE}/${boardId}/chat`, {
         request_id: userMessage.id, content: text, overview: snap.overview, images: snap.images, images_meta: snap.imagesMeta,
         items: snap.items, changes, selected: snap.selected.slice(0, 60), near: near.slice(0, 20), socratic,
-      }, { timeout: 190000 })
+        ...(voice ? { voice_mode: voice.mode, voice_context: voice.context, voice_intents: voice.intents, recording_id: voice.recordingId } : {}),
+      }, { timeout: 190000, signal: controller?.signal })
       let ops = unaliasOps(data.message.ops || [], snap.fromAlias)
       if (ops.some(o => o.on && o.kind === 'shape')) { setPhase(tl("Preciso le posizioni sull’immagine…")); ops = await refineOps(boardId, ops, snap.doc, text, data.message.content) }
       let note = ''
@@ -437,23 +451,38 @@ function Workspace({ role, boardId, sessions, autoTutorial, onBack, onGone }: { 
         const unsure = ops.find(o => o.kind !== 'illustration' && o.html && o.verified === false)
         if (unsure) note += `\n\n⚠️ ${tl("Il gioco non ha superato tutte le verifiche automatiche.")}${unsure.notes?.length ? ` ${tl("Da controllare:")} ${unsure.notes.join('; ')}` : ''}`
       }
+      controller?.signal.throwIfAborted()
       const { created, idMap } = ops.length ? canvas.applyOps(ops) : { created: [], idMap: {} as Record<string, string> }
       const named = (data.message.focus || []).map(f => idMap[f] || snap.fromAlias[f]).filter((f): f is string => !!f)
-      const focus = named.length ? named : created
-      if (focus.length) window.setTimeout(() => canvas.focusItems(focus), 60)
+      const moved = voice?.mode === 'command'
+        ? ops.flatMap(op => op.kind === 'update' && op.target ? [op.target] : op.kind === 'cluster' && op.target ? [op.target] : [])
+        : []
+      const focus = named.length ? named : [...created, ...new Set(moved)]
+      if (focus.length && (voice?.mode !== 'live' || !snap.doc.items.length)) {
+        window.setTimeout(() => handle.current?.focusItems(focus), 60)
+      }
       lastSeen.current = JSON.stringify(canvas.getDoc())
-      setMessages(m => [...m, { id: data.message.id, role: 'assistant', content: data.message.content + note, applied: ops.length, focus }])
+      setMessages(m => voice?.mode === 'live' && !ops.length ? m.filter(x => x.id !== userMessage.id)
+        : [...m, { id: data.message.id, role: 'assistant', content: data.message.content + note, applied: ops.length, focus }])
+      return { applied: ops.length, message: data.message.content + note, focus }
     } catch (err) {
-      setError(errorMessage(err, tl("La richiesta non è riuscita. Puoi riprovare.")))
-      setDraft(text)
       setMessages(m => m.filter(x => x.id !== userMessage.id))
-    } finally { setBusy(false); setPhase('') }
+      const message = errorMessage(err, tl("La richiesta non è riuscita. Puoi riprovare."))
+      if (voice) throw new Error(message)
+      setError(message)
+      setDraft(text)
+      return false
+    } finally {
+      turnInFlight.current = false
+      if (controller === voiceTurn.current) voiceTurn.current = null
+      setBusy(false); setPhase('')
+    }
   }
 
   /** «Chiedi su un'area»: the answer goes to the conversation, the flags (name + note, pinpointed) go on the board. */
   async function askArea(question: string, area: { crop: string; context: string }): Promise<AreaLabelResult[]> {
     const userMessage: ChatMessage = { id: uuid(), role: 'user', content: tl("Area selezionata · {0}", question) }
-    setPanelOpen(true); setError('')
+    setVoiceOpen(false); setPanelOpen(true); setError('')
     setMessages(m => [...m, userMessage])
     try {
       const { data } = await api.post<{ message: { id: string; content: string }; labels: AreaLabelResult[] }>(`${BASE}/${boardId}/ask-area`,
@@ -486,6 +515,7 @@ function Workspace({ role, boardId, sessions, autoTutorial, onBack, onGone }: { 
 
   function assist(prompt: string, ids: string[]) {
     if (!assistantAllowed) return
+    setVoiceOpen(false)
     setPanelOpen(true)
     if (ids.length) handle.current?.focusItems(ids)
     void send(prompt, ids)
@@ -532,10 +562,11 @@ function Workspace({ role, boardId, sessions, autoTutorial, onBack, onGone }: { 
     </span>}
     {!shared && <span className="flex w-5 shrink-0 items-center justify-center text-[var(--text-secondary)]" role="status" title={saving === 'saving' ? tl("Salvataggio…") : tl("Salvata")}>{saving === 'saving' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}</span>}
     {assistantAllowed && <ToolbarButton icon={<FileText />} label={tl("Report")} collapse title={tl("Racconto di chi ha fatto cosa, idee, necessità ed esiti dei quiz")} onClick={() => setReportOpen(true)} />}
-    {assistantAllowed && <Button type="button" tone="accent" surface={panelOpen ? 'soft' : 'solid'} aria-pressed={panelOpen} className="shrink-0" onClick={() => setPanelOpen(v => !v)}>
+    {voiceAllowed && <ToolbarButton icon={<Mic />} label={tl("Lavagna vocale")} active={voiceOpen} collapse onClick={() => { setVoiceOpen(open => !open); setPanelOpen(false) }} />}
+    {assistantAllowed && <Button type="button" tone="accent" surface={panelOpen ? 'soft' : 'solid'} aria-pressed={panelOpen} className="shrink-0" onClick={() => { setVoiceOpen(false); setPanelOpen(v => !v) }}>
       <Sparkles />{tl("Assistente")}
     </Button>}
-  </>, [assistantAllowed, board, canWrite, flush, onBack, panelOpen, role, saving, shareOpen, shared, sessions]) // eslint-disable-line react-hooks/exhaustive-deps
+  </>, [assistantAllowed, board, canWrite, flush, onBack, panelOpen, role, saving, shareOpen, shared, sessions, voiceAllowed, voiceOpen]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const cutout = useCallback(async (image: string) => {
     const { data } = await api.post<{ src: string; width: number; height: number }>(`${BASE}/${boardId}/cutout`, { image }, { timeout: 120000 })
@@ -549,7 +580,7 @@ function Workspace({ role, boardId, sessions, autoTutorial, onBack, onGone }: { 
 
   const leading = <ToolbarButton icon={<ChevronRight className="rotate-180" />} label={tl("Lavagne")} title={tl("Torna alle lavagne")} onClick={() => { void flush(); if (previewBase.current !== null) void uploadPreview(); onBack() }} />
 
-  const side = panelOpen && assistantAllowed ? <AssistantPanel label={tl("Assistente della lavagna")} className="w-[380px] max-w-[45vw] shrink-0">
+  const assistantSide = panelOpen && !voiceOpen && assistantAllowed ? <AssistantPanel label={tl("Assistente della lavagna")} className="w-[380px] max-w-[45vw] shrink-0">
     <AssistantHeader icon={<Sparkles />} title={tl("Assistente della lavagna")}
       subtitle={socratic ? tl("Ti guida con domande e schemi: la soluzione la trovi tu.") : tl("Vede tutta la lavagna, le immagini e le modifiche.")}
       actions={role === 'teacher' ? <Button type="button" tone="neutral" surface="soft" density="compact" className={socratic ? 'ds-selected' : ''} aria-pressed={socratic} title={tl("Il tutor non dà risultati: guida con domande, indizi e supporti visivi")} onClick={toggleSocratic}>{tl("Socratico")}</Button> : undefined}
@@ -576,11 +607,15 @@ function Workspace({ role, boardId, sessions, autoTutorial, onBack, onGone }: { 
         items={BRAINSTORM_ACTIONS.map(a => ({ key: a.key, label: a.label, onClick: () => void send(a.prompt) }))} />
     </AssistantComposer>
   </AssistantPanel> : null
+  const side = <>{assistantSide}{voiceAllowed && <CanvasVoicePanel boardId={boardId} title={board?.title || ''} shared={shared}
+    visible={voiceOpen} onClose={() => setVoiceOpen(false)} sessions={role === 'teacher' ? sessions : undefined} busy={busy} phase={phase}
+    getSelection={() => handle.current?.getSelection() || []}
+    onRun={(request, selection) => send(request.text, selection, request)} onFocus={ids => handle.current?.focusItems(ids)} />}</>
 
   if (!board) return <div className="flex h-full items-center justify-center text-sm text-slate-500"><Loader2 className="mr-2 h-4 w-4 animate-spin" />{error || tl("Apro la lavagna…")}</div>
 
   return <div className="flex h-full min-h-0 w-full bg-white">
-    <div className="relative min-w-0 flex-1">
+    <div data-tour="canvas-board" className="relative min-w-0 flex-1">
       <CollaborativeCanvas key={`${board.id}:${shared ? 'live' : 'private'}`} ref={handle} fill role={role} title={board.title}
         onTitleChange={board.mine ? t => void rename(t) : undefined} readOnly={!shared && !(board.can_edit ?? board.mine)} ownerCanWrite={board.can_edit ?? board.mine}
         {...(shared ? { sessionId: board.session_id!, canvasName: board.canvas_key! } : { initialContent: board.content_json })}

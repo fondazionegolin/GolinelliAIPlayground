@@ -1,6 +1,7 @@
 import aiosmtplib
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
+from email.mime.image import MIMEImage
 from typing import Optional
 import logging
 
@@ -53,6 +54,8 @@ class EmailService:
         subject: str,
         html_content: str,
         text_content: Optional[str] = None,
+        *,
+        inline_images: dict[str, bytes] | None = None,
     ) -> tuple[bool, Optional[str]]:
         """Send an email and say why it failed, in words an admin can act on."""
         if not self.password:
@@ -64,7 +67,18 @@ class EmailService:
         message["Subject"] = subject
         if text_content:
             message.attach(MIMEText(text_content, "plain", "utf-8"))
-        message.attach(MIMEText(html_content, "html", "utf-8"))
+        html_part = MIMEText(html_content, "html", "utf-8")
+        if inline_images:
+            related = MIMEMultipart("related")
+            related.attach(html_part)
+            for content_id, content in inline_images.items():
+                image = MIMEImage(content, _subtype="jpeg")
+                image.add_header("Content-ID", f"<{content_id}>")
+                image.add_header("Content-Disposition", "inline", filename="screenshot.jpg")
+                related.attach(image)
+            message.attach(related)
+        else:
+            message.attach(html_part)
         try:
             async with self._client() as smtp:
                 await self._authenticate(smtp)

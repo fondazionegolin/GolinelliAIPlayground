@@ -197,3 +197,81 @@ async def test_written_documents_survive_missing_routing_credentials(monkeypatch
 def test_attached_documents_note_names_no_kind():
     assert tool_router.named_written_kind("riassumi\nDocumenti allegati: a.pdf", ["document", "dispensa"]) is None
     assert tool_router.named_written_kind("trasforma la dispensa in un documento", ["document", "dispensa"]) == "document"
+
+
+# A chat that changed task: page first, then an unrelated document handed to the editor.
+PAGE_THEN_DOC = [{"type": "html_page", "detail": "v1 · Sistema solare"}, {"type": "document", "detail": "Regolamento gita · 1 messaggi fa"}]
+
+
+@pytest.mark.asyncio
+async def test_follow_up_edit_targets_the_newest_task_not_the_first(monkeypatch):
+    # The model is sure it is an edit but not of what: the newest work (the document) is meant, not the page.
+    _use(monkeypatch, _answers("edit", 0.9, "html_page", 0.4))
+    d = await tool_router.decide_tool("aggiungi una sezione sulle autorizzazioni", artifacts=PAGE_THEN_DOC)
+    assert (d["tool"], d["action"]) == ("document", "edit")
+
+
+@pytest.mark.asyncio
+async def test_the_noun_beats_the_model_guess_for_existing_artifacts(monkeypatch):
+    _use(monkeypatch, _answers("edit", 0.9, "html_page", 0.8))
+    d = await tool_router.decide_tool("modifica il documento: aggiungi le date", artifacts=PAGE_THEN_DOC)
+    assert (d["tool"], d["action"]) == ("document", "edit")
+
+
+@pytest.mark.asyncio
+async def test_named_missing_artifact_is_new_work_not_the_older_page(monkeypatch):
+    _use(monkeypatch, _answers("edit", 0.9, "quiz", 0.9))
+    d = await tool_router.decide_tool("modifica il quiz con domande più difficili", artifacts=[{"type": "html_page"}])
+    assert (d["tool"], d["action"]) == ("quiz", "create")
+
+
+@pytest.mark.asyncio
+async def test_questions_about_a_handed_off_section_stay_in_chat(monkeypatch):
+    _use(monkeypatch, _answers("ask_about", 0.9, "document", 0.9))
+    d = await tool_router.decide_tool("cosa c'è scritto nel documento?", artifacts=PAGE_THEN_DOC)
+    assert d["tool"] == "chat"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text", [
+    "Crea una tabella in Documenti con due colonne",
+    "Genera una tabella CSV in Documenti",
+    "Prepara un CSV con le spese della gita",
+    "Crea una tabella in Documenti\nDocumenti allegati: relazione.docx",
+    "Voglio una tabella con abstract e testo approfondito per descrivere un hackathon di sette giorni",
+    "Vorrei uno sheet con le colonne Abstract e Testo approfondito",
+    "Metti tutto in uno sheet con i dati già tabulati",
+    "Trasforma il documento in un foglio di calcolo",
+    "Voglio una tabella compilata, non un documento Word",
+])
+async def test_standalone_table_goes_to_spreadsheet_editor(monkeypatch, text):
+    _use(monkeypatch, _answers("create", 0.99, "document", 0.99))
+    decision = await tool_router.decide_tool(
+        text, allowed=["document", "spreadsheet", "dataset"], artifacts=[{"type": "document"}],
+    )
+    assert (decision["tool"], decision["action"]) == ("spreadsheet", "create")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text", [
+    "Scrivi un documento con una tabella riepilogativa",
+    "Crea una tabella riepilogativa in un documento Word",
+])
+async def test_written_document_can_include_a_table(monkeypatch, text):
+    _use(monkeypatch, _answers("create", 0.95, "document", 0.95))
+    decision = await tool_router.decide_tool(text)
+    assert decision["tool"] == "document"
+
+
+def test_spreadsheet_intent_respects_explanations_and_available_tools():
+    assert tool_router.fallback_tool_decision("Spiegami come creare una tabella", None, [])["tool"] == "chat"
+    assert tool_router.fallback_tool_decision("Non voglio una tabella", None, [])["tool"] == "chat"
+    assert tool_router.fallback_tool_decision("Vorrei uno sheet", ["document"], [])["tool"] == "chat"
+
+
+def test_focus_rule_only_for_multi_turn_chats():
+    from app.services.llm_service import FOCUS_RULE_MARKER, with_conversation_rules
+    one = with_conversation_rules("sys", [{"role": "user", "content": "ciao"}])
+    many = with_conversation_rules("sys", [{"role": "user", "content": "a"}, {"role": "assistant", "content": "b"}, {"role": "user", "content": "c"}])
+    assert FOCUS_RULE_MARKER not in one and FOCUS_RULE_MARKER in many
+    assert with_conversation_rules(many, [{"role": "user"}] * 3).count(FOCUS_RULE_MARKER) == 1

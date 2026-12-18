@@ -8,7 +8,7 @@
 @import url('https://fonts.googleapis.com/css2?family=Sofia+Sans+Semi+Condensed:wght@400;500;600;700;800;900&display=swap');
 @import url('https://fonts.googleapis.com/css2?family=Patrick+Hand&display=swap');
 @import url('https://fonts.googleapis.com/css2?family=Lexend:wght@300;400;500;600;700&display=swap');
-@import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Space+Mono:wght@400;700&family=Courier+Prime:wght@400;700&family=Victor+Mono:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500;600&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Space+Mono:wght@400;700&family=Courier+Prime:wght@400;700&family=Victor+Mono:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500;600&family=VT323&display=swap');
 
 @font-face {
   font-family: 'Bree 2';
@@ -1030,9 +1030,8 @@ html:not(#x) :is(.ui-search, .ds-field):has(:is(input, textarea):focus-visible) 
   --callout-ink: #1d4ed8;
   --callout-bg: #eff6ff;
   margin: 0.85rem 0;
-  padding: 0.6rem 1rem;
-  border-left: 4px solid var(--callout-ink);
-  border-radius: 0.5rem;
+  padding: 0.75rem 1rem;
+  border-radius: 0.75rem;
   background: var(--callout-bg);
 }
 :is(.ProseMirror, .rich-doc) [data-callout] > :first-child { margin-top: 0; }
@@ -1043,6 +1042,16 @@ html:not(#x) :is(.ui-search, .ds-field):has(:is(input, textarea):focus-visible) 
 :is(.ProseMirror, .rich-doc) [data-callout="definition"] { --callout-ink: #6d28d9; --callout-bg: #f5f3ff; }
 :is(.ProseMirror, .rich-doc) [data-callout="example"] { --callout-ink: #0f766e; --callout-bg: #f0fdfa; }
 :is(.ProseMirror, .rich-doc) [data-callout="exercise"] { --callout-ink: #be185d; --callout-bg: #fdf2f8; }
+/* Exercise prompt + its checked exercise (or Python cell) read as one block: coloured prompt on top, work area below. */
+.ProseMirror [data-callout="exercise"]:has(+ :is(.node-checkExercise, .node-pythonExercise)) {
+  margin-bottom: 0;
+  border-radius: 1rem 1rem 0 0;
+}
+.ProseMirror [data-callout="exercise"] + :is(.node-checkExercise, .node-pythonExercise) > :is(.check-exercise, .python-exercise) { margin-top: 0; }
+.ProseMirror [data-callout="exercise"] + :is(.node-checkExercise, .node-pythonExercise) > :is(.check-exercise, .python-exercise) > div {
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+}
 
 /* ── Code / agent blocks: Hasklig with programming ligatures ─────────────── */
 @layer utilities {
@@ -1365,3 +1374,9 @@ html, body { overflow-x: clip; }
 @supports not selector(::-webkit-scrollbar) {
   * { scrollbar-width: thin; scrollbar-color: var(--scrollbar-thumb) transparent; }
 }
+
+/* «Eserciziario Python»: outside the editor (thumbnails, static previews) an exercise shows only its starter code. */
+div[data-type="python-exercise"] > pre[data-part="solution"],
+div[data-type="python-exercise"] > pre[data-part="tests"] { display: none; }
+/* CodeMirror's default dotted focus outline reads as stray lines inside the page. */
+.python-exercise .cm-editor.cm-focused { outline: none; }

@@ -15,6 +15,7 @@ from typing import Any
 
 import httpx
 from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
@@ -98,6 +99,13 @@ SEED_OTHER: list[tuple[str, str, str, str, float | None, str]] = [
     ("openai", "gpt-4o-mini-transcribe", "GPT-4o mini Transcribe", "transcribe", None, "≈ $0.003 al minuto"),
     ("openai", "gpt-4o-transcribe", "GPT-4o Transcribe", "transcribe", None, "vedi listino"),
     ("openai", "whisper-1", "Whisper", "transcribe", None, "≈ $0.006 al minuto"),
+    ("openai", "gpt-live-transcribe", "GPT Live Transcribe", "transcribe", None, "≈ $0.017 al minuto"),
+    ("elevenlabs", "eleven_multilingual_v2", "Eleven Multilingual v2", "tts", None, "≈ $0.08 per 1.000 caratteri"),
+    ("elevenlabs", "eleven_v3", "Eleven v3", "tts", None, "≈ $0.08 per 1.000 caratteri"),
+    ("elevenlabs", "eleven_flash_v2_5", "Eleven Flash v2.5", "tts", None, "≈ $0.04 per 1.000 caratteri"),
+    ("elevenlabs", "eleven_turbo_v2_5", "Eleven Turbo v2.5", "tts", None, "≈ $0.04 per 1.000 caratteri"),
+    ("elevenlabs", "scribe_v2", "Scribe v2", "transcribe", None, "Tariffa di trascrizione Audio Lab"),
+    ("elevenlabs", "scribe_v3", "Scribe v3", "transcribe", None, "Tariffa di trascrizione Audio Lab"),
 ]
 # ── image generators: price per image and blind-test strength ────────────────
 # Elo of the Artificial Analysis text-to-image arena (AA-Image-T2I v2.1, read 2026-11-09). The platform compares every image
@@ -305,16 +313,32 @@ async def load_runtime_prices() -> None:
         logger.warning("Model catalogue could not be loaded", exc_info=True)
 
 
+async def sync_video_models(db: AsyncSession, live: list[dict]) -> None:
+    """Make compatible OpenRouter models manageable before the first full catalogue scan."""
+    if not live:
+        return
+    known = set(await db.scalars(select(AIModel.model_id).where(AIModel.provider == "openrouter")))
+    entries = [
+        {"provider": "openrouter", "model_id": item["id"], "display_name": item.get("name") or item["id"],
+         "kind": "video", "status": "available", "pricing_url": PRICING_URLS["openrouter"], "seen_in_api": True,
+         "acknowledged": False}
+        for item in live if item["id"] not in known
+    ]
+    if entries:
+        await db.execute(insert(AIModel).values(entries).on_conflict_do_nothing(constraint="uq_ai_models_provider_model"))
+        await db.commit()
+
+
 # ── discovery ─────────────────────────────────────────────────────────────────
 
 def _openai_kind(model_id: str) -> str | None:
     """Catalogue kind of an OpenAI model id, or None for models the platform has no use for."""
     if any(word in model_id for word in ("embedding", "moderation", "tts", "diarize", "codex", "search", "instruct")):
         return None
-    if "realtime" in model_id or model_id.startswith("gpt-live"):
-        return "realtime"
     if "transcribe" in model_id or model_id.startswith("whisper"):
         return "transcribe"
+    if "realtime" in model_id or model_id.startswith("gpt-live"):
+        return "realtime"
     if "image" in model_id or model_id.startswith("dall-e"):
         return "image"
     if model_id.startswith(OPENAI_CHAT_PREFIXES) and "audio" not in model_id:
@@ -439,7 +463,7 @@ async def run_scan(db: AsyncSession, trigger: str = "manual") -> dict[str, Any]:
 
     async with httpx.AsyncClient(timeout=25, follow_redirects=True) as client:
         for provider in PRICING_URLS:
-            if provider in {"gemini", "ollama"}:
+            if provider in {"gemini", "ollama", "elevenlabs", "runware"}:
                 continue  # manually priced catalogue entries; no pricing parser
             discovered = []
             # 1) discovery of released models
