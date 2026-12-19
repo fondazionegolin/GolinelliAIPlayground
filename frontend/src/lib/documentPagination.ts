@@ -165,7 +165,7 @@ function computeSpacers(view: EditorView, options: PaginationOptions): { spacers
     if (!dom?.getBoundingClientRect) return
     const rect = dom.getBoundingClientRect()
     const tag = dom.tagName?.toLowerCase() || ''
-    const keepTogether = ['table', 'pre', 'blockquote', 'figure', 'hr'].includes(tag) || Boolean(dom.querySelector('table, pre, .katex-display'))
+    const keepTogether = ['table', 'pre', 'blockquote', 'figure', 'hr'].includes(tag) || Boolean(dom.querySelector('table, pre, .katex-display, img[data-layout="side"]'))
     // An exercise prompt and the exercise right after it are drawn as one block: no grid gap between them,
     // and the prompt moves to the next page with its exercise (like a heading).
     const exercise = (element: Element | null | undefined) => Boolean(element?.matches?.('.node-checkExercise, .node-pythonExercise'))
@@ -303,6 +303,44 @@ function computeSpacers(view: EditorView, options: PaginationOptions): { spacers
   return { spacers, pageCount: page + 1 }
 }
 
+/** The element that scrolls the editor: the nearest scrollable ancestor, else the page. */
+function scrollerOf(element: HTMLElement): HTMLElement {
+  for (let node = element.parentElement; node; node = node.parentElement) {
+    const overflow = getComputedStyle(node).overflowY
+    if ((overflow === 'auto' || overflow === 'scroll' || overflow === 'overlay') && node.scrollHeight > node.clientHeight) return node
+  }
+  return (globalThis.document.scrollingElement as HTMLElement | null) ?? globalThis.document.documentElement
+}
+
+/**
+ * A relayout removes every widget, measures and puts them back. While the sheet is collapsed the browser's
+ * scroll anchoring picks content that then moves by thousands of px, and the reader is thrown pages away
+ * (e.g. after checking an exercise). Keep the first visible block where it was on screen instead.
+ */
+function holdScroll(view: EditorView): () => void {
+  const root = view.dom as HTMLElement
+  const scroller = scrollerOf(root)
+  const pageScroller = scroller === globalThis.document.scrollingElement || scroller === globalThis.document.documentElement
+  const visibleTop = pageScroller ? 0 : scroller.getBoundingClientRect().top
+  let anchor: Element | null = null
+  for (const child of Array.from(root.children)) {
+    if (child.classList.contains('ProseMirror-widget')) continue
+    if (child.getBoundingClientRect().bottom > visibleTop) { anchor = child; break }
+  }
+  if (!anchor) return () => undefined
+  const before = anchor.getBoundingClientRect().top
+  const scrollTop = scroller.scrollTop
+  const previousAnchoring = root.style.overflowAnchor
+  root.style.overflowAnchor = 'none'
+  return () => {
+    root.style.overflowAnchor = previousAnchoring
+    if (!anchor?.isConnected) { scroller.scrollTop = scrollTop; return }
+    scroller.scrollTop = scrollTop
+    const delta = anchor.getBoundingClientRect().top - before
+    if (Math.abs(delta) > 0.5) scroller.scrollTop += delta
+  }
+}
+
 /** After rendering: move every widget so the content after it starts exactly on its target. */
 function verifySpacers(view: EditorView): number {
   const root = view.dom as HTMLElement
@@ -366,6 +404,7 @@ export const DocumentPagination = Extension.create<{ getOptions: () => Paginatio
             const options = getOptions()
             if (view.isDestroyed || !options) return
             applying = true
+            const restoreScroll = holdScroll(view)
             try {
               view.dispatch(view.state.tr.setMeta(paginationPluginKey, DecorationSet.empty).setMeta('addToHistory', false))
               const { spacers, pageCount } = computeSpacers(view, options)
@@ -377,6 +416,7 @@ export const DocumentPagination = Extension.create<{ getOptions: () => Paginatio
                 options.onPageCountChange?.(pageCount)
               }
             } finally {
+              restoreScroll()
               applying = false
             }
           }

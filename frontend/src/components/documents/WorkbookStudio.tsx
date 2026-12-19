@@ -213,6 +213,11 @@ export default function WorkbookStudio({ onClose, onCreate, onBlank }: Props) {
                         onChange={(lesson) => setBrief({ ...brief, lesson })}
                         options={[{ value: 'breve', label: tl("Brevi") }, { value: 'completa', label: tl("Complete") }]} />
                     </Field>
+                    <Field label={tl("Immagini")}>
+                      <SegmentedControl<'no' | 'si'> label={tl("Illustrazioni generate dall'AI")} value={brief.images ? 'si' : 'no'}
+                        onChange={(value) => setBrief({ ...brief, images: value === 'si' })}
+                        options={[{ value: 'no', label: tl("No") }, { value: 'si', label: tl("Sì, dove servono") }]} />
+                    </Field>
                   </div>
                 </div>
               </Panel>
@@ -239,6 +244,7 @@ export default function WorkbookStudio({ onClose, onCreate, onBlank }: Props) {
                   <Summary label={tl("Esercizi")} value={plannedExercises ? tl("{0} + verifica finale per capitolo", plannedExercises) : tl("{0} per capitolo + verifica", brief.exercises)} />
                   <Summary label={tl("Lezioni")} value={brief.lesson === 'breve' ? tl("Brevi, un esempio") : tl("Complete, con esempi svolti")} />
                   <Summary label={tl("Tipi")} value={kindsLabel} />
+                  <Summary label={tl("Immagini")} value={brief.images ? tl("1-2 per capitolo, con i tuoi crediti") : tl("Nessuna (mappe sempre possibili)")} />
                 </dl>
                 <ol className="mt-5 space-y-2 text-xs text-[var(--text-secondary)]">
                   {[tl("L'AI propone capitoli, lezioni ed esercizi"), tl("Li rivedi e modifichi come vuoi"), tl("L'AI scrive l'eserciziario: ogni esercizio si corregge da solo")].map((text, index) => (

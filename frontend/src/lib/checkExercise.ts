@@ -7,6 +7,7 @@
  */
 import { Chess } from 'chess.js'
 import { fieldIssue, type AnswerField } from '@/lib/mathExpr'
+import { BASE_LABEL, isLonLat, isMapBase, type LonLat, type MapDrawing } from '@/lib/geoMap'
 
 export type Point = [number, number]
 
@@ -67,18 +68,34 @@ export interface SudokuSpec { kind: 'sudoku'; size?: 4 | 6 | 9; clues?: number; 
 export interface ClozeSpec { kind: 'cloze'; text: string; bank?: boolean; distractors?: string[]; hint?: string; explain?: string }
 export interface HangmanSpec { kind: 'hangman'; word: string; clue?: string; lives?: number; hint?: string; explain?: string }
 
-export type CheckSpec = AnswerSpec | ChoiceSpec | OrderSpec | BoardSpec | CrosswordSpec | ChessSpec | SudokuSpec | ClozeSpec | HangmanSpec
+/**
+ * Map exercise on the vector maps (`lib/geoMap`): «find» = click the named areas in turn, «name» = write the names of the
+ * numbered areas, «place» = click where each place is (within `tolerance` km). Everything a map shows can be drawn too.
+ */
+export interface MapSpec extends MapDrawing {
+  kind: 'map'
+  mode: 'find' | 'name' | 'place'
+  /** find / name: regions, provinces or countries («a|b» accepts either name when typed). */
+  targets?: string[]
+  /** place: the places to click, with their real position [longitude, latitude]. */
+  places?: { name: string; at: LonLat }[]
+  tolerance?: number
+  hint?: string
+  explain?: string
+}
+
+export type CheckSpec = AnswerSpec | ChoiceSpec | OrderSpec | BoardSpec | CrosswordSpec | ChessSpec | SudokuSpec | ClozeSpec | HangmanSpec | MapSpec
 export type CheckKind = CheckSpec['kind']
 
 export const KIND_LABEL: Record<CheckKind, string> = {
   answer: 'Risposta', choice: 'Scelta', order: 'Ordina', graph: 'Grafico', geometry: 'Geometria',
-  crossword: 'Cruciverba', chess: 'Scacchi', sudoku: 'Sudoku', cloze: 'Completa', hangman: 'Impiccato',
+  crossword: 'Cruciverba', chess: 'Scacchi', sudoku: 'Sudoku', cloze: 'Completa', hangman: 'Impiccato', map: 'Mappa',
 }
 
 /** Ink of the kind label (exercise header, workbook studio chips): readable on the light grey exercise block. */
 export const KIND_COLOR_HEX: Record<CheckKind, string> = {
   answer: '#1d4ed8', choice: '#6d28d9', order: '#b45309', graph: '#0369a1', geometry: '#0f766e', crossword: '#be123c',
-  chess: '#334155', sudoku: '#4338ca', cloze: '#047857', hangman: '#c2410c',
+  chess: '#334155', sudoku: '#4338ca', cloze: '#047857', hangman: '#c2410c', map: '#0e7490',
 }
 
 /* ── Cloze (fill the gaps) ─────────────────────────────────────────────────────────────────── */
@@ -412,6 +429,17 @@ export function specIssues(spec: CheckSpec | null): string[] {
     case 'hangman':
       if (Array.from(spec.word || '').filter(c => /\p{L}/u.test(c)).length < 3) issues.push('la parola deve avere almeno tre lettere')
       break
+    case 'map':
+      // Names the map does not know are found by the map itself (its data loads lazily).
+      if (!isMapBase(spec.base)) issues.push(`mappa di base sconosciuta (usa ${Object.keys(BASE_LABEL).join(', ')})`)
+      if (!['find', 'name', 'place'].includes(spec.mode)) issues.push('modalità non valida (find, name o place)')
+      if (spec.mode === 'place') {
+        if (!spec.places?.length) issues.push('nessun luogo da collocare')
+        if ((spec.places || []).some(place => !place?.name || !isLonLat(place.at))) issues.push('ogni luogo vuole nome e coordinate [longitudine, latitudine]')
+      } else if (!spec.targets?.length) {
+        issues.push('nessuna area da trovare o nominare')
+      }
+      break
   }
   return issues
 }
@@ -472,6 +500,11 @@ export const CHECK_TEMPLATES: Record<CheckKind, { label: string; hint: string; h
     html: task('Esercizio · Indovina la parola', 'Scegli le lettere una alla volta: hai sei errori a disposizione.')
       + block({ kind: 'hangman', word: 'fotosintesi', clue: 'Processo con cui le piante producono zuccheri grazie alla luce' }),
   },
+  map: {
+    label: 'Mappa', hint: 'Trova regioni e paesi, colloca città',
+    html: task('Esercizio · Le regioni del Nord', 'Trova sulla carta le regioni indicate: clicca ognuna quando te la chiede.')
+      + block({ kind: 'map', base: 'italy', mode: 'find', targets: ['Lombardia', 'Veneto', 'Piemonte', 'Emilia-Romagna'], hint: 'Il Po attraversa tutte e quattro.' }),
+  },
   sudoku: {
     label: 'Sudoku', hint: '4×4, 6×6 o 9×9',
     html: task('Esercizio · Sudoku 6×6', 'Ogni riga, colonna e riquadro contiene i numeri da 1 a 6 una sola volta.')
@@ -516,5 +549,8 @@ export function describeSolution(spec: CheckSpec): string[] {
     case 'sudoku': return ['Qualsiasi completamento che rispetti le regole']
     case 'cloze': return [parseCloze(spec.text).gaps.map(answers => answers.join(' / ')).join(', ')]
     case 'hangman': return [spec.word]
+    case 'map': return spec.mode === 'place'
+      ? [(spec.places || []).map(place => `${place.name} (${place.at?.[1]?.toFixed?.(2)}° N, ${place.at?.[0]?.toFixed?.(2)}° E)`).join(', ')]
+      : [(spec.targets || []).map((name, i) => (spec.mode === 'name' ? `${i + 1}. ${name.split('|')[0]}` : name.split('|')[0])).join(', ')]
   }
 }

@@ -12,8 +12,10 @@ import { requestPaginationRelayout } from '@/lib/documentPagination'
 import { checkField, compileFunction, inferAnswerType, inputToTex, parseMath, sameFunction, type AnswerField, type FieldCheck } from '@/lib/mathExpr'
 import {
   KIND_COLOR_HEX, KIND_LABEL, checkGap, hangmanLetter, hangmanMissing, parseCloze, shuffled, hashString, chessAlternatives, crosswordSolution, describeSolution, layoutCrossword, makeSudoku, orderStart, parseSpec, specIssues, sudokuErrors, uci,
-  type BoardSpec, type CheckSpec, type ChessSpec, type ChoiceSpec, type ClozeSpec, type HangmanSpec, type CrosswordSpec, type OrderSpec, type Point, type SudokuSpec,
+  type BoardSpec, type CheckSpec, type ChessSpec, type ChoiceSpec, type ClozeSpec, type HangmanSpec, type CrosswordSpec, type MapSpec, type OrderSpec, type Point, type SudokuSpec,
 } from '@/lib/checkExercise'
+import { GeoMap, type MapMarker } from '@/components/documents/GeoMap'
+import { defaultTolerance, distanceKm, findFeature, foldName, nameMatches, unknownNames, type GeoFeature, type LonLat } from '@/lib/geoMap'
 import { tl } from '@/i18n/tl'
 
 /* ── The TipTap node ────────────────────────────────────────────────────────────────────────────
@@ -111,7 +113,7 @@ function CheckExerciseView({ node, updateAttributes, editor }: NodeViewProps) {
 
   const hint = spec && 'hint' in spec ? spec.hint : undefined
   const explain = spec && 'explain' in spec ? spec.explain : undefined
-  const selfReporting = spec?.kind === 'chess' || spec?.kind === 'hangman'
+  const selfReporting = spec?.kind === 'chess' || spec?.kind === 'hangman' || (spec?.kind === 'map' && spec.mode !== 'name')
 
   return (
     <NodeViewWrapper ref={wrapper} className="check-exercise not-prose my-4" contentEditable={false} data-kind={spec?.kind}>
@@ -186,6 +188,7 @@ function KindView({ spec, ...props }: { spec: CheckSpec } & Omit<KindProps<Check
     case 'sudoku': return <SudokuView spec={spec} {...props} />
     case 'cloze': return <ClozeView spec={spec} {...props} />
     case 'hangman': return <HangmanView spec={spec} {...props} />
+    case 'map': return <MapExerciseView spec={spec} {...props} />
   }
 }
 
@@ -892,6 +895,128 @@ const tidyWord = (value: string) => value.trim().toLowerCase()
 /* ── Hangman ─────────────────────────────────────────────────────────────────────────────────── */
 
 const ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('')
+
+/* ── Map: find the areas, name the numbered ones, place the cities ──────────────────────────────── */
+
+const FOUND = '#6ee7b7'
+const MISSED = '#fda4af'
+const ASKED = '#fde68a'
+
+function MapExerciseView({ spec, register, report, reveal }: KindProps<MapSpec>) {
+  const [features, setFeatures] = useState<GeoFeature[] | null>(null)
+  const onReady = useCallback((loaded: GeoFeature[]) => setFeatures(loaded), [])
+  const mode = spec.mode
+  const targets = useMemo(() => (spec.targets || []).filter(Boolean), [spec.targets])
+  const places = useMemo(() => (spec.places || []).filter(place => place?.name && Array.isArray(place.at)), [spec.places])
+  const total = mode === 'place' ? places.length : targets.length
+  const [step, setStep] = useState(0)
+  const [found, setFound] = useState<string[]>([])
+  const [wrong, setWrong] = useState<string | null>(null)
+  const [markers, setMarkers] = useState<MapMarker[]>([])
+  const [values, setValues] = useState<string[]>(() => targets.map(() => ''))
+  const [results, setResults] = useState<boolean[] | null>(null)
+  const latest = useRef(values)
+  latest.current = values
+  const done = mode !== 'name' && step >= total
+  const tolerance = spec.tolerance && spec.tolerance > 0 ? spec.tolerance : defaultTolerance(spec.base)
+  const unknown = useMemo(() => (features ? unknownNames(spec, features, mode === 'place' ? [] : targets) : []), [features, spec, mode, targets])
+
+  useEffect(() => {
+    if (mode !== 'name') return
+    register(() => {
+      if (!features) return { ok: false, message: tl('La mappa non è ancora pronta.') }
+      const checks = targets.map((expected, i) => nameMatches(features, expected, latest.current[i] || ''))
+      setResults(checks)
+      const right = checks.filter(Boolean).length
+      return right === checks.length ? { ok: true } : { ok: false, message: tl('Giuste: {0} su {1}.', right, checks.length) }
+    })
+  }, [mode, register, targets, features])
+
+  const reset = () => { setStep(0); setFound([]); setWrong(null); setMarkers([]); setValues(targets.map(() => '')); setResults(null) }
+
+  const clickFeature = (item: GeoFeature) => {
+    if (mode !== 'find' || done || !features) return
+    const expected = targets[step]
+    const target = findFeature(features, expected.split('|')[0])
+    if (target === item) {
+      const next = step + 1
+      setFound(list => [...list, item.name]); setWrong(null); setStep(next)
+      report(next >= total ? { ok: true, message: tl('{0}: esatto! Le hai trovate tutte.', item.name) } : { ok: true, message: tl('{0}: giusto, continua.', item.name) })
+    } else {
+      setWrong(item.name)
+      report({ ok: false, message: tl('Questa è {0}: riprova.', item.name) })
+    }
+  }
+
+  const clickMap = (at: LonLat) => {
+    if (mode !== 'place' || done) return
+    const place = places[step]
+    const km = Math.round(distanceKm(at, place.at))
+    if (km <= tolerance) {
+      const next = step + 1
+      setMarkers(list => [...list.filter(m => m.tone !== 'wrong'), { at: place.at, label: place.name, tone: 'right' }]); setStep(next)
+      report(next >= total ? { ok: true, message: tl('{0}: esatto! Li hai collocati tutti.', place.name) } : { ok: true, message: tl('{0}: giusto, continua.', place.name) })
+    } else {
+      setMarkers(list => [...list.filter(m => m.tone !== 'wrong'), { at, tone: 'wrong' }])
+      report({ ok: false, message: tl('Sei a circa {0} km da {1}: riprova.', km, place.name) })
+    }
+  }
+
+  const fillOf = (item: GeoFeature): string | undefined => {
+    if (mode === 'find') {
+      if (found.includes(item.name)) return FOUND
+      if (reveal && targets.some(name => findFeature(features || [], name.split('|')[0]) === item)) return ASKED
+      if (wrong === item.name) return MISSED
+      return undefined
+    }
+    if (mode === 'name') {
+      const index = targets.findIndex(name => findFeature(features || [], name.split('|')[0]) === item)
+      if (index < 0) return undefined
+      return results ? (results[index] ? FOUND : MISSED) : ASKED
+    }
+    return undefined
+  }
+
+  const numbers = mode === 'name' ? targets.map((name, i) => ({ name: name.split('|')[0], n: i + 1 })) : undefined
+  const shownMarkers = reveal && mode === 'place'
+    ? [...markers, ...places.map(place => ({ at: place.at as LonLat, label: place.name, tone: 'neutral' as const }))]
+    : markers
+  const prompt = mode === 'find'
+    ? (done ? tl('Fatto: le hai trovate tutte.') : tl('Trova sulla carta: {0}', targets[step]?.split('|')[0] ?? ''))
+    : mode === 'place'
+      ? (done ? tl('Fatto: li hai collocati tutti.') : tl('Clicca dove si trova: {0}', places[step]?.name ?? ''))
+      : tl('Scrivi il nome di ogni area numerata.')
+
+  return (
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center gap-2 text-sm">
+        <span className="font-semibold text-slate-900">{prompt}</span>
+        {mode !== 'name' && total > 0 && <span className="text-xs text-slate-600">{Math.min(step, total)} / {total}</span>}
+        {(step > 0 || markers.length > 0 || results) && <button type="button" className={`${SECONDARY_BUTTON} ml-auto`} onClick={reset}>{tl('Ricomincia')}</button>}
+      </div>
+      {unknown.length > 0 && <p className="text-xs font-semibold text-rose-600">{tl('Luoghi non trovati sulla mappa: {0}', unknown.join(', '))}</p>}
+      <div className="overflow-hidden rounded-xl bg-white p-1 shadow-sm">
+        <GeoMap drawing={spec} onReady={onReady} fillOf={fillOf} numbers={numbers} markers={shownMarkers}
+          onFeatureClick={mode === 'find' && !done ? clickFeature : undefined} onMapClick={mode === 'place' && !done ? clickMap : undefined}
+          showLabels={mode !== 'name'} />
+      </div>
+      {mode === 'name' && (
+        <div className="grid gap-2 sm:grid-cols-2">
+          {targets.map((expected, i) => (
+            <label key={`${expected}-${i}`} className="flex items-center gap-2 text-sm text-slate-900">
+              <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-slate-900 text-xs font-bold text-white">{i + 1}</span>
+              <input value={values[i] ?? ''} data-field-appearance="plain" aria-label={tl('Area {0}', i + 1)}
+                onChange={(event) => { const next = [...values]; next[i] = event.target.value; setValues(next); setResults(null) }}
+                className={`${FIELD} min-w-0 flex-1`} />
+              {results && <Mark ok={results[i]} />}
+              {reveal && <span className="text-xs text-emerald-700">{foldName(expected) ? expected.split('|')[0] : ''}</span>}
+            </label>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
 
 function HangmanView({ spec, report, reveal }: KindProps<HangmanSpec>) {
   const word = (spec.word || '').trim()

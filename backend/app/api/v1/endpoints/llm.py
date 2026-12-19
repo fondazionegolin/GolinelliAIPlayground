@@ -3166,6 +3166,14 @@ async def generate_document_stream(
     title_hint = str(request.get("title") or (plan or {}).get("title") or "")[:160]
     outline_provider, outline_model = model_roles.pair_for("documents.outline")
     writer_provider, writer_model = model_roles.pair_for("documents.writer")
+    image_provider, image_model = model_roles.pair_for("image.generation")
+    # Illustrations: the studio option, or a free brief that asks for pictures. Each one is billed like a slide image.
+    want_images = bool(workbook_brief.get("images")) if workbook_brief else document_assist.wants_images(f"{title_hint}\n{brief}")
+    if want_images and not await credit_service.check_availability(db, teacher.tenant_id, 0.05, teacher.id, None, None, None):
+        want_images = False
+
+    async def make_image(prompt: str, size: str = "1024x1024") -> str:
+        return await llm_service.generate_image(prompt, size=size, provider=image_model)
 
     async def stream():
         usage = document_assist.WriteResult(html="", words=0)
@@ -3175,6 +3183,7 @@ async def generate_document_stream(
                 outline_provider=outline_provider, outline_model=outline_model,
                 provider=writer_provider, model=writer_model, usage=usage,
                 plan=plan, lesson=(workbook_brief or {}).get("lesson") or "completa",
+                images=want_images, make_image=make_image if want_images else None,
             ):
                 yield json.dumps(event, ensure_ascii=False) + "\n"
         except Exception as exc:  # the client keeps what already arrived
@@ -3196,6 +3205,14 @@ async def generate_document_stream(
                         "prompt_tokens": prompt_tokens, "completion_tokens": completion_tokens,
                         "total_tokens": prompt_tokens + completion_tokens,
                     }, provider=provider, model=model),
+                    teacher.id, None, None, None, context="document_generate",
+                )
+            if usage.images:
+                cost = credit_service.calculate_cost_for_model(image_provider, image_model, 0, 0, image_count=usage.images)
+                await safe_track_usage(
+                    db, teacher.tenant_id, image_provider, image_model, cost,
+                    enrich_usage_with_environmental_impact({"type": "document_image", "image_count": usage.images},
+                                                           provider=image_provider, model=image_model),
                     teacher.id, None, None, None, context="document_generate",
                 )
 

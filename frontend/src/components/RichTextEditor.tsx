@@ -27,6 +27,15 @@ const ImportedImage = Image.extend({
         default: null,
         parseHTML: element => element.getAttribute('height') || parseInt(element.style.height, 10) || null,
       },
+      // Generated illustrations: «wide» spans the text column, «side» floats right in the paragraph it illustrates.
+      layout: {
+        default: null,
+        parseHTML: element => {
+          const value = element.getAttribute('data-layout')
+          return value === 'wide' || value === 'side' ? value : null
+        },
+        renderHTML: attributes => (attributes.layout ? { 'data-layout': attributes.layout } : {}),
+      },
     }
   },
 })
@@ -207,6 +216,7 @@ import 'katex/dist/katex.min.css'
 import { tl } from '@/i18n/tl'
 import { DocPythonProvider, PythonExercise } from '@/components/documents/PythonExerciseNode'
 import { CheckExercise } from '@/components/documents/CheckExerciseNode'
+import { DocMap } from '@/components/documents/DocMapNode'
 
 interface RichTextEditorProps {
   content: string
@@ -340,6 +350,7 @@ export function RichTextEditor({
       PersistentSelectionHighlight,
       PythonExercise,
       CheckExercise,
+      DocMap,
       ...(hasPagination ? [DocumentPagination.configure({ getOptions: () => paginationRef.current ?? null })] : []),
     ],
     content: content,

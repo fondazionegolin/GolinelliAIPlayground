@@ -1187,6 +1187,92 @@ html:not(#x) :is(.ui-search, .ds-field):has(:is(input, textarea):focus-visible) 
 .document-sheet .ProseMirror h3 { font-size: 14pt; }
 .document-sheet .ProseMirror :is(h4, h5, h6) { font-size: 12pt; }
 
+/* Generated illustrations (Document Builder / Eserciziario): «wide» spans the text column with a small italic caption under it,
+   «side» floats right inside the paragraph it illustrates, which grows to hold it (the pagination keeps that paragraph whole). */
+:is(.ProseMirror, .rich-doc) img[data-layout="wide"] {
+  display: block;
+  width: 100% !important;
+  height: auto !important;
+  margin: 0 auto;
+  border-radius: 0.75rem;
+}
+/* (a grid spacer of the pagination may sit between the picture and its caption) */
+:is(.ProseMirror, .rich-doc) p:has(> img[data-layout="wide"]) + p:has(> em:only-child),
+.ProseMirror p:has(> img[data-layout="wide"]) + .document-grid-spacer + p:has(> em:only-child) {
+  color: #64748b;
+  font-size: 0.875em;
+  text-align: center;
+}
+/* ProseMirror wraps an image alone in its paragraph with separators and a trailing <br> (forced inline): around a block picture
+   they would open empty rows, so the paragraph keeps no line height of its own. */
+:is(.ProseMirror, .rich-doc) p:has(> img[data-layout="wide"]),
+.document-sheet .ProseMirror > p:has(> img[data-layout="wide"]) { line-height: 0 !important; font-size: 0; }
+:is(.ProseMirror, .rich-doc) p:has(> img[data-layout="side"]) { display: flow-root; }
+:is(.ProseMirror, .rich-doc) img[data-layout="side"] {
+  float: right;
+  width: 42% !important;
+  height: auto !important;
+  margin: 0.25rem 0 0.75rem 1.5rem;
+  border-radius: 0.75rem;
+}
+.document-sheet .ProseMirror > p:has(> img[data-layout="wide"]):is(:has(+ p > em:only-child), :has(+ .document-grid-spacer + p > em:only-child)) {
+  margin-bottom: 0 !important;
+}
+
+/* Eserciziario typography (a sheet that holds checked exercises, Python cells or maps), still on the baseline grid:
+   chapters open two rows down under a hairline with a short accent bar, an italic lead paragraph in a softer ink, section
+   headings («Esercizi», «Verifica delle competenze») followed by a rule that runs to the margin. Decorations are drawn in the
+   rows the headings already take, so nothing leaves the grid. */
+.document-sheet .ProseMirror:has(.node-checkExercise, .node-pythonExercise, .node-docMap) { color: #1f2937; }
+.document-sheet .ProseMirror:has(.node-checkExercise, .node-pythonExercise, .node-docMap) strong { color: #0f172a; }
+.document-sheet .ProseMirror:has(.node-checkExercise, .node-pythonExercise, .node-docMap) > h1 { color: #0f172a; }
+.document-sheet .ProseMirror:has(.node-checkExercise, .node-pythonExercise, .node-docMap) > h1 + p:has(> em:only-child) {
+  color: #64748b;
+  margin-bottom: calc(var(--doc-row) * 2);
+}
+.document-sheet .ProseMirror:has(.node-checkExercise, .node-pythonExercise, .node-docMap) > h2 {
+  position: relative;
+  padding-top: var(--doc-row);
+  color: #0f172a;
+}
+.document-sheet .ProseMirror:has(.node-checkExercise, .node-pythonExercise, .node-docMap) > h2:not(:first-child) { margin-top: calc(var(--doc-row) * 2); }
+.document-sheet .ProseMirror:has(.node-checkExercise, .node-pythonExercise, .node-docMap) > h2::before {
+  content: '';
+  position: absolute;
+  top: calc(var(--doc-row) / 2);
+  left: 0;
+  right: 0;
+  height: 1px;
+  background: #e2e8f0;
+}
+.document-sheet .ProseMirror:has(.node-checkExercise, .node-pythonExercise, .node-docMap) > h2::after {
+  content: '';
+  position: absolute;
+  top: calc(var(--doc-row) / 2 - 1px);
+  left: 0;
+  width: 3rem;
+  height: 3px;
+  border-radius: 2px;
+  background: #be185d;
+}
+.document-sheet .ProseMirror:has(.node-checkExercise, .node-pythonExercise, .node-docMap) > h2 + p:has(> em:only-child) { color: #475569; }
+.document-sheet .ProseMirror:has(.node-checkExercise, .node-pythonExercise, .node-docMap) > h3 {
+  overflow: hidden;
+  margin-top: var(--doc-row);
+  color: #be185d;
+  font-size: 13pt;
+}
+/* The rule fills what is left of the heading's last line (no flex: marks inside the heading keep their spaces). */
+.document-sheet .ProseMirror:has(.node-checkExercise, .node-pythonExercise, .node-docMap) > h3::after {
+  content: '';
+  display: inline-block;
+  width: 100%;
+  height: 1px;
+  margin: 0 -100% 0 0.75rem;
+  vertical-align: middle;
+  background: #f1d5e3;
+}
+
 /* Pagination widgets (lib/documentPagination). Between blocks: a block; inside a paragraph that continues on the
    next page: a full-width inline-block line, so the last line of the page stays justified and hyphenated. The
    block after a widget drops its "space before" (Word does the same at the top of a page). */

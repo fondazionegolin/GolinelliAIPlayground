@@ -18,6 +18,8 @@ export interface WorkbookBrief {
   /** Empty = the AI picks the kinds. */
   kinds: PlanKind[]
   lesson: 'breve' | 'completa'
+  /** AI illustrations in the chapters (billed per image). Maps need no option: they are drawn from data. */
+  images: boolean
   source_text: string
 }
 
@@ -26,10 +28,10 @@ export interface PlanChapter { id: string; title: string; lesson: string[]; exer
 export interface WorkbookPlan { title: string; subtitle: string; chapters: PlanChapter[] }
 
 export const EMPTY_WORKBOOK_BRIEF: WorkbookBrief = {
-  topic: '', audience: '', chapters: 4, exercises: 4, kinds: [], lesson: 'completa', source_text: '',
+  topic: '', audience: '', chapters: 4, exercises: 4, kinds: [], lesson: 'completa', images: false, source_text: '',
 }
 
-export const PLAN_KINDS: PlanKind[] = ['answer', 'choice', 'order', 'graph', 'geometry', 'cloze', 'crossword', 'hangman', 'chess', 'sudoku', 'python']
+export const PLAN_KINDS: PlanKind[] = ['answer', 'choice', 'order', 'graph', 'geometry', 'map', 'cloze', 'crossword', 'hangman', 'chess', 'sudoku', 'python']
 
 export const planKindLabel = (kind: PlanKind) => (kind === 'python' ? 'Python' : KIND_LABEL[kind])
 export const planKindColor = (kind: PlanKind) => (kind === 'python' ? '#0f766e' : KIND_COLOR_HEX[kind])

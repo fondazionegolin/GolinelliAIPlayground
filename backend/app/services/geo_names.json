@@ -1,0 +1,1695 @@
+{
+"world": [
+[
+"Zimbabwe",
+"ZW"
+],
+[
+"Zambia",
+"ZM"
+],
+[
+"Yemen",
+"YE"
+],
+[
+"Vietnam",
+"VN"
+],
+[
+"Venezuela",
+"VE"
+],
+[
+"Città del Vaticano",
+"Vaticano",
+"Stato della Città del Vaticano",
+"Holy See (Vatican City State)",
+"Vatican",
+"VA"
+],
+[
+"Vanuatu",
+"VU"
+],
+[
+"Uzbekistan",
+"UZ"
+],
+[
+"Uruguay",
+"UY"
+],
+[
+"Stati Federati di Micronesia",
+"Micronesia, Federated States of",
+"Micronesia",
+"FM"
+],
+[
+"Isole Marshall",
+"Marshall Islands",
+"Marshall Is.",
+"MH"
+],
+[
+"Isole Marianne Settentrionali",
+"Northern Mariana Islands",
+"N. Mariana Is.",
+"MP"
+],
+[
+"Isole Vergini Americane",
+"Virgin Islands, U.S.",
+"U.S. Virgin Is.",
+"VI"
+],
+[
+"Guam",
+"GU"
+],
+[
+"Samoa Americane",
+"American Samoa",
+"AS"
+],
+[
+"Porto Rico",
+"Puerto Rico",
+"PR"
+],
+[
+"Stati Uniti d'America",
+"Stati Uniti",
+"USA",
+"America",
+"United States of America",
+"United States",
+"U.S.A.",
+"US",
+"U.S."
+],
+[
+"Georgia del Sud e isole Sandwich meridionali",
+"South Georgia and the South Sandwich Islands",
+"S. Geo. and the Is.",
+"GS"
+],
+[
+"Territori Britannici dell'Oceano Indiano",
+"British Indian Ocean Territory",
+"Br. Indian Ocean Ter.",
+"IO"
+],
+[
+"Sant'Elena, Isola di Ascensione e Tristan da Cunha",
+"Saint Helena",
+"SH"
+],
+[
+"Isole Pitcairn",
+"Pitcairn",
+"Pitcairn Islands",
+"Pitcairn Is.",
+"PN"
+],
+[
+"Anguilla",
+"AI"
+],
+[
+"Isole Falkland",
+"Falkland Islands (Malvinas)",
+"Falkland Is.",
+"FK"
+],
+[
+"Isole Cayman",
+"Cayman Islands",
+"Cayman Is.",
+"KY"
+],
+[
+"Bermuda",
+"BM"
+],
+[
+"Isole Vergini Britanniche",
+"Virgin Islands, British",
+"British Virgin Is.",
+"VG"
+],
+[
+"Isole Turks e Caicos",
+"Turks and Caicos Islands",
+"Turks and Caicos Is.",
+"TC"
+],
+[
+"Montserrat",
+"MS"
+],
+[
+"Jersey",
+"JE"
+],
+[
+"Guernsey",
+"GG"
+],
+[
+"Isola di Man",
+"Isle of Man",
+"IM"
+],
+[
+"Regno Unito",
+"Gran Bretagna",
+"Inghilterra",
+"UK",
+"United Kingdom",
+"Great Britain",
+"GB"
+],
+[
+"Emirati Arabi Uniti",
+"United Arab Emirates",
+"UAE",
+"AE"
+],
+[
+"Ucraina",
+"Ukraine",
+"UA"
+],
+[
+"Uganda",
+"UG"
+],
+[
+"Turkmenistan",
+"TM"
+],
+[
+"Turchia",
+"Türkiye",
+"Turkey",
+"TR"
+],
+[
+"Tunisia",
+"TN"
+],
+[
+"Trinidad e Tobago",
+"Trinidad and Tobago",
+"TT"
+],
+[
+"Tonga",
+"TO"
+],
+[
+"Togo",
+"TG"
+],
+[
+"Timor Est",
+"Timor-Leste",
+"TL"
+],
+[
+"Thailandia",
+"Thailand",
+"TH"
+],
+[
+"Tanzania",
+"United Republic of Tanzania",
+"TZ"
+],
+[
+"Tagikistan",
+"Tajikistan",
+"TJ"
+],
+[
+"Repubblica di Cina",
+"Taiwan",
+"Taiwan, Province of China",
+"TW"
+],
+[
+"Siria",
+"Syrian Arab Republic",
+"Syria",
+"SY"
+],
+[
+"Svizzera",
+"Switzerland",
+"CH"
+],
+[
+"Svezia",
+"Sweden",
+"SE"
+],
+[
+"Eswatini",
+"Swaziland",
+"SZ"
+],
+[
+"Suriname",
+"SR"
+],
+[
+"Sudan del Sud",
+"South Sudan",
+"S. Sudan",
+"SS"
+],
+[
+"Sudan",
+"SD"
+],
+[
+"Sri Lanka",
+"Ceylon",
+"LK"
+],
+[
+"Spagna",
+"Spain",
+"ES"
+],
+[
+"Corea del Sud",
+"Corea",
+"South Korea",
+"Korea, Republic of",
+"Republic of Korea",
+"KR"
+],
+[
+"Sudafrica",
+"South Africa",
+"ZA"
+],
+[
+"Somalia",
+"SO"
+],
+[
+"Somaliland"
+],
+[
+"Isole Salomone",
+"Solomon Islands",
+"Solomon Is.",
+"SB"
+],
+[
+"Slovacchia",
+"Slovakia",
+"SK"
+],
+[
+"Slovenia",
+"SI"
+],
+[
+"Singapore",
+"SG"
+],
+[
+"Sierra Leone",
+"SL"
+],
+[
+"Seychelles",
+"SC"
+],
+[
+"Serbia",
+"RS"
+],
+[
+"Senegal",
+"SN"
+],
+[
+"Arabia Saudita",
+"Saudi Arabia",
+"SA"
+],
+[
+"São Tomé e Príncipe",
+"Sao Tome and Principe",
+"ST"
+],
+[
+"San Marino",
+"SM"
+],
+[
+"Samoa",
+"WS"
+],
+[
+"Saint Vincent e Grenadine",
+"Saint Vincent and the Grenadines",
+"St. Vin. and Gren.",
+"VC"
+],
+[
+"Santa Lucia",
+"Saint Lucia",
+"LC"
+],
+[
+"Saint Kitts e Nevis",
+"Saint Kitts and Nevis",
+"St. Kitts and Nevis",
+"KN"
+],
+[
+"Ruanda",
+"Rwanda",
+"RW"
+],
+[
+"Russia",
+"Federazione Russa",
+"Russian Federation",
+"RU"
+],
+[
+"Romania",
+"RO"
+],
+[
+"Qatar",
+"QA"
+],
+[
+"Portogallo",
+"Portugal",
+"PT"
+],
+[
+"Polonia",
+"Poland",
+"PL"
+],
+[
+"Filippine",
+"Philippines",
+"PH"
+],
+[
+"Perù",
+"PE"
+],
+[
+"Paraguay",
+"PY"
+],
+[
+"Papua Nuova Guinea",
+"Papua New Guinea",
+"PG"
+],
+[
+"Panamá",
+"PA"
+],
+[
+"Palau",
+"PW"
+],
+[
+"Pakistan",
+"PK"
+],
+[
+"Oman",
+"OM"
+],
+[
+"Norvegia",
+"Norway",
+"NO"
+],
+[
+"Corea del Nord",
+"North Korea",
+"KP"
+],
+[
+"Nigeria",
+"NG"
+],
+[
+"Niger",
+"NE"
+],
+[
+"Nicaragua",
+"NI"
+],
+[
+"Nuova Zelanda",
+"New Zealand",
+"NZ"
+],
+[
+"Niue",
+"NU"
+],
+[
+"Isole Cook",
+"Cook Islands",
+"Cook Is.",
+"CK"
+],
+[
+"Paesi Bassi",
+"Olanda",
+"Netherlands",
+"The Netherlands",
+"Netherlands (Kingdom of the)",
+"NL"
+],
+[
+"Aruba",
+"AW"
+],
+[
+"Curaçao",
+"CW"
+],
+[
+"Nepal",
+"NP"
+],
+[
+"Nauru",
+"NR"
+],
+[
+"Namibia",
+"NA"
+],
+[
+"Mozambico",
+"Mozambique",
+"MZ"
+],
+[
+"Marocco",
+"Morocco",
+"MA"
+],
+[
+"Sahara Occidentale",
+"Western Sahara",
+"W. Sahara",
+"EH"
+],
+[
+"Montenegro",
+"ME"
+],
+[
+"Mongolia",
+"MN"
+],
+[
+"Moldavia",
+"Moldova, Republic of",
+"Moldova",
+"MD"
+],
+[
+"Monaco",
+"MC"
+],
+[
+"Messico",
+"Mexico",
+"MX"
+],
+[
+"Mauritius",
+"MU"
+],
+[
+"Mauritania",
+"MR"
+],
+[
+"Malta",
+"MT"
+],
+[
+"Mali",
+"ML"
+],
+[
+"Maldive",
+"Maldives",
+"MV"
+],
+[
+"Malesia",
+"Malaysia",
+"MY"
+],
+[
+"Malawi",
+"MW"
+],
+[
+"Madagascar",
+"MG"
+],
+[
+"Macedonia del Nord",
+"Macedonia",
+"The Republic of North Macedonia",
+"North Macedonia",
+"MK"
+],
+[
+"Lussemburgo",
+"Luxembourg",
+"LU"
+],
+[
+"Lituania",
+"Lithuania",
+"LT"
+],
+[
+"Liechtenstein",
+"LI"
+],
+[
+"Libia",
+"Libya",
+"LY"
+],
+[
+"Liberia",
+"LR"
+],
+[
+"Lesotho",
+"LS"
+],
+[
+"Libano",
+"Lebanon",
+"LB"
+],
+[
+"Lettonia",
+"Latvia",
+"LV"
+],
+[
+"Laos",
+"Lao People's Democratic Republic",
+"LA"
+],
+[
+"Kirghizistan",
+"Kyrgyzstan",
+"KG"
+],
+[
+"Kuwait",
+"KW"
+],
+[
+"Kosovo"
+],
+[
+"Kiribati",
+"KI"
+],
+[
+"Kenya",
+"KE"
+],
+[
+"Kazakistan",
+"Kazakhstan",
+"KZ"
+],
+[
+"Giordania",
+"Jordan",
+"JO"
+],
+[
+"Giappone",
+"Japan",
+"JP"
+],
+[
+"Giamaica",
+"Jamaica",
+"JM"
+],
+[
+"Italia",
+"Italy",
+"IT"
+],
+[
+"Israele",
+"Israel",
+"IL"
+],
+[
+"Stato di Palestina",
+"State of Palestine",
+"Palestine",
+"PS"
+],
+[
+"Irlanda",
+"Ireland",
+"IE"
+],
+[
+"Iraq",
+"IQ"
+],
+[
+"Iran",
+"Persia",
+"Islamic Republic of Iran",
+"IR"
+],
+[
+"Indonesia",
+"ID"
+],
+[
+"India",
+"IN"
+],
+[
+"Islanda",
+"Iceland",
+"IS"
+],
+[
+"Ungheria",
+"Hungary",
+"HU"
+],
+[
+"Honduras",
+"HN"
+],
+[
+"Haiti",
+"HT"
+],
+[
+"Guyana",
+"GY"
+],
+[
+"Guinea-Bissau",
+"GW"
+],
+[
+"Guinea",
+"GN"
+],
+[
+"Guatemala",
+"GT"
+],
+[
+"Grenada",
+"GD"
+],
+[
+"Grecia",
+"Greece",
+"GR"
+],
+[
+"Ghana",
+"GH"
+],
+[
+"Germania",
+"Germany",
+"DE"
+],
+[
+"Georgia",
+"GE"
+],
+[
+"Gambia",
+"Republic of The Gambia",
+"The Gambia",
+"GM"
+],
+[
+"Gabon",
+"GA"
+],
+[
+"Francia",
+"France",
+"FR"
+],
+[
+"Saint Pierre e Miquelon",
+"Saint Pierre and Miquelon",
+"St. Pierre and Miquelon",
+"PM"
+],
+[
+"Wallis e Futuna",
+"Wallis and Futuna",
+"Wallis and Futuna Is.",
+"WF"
+],
+[
+"Saint-Martin",
+"Saint Martin (French part)",
+"St-Martin",
+"MF"
+],
+[
+"Saint-Barthélemy",
+"St-Barthélemy",
+"BL"
+],
+[
+"Polinesia Francese",
+"French Polynesia",
+"Fr. Polynesia",
+"PF"
+],
+[
+"Nuova Caledonia",
+"New Caledonia",
+"NC"
+],
+[
+"Territori Francesi del Sud",
+"French Southern Territories",
+"Fr. S. Antarctic Lands",
+"TF"
+],
+[
+"Isole Åland",
+"Åland Islands",
+"Åland",
+"AX"
+],
+[
+"Finlandia",
+"Finland",
+"FI"
+],
+[
+"Figi",
+"Fiji",
+"FJ"
+],
+[
+"Etiopia",
+"Ethiopia",
+"ET"
+],
+[
+"Estonia",
+"EE"
+],
+[
+"Eritrea",
+"ER"
+],
+[
+"Guinea Equatoriale",
+"Equatorial Guinea",
+"Eq. Guinea",
+"GQ"
+],
+[
+"El Salvador",
+"SV"
+],
+[
+"Egitto",
+"Egypt",
+"EG"
+],
+[
+"Ecuador",
+"EC"
+],
+[
+"Repubblica Dominicana",
+"Dominican Republic",
+"Dominican Rep.",
+"DO"
+],
+[
+"Dominica",
+"DM"
+],
+[
+"Gibuti",
+"Djibouti",
+"DJ"
+],
+[
+"Groenlandia",
+"Greenland",
+"GL"
+],
+[
+"Isole Fær Øer",
+"Faroe Islands",
+"Faeroe Is.",
+"FO"
+],
+[
+"Danimarca",
+"Denmark",
+"DK"
+],
+[
+"Repubblica Ceca",
+"Cechia",
+"Czech Republic",
+"Czechia",
+"CZ"
+],
+[
+"Cipro del Nord",
+"N. Cyprus"
+],
+[
+"Cipro",
+"Cyprus",
+"CY"
+],
+[
+"Cuba",
+"CU"
+],
+[
+"Croazia",
+"Croatia",
+"HR"
+],
+[
+"Costa d'Avorio",
+"Costa d’Avorio",
+"Cote d'Ivoire",
+"Ivory Coast",
+"CI"
+],
+[
+"Costa Rica",
+"CR"
+],
+[
+"Repubblica Democratica del Congo",
+"Congo (RDC)",
+"Congo-Kinshasa",
+"Democratic Republic of the Congo",
+"Congo",
+"Dem. Rep. Congo",
+"CD"
+],
+[
+"Repubblica del Congo",
+"Congo",
+"Congo-Brazzaville",
+"Republic of the Congo",
+"CG"
+],
+[
+"Comore",
+"Comoros",
+"KM"
+],
+[
+"Colombia",
+"CO"
+],
+[
+"Cina",
+"People's Republic of China",
+"China",
+"CN"
+],
+[
+"Macao",
+"MO"
+],
+[
+"Hong Kong",
+"HK"
+],
+[
+"Cile",
+"Chile",
+"CL"
+],
+[
+"Ciad",
+"Chad",
+"TD"
+],
+[
+"Repubblica Centrafricana",
+"Central African Republic",
+"Central African Rep.",
+"CF"
+],
+[
+"Capo Verde",
+"Cape Verde",
+"Cabo Verde",
+"CV"
+],
+[
+"Canada",
+"CA"
+],
+[
+"Camerun",
+"Cameroon",
+"CM"
+],
+[
+"Cambogia",
+"Cambodia",
+"KH"
+],
+[
+"Birmania  Myanmar",
+"Birmania",
+"Myanmar",
+"MM"
+],
+[
+"Burundi",
+"BI"
+],
+[
+"Burkina Faso",
+"BF"
+],
+[
+"Bulgaria",
+"BG"
+],
+[
+"Brunei",
+"Brunei Darussalam",
+"BN"
+],
+[
+"Brasile",
+"Brazil",
+"BR"
+],
+[
+"Botswana",
+"BW"
+],
+[
+"Bosnia ed Erzegovina",
+"Bosnia",
+"Bosnia and Herzegovina",
+"Bosnia and Herz.",
+"BA"
+],
+[
+"Bolivia",
+"BO"
+],
+[
+"Bhutan",
+"BT"
+],
+[
+"Benin",
+"BJ"
+],
+[
+"Belize",
+"BZ"
+],
+[
+"Belgio",
+"Belgium",
+"BE"
+],
+[
+"Bielorussia",
+"Belarus",
+"BY"
+],
+[
+"Barbados",
+"BB"
+],
+[
+"Bangladesh",
+"BD"
+],
+[
+"Bahrain",
+"BH"
+],
+[
+"Bahamas",
+"BS"
+],
+[
+"Azerbaigian",
+"Azerbaijan",
+"AZ"
+],
+[
+"Austria",
+"AT"
+],
+[
+"Australia",
+"AU"
+],
+[
+"Territori dell'Oceano Indiano",
+"Indian Ocean Ter."
+],
+[
+"Isole Heard e McDonald",
+"Heard Island and McDonald Islands",
+"Heard I. and McDonald Is.",
+"HM"
+],
+[
+"Isola Norfolk",
+"Norfolk Island",
+"NF"
+],
+[
+"Australia",
+"Ashmore and Cartier Is.",
+"AU"
+],
+[
+"Armenia",
+"AM"
+],
+[
+"Argentina",
+"AR"
+],
+[
+"Antigua e Barbuda",
+"Antigua and Barbuda",
+"Antigua and Barb.",
+"AG"
+],
+[
+"Angola",
+"AO"
+],
+[
+"Andorra",
+"AD"
+],
+[
+"Algeria",
+"DZ"
+],
+[
+"Albania",
+"AL"
+],
+[
+"Afghanistan",
+"AF"
+],
+[
+"Ghiacciaio del Siachen",
+"Siachen Glacier"
+],
+[
+"Antartide",
+"Antarctica",
+"AQ"
+],
+[
+"Sint Maarten",
+"Sint Maarten (Dutch part)",
+"SX"
+]
+],
+"italy": [
+[
+"Piemonte"
+],
+[
+"Valle d'Aosta",
+"Vallée d'Aoste",
+"Val d'Aosta",
+"Valle d'Aosta/Vallée d'Aoste"
+],
+[
+"Liguria"
+],
+[
+"Lombardia"
+],
+[
+"Trentino-Alto Adige",
+"Südtirol",
+"Trentino",
+"Trentino-Alto Adige/Südtirol"
+],
+[
+"Veneto"
+],
+[
+"Friuli-Venezia Giulia",
+"Friuli"
+],
+[
+"Emilia-Romagna"
+],
+[
+"Marche"
+],
+[
+"Toscana"
+],
+[
+"Umbria"
+],
+[
+"Lazio"
+],
+[
+"Campania"
+],
+[
+"Abruzzo"
+],
+[
+"Molise"
+],
+[
+"Puglia"
+],
+[
+"Basilicata"
+],
+[
+"Calabria"
+],
+[
+"Sicilia"
+],
+[
+"Sardegna"
+]
+],
+"italy-provinces": [
+[
+"Torino",
+"TO"
+],
+[
+"Vercelli",
+"VC"
+],
+[
+"Novara",
+"NO"
+],
+[
+"Cuneo",
+"CN"
+],
+[
+"Asti",
+"AT"
+],
+[
+"Alessandria",
+"AL"
+],
+[
+"Valle d'Aosta",
+"Vallée d'Aoste",
+"Valle d'Aosta/Vallée d'Aoste",
+"AO"
+],
+[
+"Imperia",
+"IM"
+],
+[
+"Savona",
+"SV"
+],
+[
+"Genova",
+"GE"
+],
+[
+"La Spezia",
+"SP"
+],
+[
+"Varese",
+"VA"
+],
+[
+"Como",
+"CO"
+],
+[
+"Sondrio",
+"SO"
+],
+[
+"Milano",
+"MI"
+],
+[
+"Bergamo",
+"BG"
+],
+[
+"Brescia",
+"BS"
+],
+[
+"Pavia",
+"PV"
+],
+[
+"Cremona",
+"CR"
+],
+[
+"Mantova",
+"MN"
+],
+[
+"Bolzano",
+"Bozen",
+"Bolzano/Bozen",
+"BZ"
+],
+[
+"Trento",
+"TN"
+],
+[
+"Verona",
+"VR"
+],
+[
+"Vicenza",
+"VI"
+],
+[
+"Belluno",
+"BL"
+],
+[
+"Treviso",
+"TV"
+],
+[
+"Venezia",
+"VE"
+],
+[
+"Padova",
+"PD"
+],
+[
+"Rovigo",
+"RO"
+],
+[
+"Udine",
+"UD"
+],
+[
+"Gorizia",
+"GO"
+],
+[
+"Trieste",
+"TS"
+],
+[
+"Piacenza",
+"PC"
+],
+[
+"Parma",
+"PR"
+],
+[
+"Reggio nell'Emilia",
+"Reggio Emilia",
+"RE"
+],
+[
+"Modena",
+"MO"
+],
+[
+"Bologna",
+"BO"
+],
+[
+"Ferrara",
+"FE"
+],
+[
+"Ravenna",
+"RA"
+],
+[
+"Forlì-Cesena",
+"Forlì",
+"FC"
+],
+[
+"Pesaro e Urbino",
+"Pesaro-Urbino",
+"Pesaro",
+"PU"
+],
+[
+"Ancona",
+"AN"
+],
+[
+"Macerata",
+"MC"
+],
+[
+"Ascoli Piceno",
+"AP"
+],
+[
+"Massa-Carrara",
+"Massa",
+"MS"
+],
+[
+"Lucca",
+"LU"
+],
+[
+"Pistoia",
+"PT"
+],
+[
+"Firenze",
+"FI"
+],
+[
+"Livorno",
+"LI"
+],
+[
+"Pisa",
+"PI"
+],
+[
+"Arezzo",
+"AR"
+],
+[
+"Siena",
+"SI"
+],
+[
+"Grosseto",
+"GR"
+],
+[
+"Perugia",
+"PG"
+],
+[
+"Terni",
+"TR"
+],
+[
+"Viterbo",
+"VT"
+],
+[
+"Rieti",
+"RI"
+],
+[
+"Roma",
+"RM"
+],
+[
+"Latina",
+"LT"
+],
+[
+"Frosinone",
+"FR"
+],
+[
+"Caserta",
+"CE"
+],
+[
+"Benevento",
+"BN"
+],
+[
+"Napoli",
+"NA"
+],
+[
+"Avellino",
+"AV"
+],
+[
+"Salerno",
+"SA"
+],
+[
+"L'Aquila",
+"AQ"
+],
+[
+"Teramo",
+"TE"
+],
+[
+"Pescara",
+"PE"
+],
+[
+"Chieti",
+"CH"
+],
+[
+"Campobasso",
+"CB"
+],
+[
+"Foggia",
+"FG"
+],
+[
+"Bari",
+"BA"
+],
+[
+"Taranto",
+"TA"
+],
+[
+"Brindisi",
+"BR"
+],
+[
+"Lecce",
+"LE"
+],
+[
+"Potenza",
+"PZ"
+],
+[
+"Matera",
+"MT"
+],
+[
+"Cosenza",
+"CS"
+],
+[
+"Catanzaro",
+"CZ"
+],
+[
+"Reggio Calabria",
+"RC"
+],
+[
+"Trapani",
+"TP"
+],
+[
+"Palermo",
+"PA"
+],
+[
+"Messina",
+"ME"
+],
+[
+"Agrigento",
+"AG"
+],
+[
+"Caltanissetta",
+"CL"
+],
+[
+"Enna",
+"EN"
+],
+[
+"Catania",
+"CT"
+],
+[
+"Ragusa",
+"RG"
+],
+[
+"Siracusa",
+"SR"
+],
+[
+"Pordenone",
+"PN"
+],
+[
+"Isernia",
+"IS"
+],
+[
+"Biella",
+"BI"
+],
+[
+"Lecco",
+"LC"
+],
+[
+"Lodi",
+"LO"
+],
+[
+"Rimini",
+"RN"
+],
+[
+"Prato",
+"PO"
+],
+[
+"Crotone",
+"KR"
+],
+[
+"Vibo Valentia",
+"VV"
+],
+[
+"Verbano-Cusio-Ossola",
+"Verbania",
+"VB"
+],
+[
+"Monza e della Brianza",
+"Monza e Brianza",
+"Monza",
+"MB"
+],
+[
+"Fermo",
+"FM"
+],
+[
+"Barletta-Andria-Trani",
+"BAT",
+"Barletta",
+"BT"
+],
+[
+"Sassari",
+"SS"
+],
+[
+"Gallura Nord-Est Sardegna",
+"OT"
+],
+[
+"Nuoro",
+"NU"
+],
+[
+"Oristano",
+"OR"
+],
+[
+"Ogliastra",
+"OG"
+],
+[
+"Medio Campidano",
+"VS"
+],
+[
+"Cagliari",
+"CA"
+],
+[
+"Sulcis Iglesiente",
+"CI"
+]
+]
+}

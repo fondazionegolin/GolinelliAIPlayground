@@ -22,6 +22,7 @@ KINDS: dict[str, str] = {
     "sudoku": "Sudoku",
     "cloze": "Completa (desinenze o parole mancanti)",
     "hangman": "Impiccato",
+    "map": "Mappa (trova regioni e paesi, nomina le aree, colloca città e luoghi)",
     "python": "Cella Python con test",
 }
 
@@ -46,7 +47,8 @@ Regole:
   imperfetto»). NON scrivere nel task opzioni A) B) C), trattini, spazi da riempire o lo svolgimento: li scrive l'autore.
 - Un cruciverba usa 4-9 parole del capitolo, mai una sola; esercizi dello stesso capitolo verificano cose diverse.
 - Scegli il tipo che verifica davvero l'abilità: matematica → answer, graph, geometry; concetti → choice, order;
-  lessico → crossword, hangman, cloze; grammatica e lingue → cloze; logica → chess, sudoku, order, choice; programmazione → python.
+  lessico → crossword, hangman, cloze; grammatica e lingue → cloze; logica → chess, sudoku, order, choice; programmazione → python;
+  geografia e storia (regioni, stati, città, viaggi, imperi) → map, insieme a order (cronologie) e choice.
 - "check": true chiude il capitolo con «Verifica delle competenze» (2 esercizi di sintesi scritti dall'autore).
 - Niente soluzioni nelle consegne. Lingua: quella indicata.
 - JSON valido: dentro i testi niente virgolette dritte ("), usa «» per citare parole o frasi."""
@@ -83,6 +85,7 @@ def normalize_brief(raw: Any) -> dict:
         "exercises": _count(raw.get("exercises"), 1, MAX_EXERCISES, 4),
         "kinds": kinds,
         "lesson": "breve" if raw.get("lesson") == "breve" else "completa",
+        "images": raw.get("images") is True,
         "source_text": str(raw.get("source_text") or "")[:30000],
     }
 
@@ -99,6 +102,8 @@ def brief_text(brief: dict) -> str:
     else:
         lines.append("Tipi di esercizio: scegli tu i più adatti, variandoli")
     lines.append("Lezioni: brevi (essenziali, 1 esempio)" if brief["lesson"] == "breve" else "Lezioni: complete (spiegazione e 1-2 esempi svolti)")
+    if brief.get("images"):
+        lines.append("Illustrazioni: sì, 1-2 per capitolo dove aiutano a capire")
     return "\n".join(lines)
 
 

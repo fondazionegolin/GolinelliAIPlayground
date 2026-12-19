@@ -34,9 +34,9 @@ _DOC_TAGS = {
     "table", "thead", "tbody", "tfoot", "tr", "th", "td", "colgroup", "col", "div",
 }
 _DOC_ATTRIBUTES = {
-    "*": {"style", "class", "data-type", "data-latex", "data-page-break", "data-callout", "data-part", "data-check"},
+    "*": {"style", "class", "data-type", "data-latex", "data-page-break", "data-callout", "data-part", "data-check", "data-layout"},
     "a": {"href", "title", "target"},
-    "img": {"src", "alt", "title", "width", "height"},
+    "img": {"src", "alt", "title", "width", "height", "data-layout"},
     "td": {"colspan", "rowspan", "colwidth"},
     "th": {"colspan", "rowspan", "colwidth"},
     "col": {"span", "width"},
@@ -459,6 +459,8 @@ class WriteResult:
     prompt_tokens: int = 0
     completion_tokens: int = 0
     responses: list[Any] = field(default_factory=list)
+    # Illustrations generated for the document (billed per image by the caller).
+    images: int = 0
 
     def add(self, response: Any) -> None:
         self.responses.append(response)
@@ -512,6 +514,8 @@ async def write_text(
     python_doc, workbook = exercise_mode(instruction, context)
     exercise_rules = check_exercises.exercise_rules(f"{instruction}{' python' if python_doc else ''}") if workbook else ""
     default_system = WRITE_SYSTEM_PROMPT + ("\n\n" + exercise_rules if exercise_rules else "")
+    if not workbook and _ASKS_MAPS.search(instruction or ""):
+        default_system += "\n\n" + check_exercises.MAP_RULES
 
     async def call(prompt: str, max_words: int, system: str = default_system, temperature: float = 0.6) -> str:
         # Rich markup (code, formulas, coloured spans, boxes) costs tokens that are not words; runnable exercises even more.
@@ -602,6 +606,7 @@ async def write_text(
         words = plain_words(html)
     if workbook:
         html = check_exercises.repair_specs(html)
+    html = check_exercises.repair_maps(html)
     result.html = html
     result.words = words
     return result
@@ -764,6 +769,35 @@ def material_text(raw: str, max_chars: int = MATERIAL_MAX_CHARS) -> str:
     return text.strip()[:max_chars]
 
 
+IMAGE_RULES = """ILLUSTRAZIONI: il docente vuole immagini. Inserisci nella tua sezione AL MASSIMO 2 illustrazioni, solo dove aiutano davvero a
+capire (un fenomeno, un oggetto, un ambiente, una scena storica, un'opera), MAI per mappe, grafici, schemi con scritte, formule o tabelle.
+Ognuna è un blocco a sé:
+<div data-type="ai-image" data-layout="wide"><pre data-part="prompt">descrizione IN INGLESE di cosa mostrare: soggetto, ambientazione, punto di vista; nessun testo nell'immagine</pre><p>Didascalia breve nella lingua del documento</p></div>
+"data-layout": "wide" = immagine orizzontale a tutta larghezza (scene, paesaggi, ambienti, eventi), tra due paragrafi;
+"side" = immagine affiancata al testo (un oggetto, un animale, una pianta, uno strumento, un ritratto): metti il blocco SUBITO PRIMA
+del paragrafo che descrive il soggetto, un paragrafo lungo (almeno 60 parole), e il testo gli scorre accanto.
+La piattaforma genera l'immagine al posto del blocco."""
+
+MAX_IMAGES_PER_SECTION = 2
+MAX_IMAGES_PER_DOCUMENT = 12
+IMAGE_STYLE = ("Educational illustration for a school workbook, clear and accurate, clean modern flat style with soft colours, "
+               "white background, absolutely no text, letters, numbers or labels in the image. Subject: ")
+
+_ASKS_IMAGES = re.compile(r"\b(?:immagin[ei]|illustrazion[ei]|illustrat[oaie]|fotografi[ae]|figure illustrative|pictures?|images?|illustrations?)\b", re.I)
+_NO_IMAGES = re.compile(r"\b(?:senza|niente|nessuna)\s+(?:immagin[ei]|illustrazion[ei]|foto)", re.I)
+_ASKS_MAPS = re.compile(r"\b(?:geografi\w*|mapp[ae]|cartin[ae]|carta geografica|regioni italiane|province|continent\w*|capitali|esplorazion\w*"
+                        r"|scoperte geografiche|imper[oi]|rotte?|migrazion\w*|stati (?:europei|del mondo)|confini)\b", re.I)
+
+
+def wants_images(text: str) -> bool:
+    """The brief asks for pictures (and does not refuse them)."""
+    return bool(_ASKS_IMAGES.search(text or "")) and not _NO_IMAGES.search(text or "")
+
+
+def _attr(value: str) -> str:
+    return html_escape(value).replace('"', "&quot;")
+
+
 async def generate_document_stream(
     *,
     generate: GenerateFn,
@@ -779,12 +813,16 @@ async def generate_document_stream(
     workbook: Optional[bool] = None,
     plan: Optional[dict] = None,
     lesson: str = "completa",
+    images: Optional[bool] = None,
+    make_image: Optional[Callable[[str, str], Awaitable[str]]] = None,
 ):
     """Yield events: status · outline · section (in document order) · done. ``usage`` accumulates every call for billing.
     ``workbook`` (default: detected from the brief) writes an «Eserciziario» in chapters: explanations, then exercises checked in
     the page (answers, graphs, geometry, logic games, Python cells) and a «Verifica delle competenze» closing each chapter.
     ``plan`` (from the guided studio, `workbook_plan`) is a structure the teacher approved: no outline call, each chapter is
-    written with exactly its planned exercises."""
+    written with exactly its planned exercises.
+    ``images`` (default: asked in the brief) lets the writers place illustrations that ``make_image`` (prompt → URL) draws; maps are
+    drawn from data (no option) in workbooks and geography/history documents."""
     result = usage if usage is not None else WriteResult(html="", words=0)
     if plan:
         workbook = True
@@ -797,6 +835,13 @@ async def generate_document_stream(
         "\n" + check_exercises.WORKBOOK_OUTLINE_RULES + ("\n" + python_exercises.PY_OUTLINE_RULES if python_doc else "") if workbook else "")
     section_system = GENERATE_SECTION_PROMPT + (
         "\n\n" + check_exercises.exercise_rules(f"{title_hint}\n{brief}") + "\n\n" + check_exercises.WORKBOOK_SECTION_RULES if workbook else "")
+    if images is None:
+        images = wants_images(f"{title_hint}\n{brief}")
+    images = bool(images and make_image)
+    if images:
+        section_system += "\n\n" + IMAGE_RULES
+    if not workbook and _ASKS_MAPS.search(f"{title_hint}\n{brief}"):
+        section_system += "\n\n" + check_exercises.MAP_RULES
     reference = material_text(material)
     header = (
         f"Lingua: {language}\n\nRICHIESTA DEL DOCENTE:\n{brief.strip()[:4000]}\n"
@@ -866,10 +911,60 @@ async def generate_document_stream(
                 if workbook:
                     html = await repair_exercises(check_exercises.repair_specs(html))
                 if plain_words(html):
-                    return html
+                    return await place_images(check_exercises.repair_maps(html))
             except Exception:
                 logger.warning("Document generation: section %s failed (attempt %s)", n, attempt + 1, exc_info=True)
         return f"<h2>{html_escape(str(item['heading']))}</h2><p><em>Questa sezione non è stata scritta: chiedila di nuovo all'Assistente.</em></p>"
+
+    image_gate = asyncio.Semaphore(3)
+    image_budget = [MAX_IMAGES_PER_DOCUMENT]
+
+    async def place_images(html: str) -> str:
+        """Illustration blocks the writer placed become generated pictures (or disappear when they cannot be drawn)."""
+        if "ai-image" not in html:
+            return html
+        soup = BeautifulSoup(html, "html.parser")
+        jobs = []
+        for index, block in enumerate(soup.select('div[data-type="ai-image"]')):
+            prompt_node = block.find("pre")
+            prompt = (prompt_node.get_text(" ", strip=True) if prompt_node else "")[:900]
+            if prompt_node:
+                prompt_node.decompose()
+            caption = block.get_text(" ", strip=True)[:240]
+            if not images or index >= MAX_IMAGES_PER_SECTION or image_budget[0] <= 0 or len(prompt) < 8:
+                block.decompose()
+                continue
+            image_budget[0] -= 1
+            # A picture beside the text needs a long paragraph right after it to flow around; otherwise it goes full width.
+            beside = block.find_next_sibling()
+            side = (str(block.get("data-layout") or "") == "side" and beside is not None and beside.name == "p"
+                    and beside.find("img") is None and len(beside.get_text(" ", strip=True).split()) >= 40)
+            jobs.append((block, prompt, caption, beside if side else None))
+
+        async def draw(prompt: str, size: str) -> str:
+            async with image_gate:
+                return await asyncio.wait_for(make_image(IMAGE_STYLE + prompt, size), timeout=150)
+
+        urls = await asyncio.gather(*(draw(prompt, "1024x1024" if beside is not None else "1536x1024") for _, prompt, _, beside in jobs),
+                                    return_exceptions=True)
+        for (block, prompt, caption, beside), url in zip(jobs, urls):
+            if isinstance(url, BaseException) or not url:
+                logger.warning("Document illustration not generated (%s): %s", prompt[:80], url)
+                block.decompose()
+                continue
+            result.images += 1
+            if beside is not None:
+                # Floated at the start of the paragraph it illustrates (the page keeps the two together).
+                image = BeautifulSoup(f'<img src="{_attr(str(url))}" alt="{_attr(caption)}" title="{_attr(caption)}" width="280" data-layout="side">',
+                                      "html.parser")
+                beside.insert(0, image)
+                block.decompose()
+                continue
+            picture = f'<p style="text-align: center"><img src="{_attr(str(url))}" alt="{_attr(caption)}" data-layout="wide"></p>'
+            if caption:
+                picture += f'<p style="text-align: center"><em>{html_escape(caption)}</em></p>'
+            block.replace_with(BeautifulSoup(picture, "html.parser"))
+        return str(soup)
 
     async def repair_exercises(html: str) -> str:
         """Generated keys are checked (chess lines, equations…); the broken ones get one correction pass."""
@@ -894,10 +989,13 @@ async def generate_document_stream(
             return html
 
     tasks = [asyncio.create_task(write(n, item)) for n, item in enumerate(sections, 1)]
+    next_exercise = 1
     try:
         for n, task in enumerate(tasks, 1):
             yield {"type": "status", "text": f"Scrivo la sezione {n} di {len(tasks)}: {str(sections[n - 1]['heading'])[:80]}"}
             html = await task
+            # Sections are written in parallel: their exercises are numbered again in reading order.
+            html, next_exercise = check_exercises.renumber_exercises(html, next_exercise)
             result.words += plain_words(html)
             yield {"type": "section", "index": n, "html": html}
     finally:

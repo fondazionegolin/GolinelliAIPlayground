@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, useCallback, type ReactNode } from 'react'
 import { PYTHON_EXERCISE_TEMPLATE } from '@/lib/pythonExercise'
 import { CHECK_TEMPLATES, type CheckKind } from '@/lib/checkExercise'
+import { DOC_MAP_TEMPLATE } from '@/components/documents/DocMapNode'
 import { ColorPicker } from '@/components/ui/ColorPicker'
 import {
   Bold, Italic, Underline, Strikethrough,
@@ -9,7 +10,7 @@ import {
   Pilcrow, Type, Plus, Minus, Video, ZoomIn, ZoomOut, Sparkles, Rows3,
   Square, Circle, RotateCw, Magnet, Grid3x3, Layers, LayoutTemplate, Paintbrush, ListTree, Eraser, Highlighter, Palette, Settings2,
   AlignStartVertical, AlignCenterVertical, AlignEndVertical, AlignStartHorizontal, AlignCenterHorizontal, AlignEndHorizontal,
-  Columns3, Group, Ungroup, Shapes, Sigma, Code2, Info, Lightbulb, AlertTriangle, BookMarked, StickyNote, PencilLine, ListChecks, ChevronDown
+  Columns3, Group, Ungroup, Shapes, Sigma, Code2, Info, Lightbulb, AlertTriangle, BookMarked, StickyNote, PencilLine, ListChecks, ChevronDown, Map as MapIcon
 } from '@/components/icons'
 import { Button } from './ui/button'
 import { useEditorState, type Editor } from '@tiptap/react'
@@ -414,6 +415,9 @@ export function UnifiedToolbar({
                   )}
                 </div>}
               </>}
+              {editor.schema.nodes.docMap && (
+                <MenuRow icon={MapIcon} label={tl("Mappa")} hint={tl("Regioni, paesi, città e percorsi")} onClick={() => { closeSection(); editor.chain().focus().insertContent(DOC_MAP_TEMPLATE).run() }} />
+              )}
               {editor.schema.nodes.callout && <>
                 <MenuLabel>{tl("Box colorato")}</MenuLabel>
                 {CALLOUT_MENU.map(({ kind, label, icon }) => (

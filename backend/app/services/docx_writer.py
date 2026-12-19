@@ -15,6 +15,7 @@ import io
 import re
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Iterable
 
 from bs4 import BeautifulSoup, NavigableString, Tag
@@ -231,6 +232,20 @@ class _CommentAnchor:
     date: str
     text: str
     runs: list[Any] = field(default_factory=list)
+
+
+UPLOADS_ROOT = Path("/app/uploads")
+
+
+def _local_upload(source: str) -> bytes | None:
+    """Pictures the platform saved (generated illustrations: /uploads/generated/…), read from disk, never outside uploads."""
+    path = re.sub(r"^https?://[^/]+", "", source.split("?")[0])
+    if not path.startswith("/uploads/"):
+        return None
+    target = (UPLOADS_ROOT / path[len("/uploads/"):]).resolve()
+    if UPLOADS_ROOT.resolve() not in target.parents or not target.is_file() or target.stat().st_size > 20_000_000:
+        return None
+    return target.read_bytes()
 
 
 class DocxWriter:
@@ -1098,13 +1113,13 @@ class DocxWriter:
     def _write_image(self, node: Tag, paragraph: Any) -> None:
         source = str(node.get("src") or "")
         match = re.match(r"data:([^;]+);base64,(.+)", source, re.DOTALL)
-        if not match:
+        data = base64.b64decode(match.group(2)) if match else _local_upload(source)
+        if data is None:
             alt = str(node.get("alt") or "")
             if alt:
                 paragraph.add_run(f"[{alt}]").italic = True
             return
         try:
-            data = base64.b64decode(match.group(2))
             with Image.open(io.BytesIO(data)) as image:
                 natural_width, natural_height = image.size
                 if image.format not in {"PNG", "JPEG", "GIF", "BMP", "TIFF"}:
@@ -1169,10 +1184,10 @@ def html_to_docx(
     header_footer: dict[str, Any] | None = None,
     page_breaks: Iterable[int] | None = None,
 ) -> bytes:
-    from app.services.check_exercises import strip_check_exercises  # checked exercises: printable task, never the keys
+    from app.services.check_exercises import strip_check_exercises, strip_doc_maps  # checked exercises: printable task, never the keys
     from app.services.python_exercises import strip_exercise_secrets  # exercises: starter code only, never solutions/tests
 
-    raw_html = strip_check_exercises(strip_exercise_secrets(raw_html))
+    raw_html = strip_doc_maps(strip_check_exercises(strip_exercise_secrets(raw_html)))
     writer = DocxWriter(title=title, margins_px=margins_px, page=page)
     writer.write_header_card(header)
     writer.write_html(raw_html, page_breaks)

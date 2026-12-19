@@ -12,6 +12,9 @@ from __future__ import annotations
 import json
 import logging
 import re
+import unicodedata
+from functools import lru_cache
+from pathlib import Path
 
 from bs4 import BeautifulSoup
 
@@ -66,10 +69,40 @@ Tipi ("kind"), scegli quello che verifica davvero l'abilità:
   Ottimo per grammatica (desinenze, coniugazioni, articoli, preposizioni), lessico, lingue straniere, definizioni.
 - hangman: impiccato. {"word":"fotosintesi","clue":"definizione o indizio","lives":6}: una parola chiave del capitolo da indovinare
   lettera per lettera (anche con spazi o apostrofi).
+- map: esercizio sulla carta geografica (vedi MAPPE per "base", nomi e coordinate).
+  "mode":"find" → {"kind":"map","base":"italy","mode":"find","targets":["Lombardia","Veneto"]}: lo studente clicca le aree nell'ordine;
+  "mode":"name" → stessi "targets": le aree compaiono numerate e lo studente ne scrive il nome (alternative con «|»);
+  "mode":"place" → {"kind":"map","base":"europe","mode":"place","places":[{"name":"Parigi","at":[2.35,48.86]}],"tolerance":150}:
+  clicca dove si trova ogni luogo (tolleranza in km, facoltativa). Può avere points/routes/areas/highlight di contesto, ma senza svelare
+  la risposta (niente highlight sui targets, niente points sui places). 3-8 targets o places.
 Campi comuni: "hint" (suggerimento mostrato dopo due errori, senza dare la risposta), "explain" (perché è giusto, mostrato a risposta esatta).
 Nei testi di label, options, items, clue, hint, explain le formule vanno tra $…$ (es. "$x^2$").
 Regole: le risposte attese devono essere CORRETTE (svolgi i calcoli prima di scriverle); un esercizio verifica UNA abilità;
-difficoltà crescente; nessuna soluzione scritta nel testo della consegna."""
+difficoltà crescente; nessuna soluzione scritta nel testo della consegna.
+LA CONSEGNA NON SVELA MAI LA RISPOSTA: non nominare nella consegna (né nel titolo, negli indizi, nelle definizioni) ciò che lo
+studente deve trovare. Sbagliato: «Seleziona le coppie giuste: una per l'Italia e una per la Francia» con le opzioni «🇮🇹 Italia»,
+«🇩🇪 Spagna» (basta leggere i nomi). Giusto: «Seleziona le coppie in cui bandiera e Stato corrispondono», con distrattori plausibili
+che usano gli stessi nomi abbinati male. Prima di scrivere un esercizio chiediti: «si può rispondere senza sapere nulla, solo
+rileggendo la consegna?»; se sì, riscrivilo.
+OGNI DISTRATTORE DEVE ESSERE SICURAMENTE SBAGLIATO e ogni opzione giusta va in "correct": prima di chiudere una scelta rileggi
+le opzioni una per una («è vera?»). Se più risposte sono vere (es. croce bianca su rosso: Svizzera E Danimarca) mettile tutte in
+"correct" o rendi la domanda più precisa. Niente emoji nel testo (le bandiere-emoji solo se l'esercizio è proprio sulle bandiere)."""
+
+MAP_RULES = """MAPPE (geografia, storia, scienze della Terra, viaggi…): quando servono luoghi usa una MAPPA VERA, disegnata dai dati con i confini esatti
+(mai immagini generate di mappe). Va come blocco a sé, con un JSON valido:
+<div data-type="doc-map"><pre data-part="spec">{"base":"italy","title":"Le regioni del Nord","highlight":[{"name":"Lombardia"},{"name":"Veneto","color":"verde"}],
+"points":[{"name":"Milano","at":[9.19,45.46]}],"caption":"…"}</pre></div>
+- "base": world | europe | africa | asia | north-america | south-america | oceania | middle-east | mediterranean (paesi del mondo),
+  italy (regioni) | italy-provinces (province).
+- "highlight": paesi, regioni o province con il NOME ITALIANO ufficiale (Francia, Regno Unito, Paesi Bassi, Emilia-Romagna, Friuli-Venezia
+  Giulia, Trentino-Alto Adige); "color" facoltativo (blu, rosso, verde, giallo, viola, arancione) e "label" per scrivere altro sull'area.
+- "points": città e luoghi con coordinate REALI "at":[longitudine, latitudine] (prima la longitudine: Roma = [12.50, 41.90]).
+- "routes": percorsi (viaggi, spedizioni, rotte, migrazioni) [{"label":"Primo viaggio di Colombo (1492)","path":[[lon,lat],…]}].
+- "areas": territori disegnati (imperi, regni, zone climatiche) [{"label":"Impero romano nel 117 d.C.","path":[[lon,lat],… 8-24 punti]}].
+- "focus": ["Grecia","Turchia"] o [ovest,sud,est,nord] per inquadrare una parte della base.
+I confini disegnati sono quelli di OGGI: per stati e imperi del passato usa "areas" o "routes" e dillo nella didascalia ("caption").
+Quando la spiegazione parla di luoghi (geografia, storia, viaggi, fenomeni naturali localizzati) metti SEMPRE nella spiegazione una
+mappa che li mostra, prima degli esercizi: 1-2 per capitolo, mai la soluzione di un esercizio sulla mappa che lo segue."""
 
 WORKBOOK_OUTLINE_RULES = """Questo documento è un «Eserciziario» a capitoli che verifica le competenze di chi lo usa:
 - Ogni sezione è un capitolo («Capitolo N · titolo»): breve spiegazione con esempi svolti, poi esercizi verificati in pagina
@@ -78,22 +111,30 @@ WORKBOOK_OUTLINE_RULES = """Questo documento è un «Eserciziario» a capitoli c
 - Chiudi ogni capitolo con la sottosezione «Verifica delle competenze»: un box con le competenze verificate («So …») e 2-3 esercizi di sintesi.
 - Una sezione = un capitolo completo (spiegazione + esercizi + verifica): MAI sezioni separate solo per gli esercizi; 3-6 capitoli.
 - Matematica: risposte, equazioni, grafici, geometria; logica: scelta, ordine, cruciverba, scacchi, sudoku; lingue e storia: completamento
-  (cloze: desinenze e parole mancanti), impiccato, scelta, ordine, cruciverba, risposte brevi; programmazione: celle Python. Totale indicativo 10-30 esercizi."""
+  (cloze: desinenze e parole mancanti), impiccato, scelta, ordine, cruciverba, risposte brevi; geografia e storia: mappe (map) per trovare,
+  nominare e collocare luoghi; programmazione: celle Python. Totale indicativo 10-30 esercizi."""
 
 
 WORKBOOK_SECTION_RULES = """LA TUA SEZIONE È UN CAPITOLO DELL'ESERCIZIARIO. Struttura obbligatoria:
 1. <h2>Capitolo N · titolo</h2>, spiegazione essenziale con 1-2 esempi svolti (box example);
 2. <h3>Esercizi</h3> con ALMENO 3 esercizi verificati, dal più facile al più difficile, di tipi diversi quando ha senso
    (rette, parabole e funzioni → graph con "plot" o "place"; triangoli, aree, angoli → geometry; concetti e logica → choice/order;
-   lessico del capitolo → crossword, hangman o cloze; grammatica e lingue → cloze);
+   lessico del capitolo → crossword, hangman o cloze; grammatica e lingue → cloze; luoghi, regioni, stati, viaggi → map);
+   gli esercizi dello stesso eserciziario non si ripetono: posizioni, parole e dati diversi in ogni capitolo;
 3. <h3>Verifica delle competenze</h3>: box <div data-callout="info"><p><strong>Competenze</strong></p><ul><li>So …</li></ul></div>
    con 2-4 competenze, poi 2 esercizi verificati di sintesi che le mettono alla prova.
-Le parole indicate valgono per la spiegazione: gli esercizi si aggiungono."""
+Le parole indicate valgono per la spiegazione: gli esercizi si aggiungono.
+TIPOGRAFIA (il quaderno deve sembrare un buon libro di testo):
+- subito dopo <h2> un paragrafo d'apertura di 1-2 frasi in corsivo (<p><em>…</em></p>) che dice di cosa parla il capitolo;
+- termini nuovi in <strong> la prima volta che li definisci; corsivo (<em>) per parole straniere, titoli di opere, esempi citati
+  e per mettere in rilievo un concetto; mai frasi intere in grassetto, mai MAIUSCOLO per enfasi, niente emoji;
+- paragrafi brevi (3-5 frasi), un'idea per paragrafo; elenchi solo per passaggi o elementi davvero paralleli;
+- nei titoli «Esercizio N · titolo» il titolo è breve e non contiene la risposta; i numeri li sistema la piattaforma."""
 
 
 def exercise_rules(brief: str) -> str:
-    """Rules for the section writer: checked exercises, plus the Python cells when the workbook is about coding."""
-    rules = CHECK_EXERCISE_RULES
+    """Rules for the section writer: checked exercises and maps, plus the Python cells when the workbook is about coding."""
+    rules = CHECK_EXERCISE_RULES + "\n\n" + MAP_RULES
     if python_exercises.is_python_workbook(brief or "") or re.search(r"\b(?:python|coding|programmazione)\b", brief or "", re.I):
         rules += "\n\nPer la programmazione usa le celle Python (non check-exercise):\n" + python_exercises.PY_EXERCISE_RULES
     return rules
@@ -222,6 +263,8 @@ def spec_issues(spec: dict | None) -> list[str]:
         issues.append("la parola deve avere almeno tre lettere")
     if kind == "crossword" and len(spec.get("words") or []) < 3:
         issues.append("servono almeno tre parole")
+    if kind == "map":
+        issues += map_issues(spec, exercise=True)
     if kind == "chess":
         import chess
 
@@ -245,16 +288,221 @@ def spec_issues(spec: dict | None) -> list[str]:
     return issues
 
 
+# ── Maps ──────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+MAP_BASES = {"world", "europe", "africa", "asia", "north-america", "south-america", "oceania", "middle-east", "mediterranean", "italy", "italy-provinces"}
+
+
+def fold_name(name: str) -> str:
+    """Same folding as the frontend `lib/geoMap.ts`: case, accents and punctuation do not matter."""
+    text = unicodedata.normalize("NFD", str(name or "")).encode("ascii", "ignore").decode().lower()
+    return re.sub(r"[^a-z0-9]+", " ", text.replace("’", "'")).strip()
+
+
+@lru_cache(maxsize=1)
+def _geo_names() -> dict[str, set[str]]:
+    """Names (and aliases) of the features of every map source, built with the frontend data (scripts/build_geo_data.py)."""
+    try:
+        data = json.loads((Path(__file__).with_name("geo_names.json")).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        logger.warning("geo_names.json missing: map names are not checked")
+        return {}
+    return {source: {fold_name(name) for names in entries for name in names} for source, entries in data.items()}
+
+
+def _source(base: str) -> str:
+    return base if base in ("italy", "italy-provinces") else "world"
+
+
+def _lonlat(value) -> bool:
+    return (isinstance(value, (list, tuple)) and len(value) == 2 and all(isinstance(n, (int, float)) for n in value)
+            and abs(value[0]) <= 180 and abs(value[1]) <= 90)
+
+
+def map_issues(spec: dict, exercise: bool = False) -> list[str]:
+    """What is wrong with a map or a map exercise: unknown base, names the map does not know, coordinates out of range."""
+    issues: list[str] = []
+    base = spec.get("base")
+    if base not in MAP_BASES:
+        return [f"base sconosciuta «{base}» (usa {', '.join(sorted(MAP_BASES))})"]
+    known = _geo_names().get(_source(base))
+    names = [str((item or {}).get("name") or "") for item in spec.get("highlight") or [] if isinstance(item, dict)]
+    focus = spec.get("focus")
+    if isinstance(focus, list) and focus and all(isinstance(item, str) for item in focus):
+        names += focus
+    if exercise:
+        mode = spec.get("mode")
+        if mode not in ("find", "name", "place"):
+            issues.append("mode deve essere find, name o place")
+        elif mode == "place":
+            places = spec.get("places") or []
+            if not places:
+                issues.append("nessun luogo in places")
+            for place in places:
+                if not isinstance(place, dict) or not place.get("name") or not _lonlat(place.get("at")):
+                    issues.append("ogni luogo vuole name e at [longitudine, latitudine]")
+                    break
+        else:
+            targets = [str(item) for item in spec.get("targets") or [] if str(item).strip()]
+            if not targets:
+                issues.append("nessuna area in targets")
+            names += targets
+    if known:
+        unknown = [name for name in names if name and not any(fold_name(option) in known for option in name.split("|"))]
+        if unknown:
+            issues.append("nomi che la mappa non conosce (usa il nome italiano ufficiale): " + ", ".join(unknown[:6]))
+    for key in ("points",):
+        if any(not isinstance(item, dict) or not _lonlat(item.get("at")) for item in spec.get(key) or []):
+            issues.append("points: ogni luogo vuole at [longitudine, latitudine]")
+    for key in ("routes", "areas"):
+        for item in spec.get(key) or []:
+            path = (item or {}).get("path") if isinstance(item, dict) else None
+            if not isinstance(path, list) or len(path) < (3 if key == "areas" else 2) or not all(_lonlat(p) for p in path):
+                issues.append(f"{key}: path vuole una lista di punti [longitudine, latitudine]")
+                break
+    return issues
+
+
+def load_map(text: str) -> dict | None:
+    for candidate in (text, _first_object(text), re.sub(r",\s*([}\]])", r"\1", _first_object(text))):
+        try:
+            value = json.loads(candidate)
+        except (ValueError, TypeError):
+            continue
+        if isinstance(value, dict) and value.get("base"):
+            return value
+    return None
+
+
+def repair_maps(html: str) -> str:
+    """Generated maps: clean JSON, and maps with unknown names or bad coordinates lose only the broken parts."""
+    if "doc-map" not in (html or ""):
+        return html
+    soup = BeautifulSoup(html, "html.parser")
+    for block in soup.select('div[data-type="doc-map"]'):
+        spec = load_map(block.get_text())
+        if spec is None or spec.get("base") not in MAP_BASES:
+            block.decompose()
+            continue
+        known = _geo_names().get(_source(spec["base"]))
+        if known:
+            spec["highlight"] = [h for h in spec.get("highlight") or [] if isinstance(h, dict) and fold_name(h.get("name")) in known]
+            if isinstance(spec.get("focus"), list) and spec["focus"] and all(isinstance(f, str) for f in spec["focus"]):
+                spec["focus"] = [f for f in spec["focus"] if fold_name(f) in known] or None
+        spec["points"] = [p for p in spec.get("points") or [] if isinstance(p, dict) and _lonlat(p.get("at"))]
+        for key, least in (("routes", 2), ("areas", 3)):
+            spec[key] = [item for item in spec.get(key) or [] if isinstance(item, dict) and isinstance(item.get("path"), list)
+                         and len(item["path"]) >= least and all(_lonlat(p) for p in item["path"])]
+        spec = {key: value for key, value in spec.items() if value not in (None, [], "")}
+        pre = block.find("pre") or soup.new_tag("pre", attrs={"data-part": "spec"})
+        pre.string = json.dumps(spec, ensure_ascii=False)
+        if not pre.parent:
+            block.append(pre)
+    return str(soup)
+
+
+def _printable_map(spec: dict) -> str:
+    esc = lambda value: str(value).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")  # noqa: E731
+    parts = [f"<p><strong>{esc(spec.get('title'))}</strong></p>" if spec.get("title") else "",
+             "<p><em>Mappa interattiva: apri la versione online.</em></p>"]
+    shown = [h.get("label") or h.get("name") for h in spec.get("highlight") or [] if isinstance(h, dict)]
+    shown += [p.get("label") or p.get("name") for p in spec.get("points") or [] if isinstance(p, dict)]
+    shown += [r.get("label") for r in (spec.get("routes") or []) + (spec.get("areas") or []) if isinstance(r, dict) and r.get("label")]
+    if shown:
+        parts.append("<p>Sulla mappa: " + esc(", ".join(str(item) for item in shown if item)) + "</p>")
+    if spec.get("caption"):
+        parts.append(f"<p><em>{esc(spec['caption'])}</em></p>")
+    return "".join(parts)
+
+
+def strip_doc_maps(html: str) -> str:
+    """Exports and printouts: every map becomes its title, what it shows and its caption."""
+    if "doc-map" not in (html or ""):
+        return html
+    soup = BeautifulSoup(html, "html.parser")
+    for block in soup.select('div[data-type="doc-map"]'):
+        block.replace_with(BeautifulSoup(_printable_map(load_map(block.get_text()) or {}), "html.parser"))
+    return str(soup)
+
+
+# ── Answers given away by the task ───────────────────────────────────────────────────────────────────────────────
+# «Seleziona le coppie giuste: una per l'Italia e una per la Francia» with the options «🇮🇹 Italia», «🇫🇷 Francia», «🇩🇪 Spagna»…:
+# the student picks the names read in the task without knowing a single flag. These checks catch the common shapes.
+
+_STOPWORDS = {
+    "della", "delle", "dello", "degli", "dalla", "dalle", "dallo", "dagli", "nella", "nelle", "nello", "negli", "sulla", "sulle",
+    "sullo", "sugli", "alla", "alle", "allo", "agli", "questo", "questa", "questi", "queste", "quello", "quella", "quelli", "quelle",
+    "sono", "come", "anche", "perche", "quale", "quali", "quando", "dove", "ogni", "tutti", "tutte", "tutto", "tutta", "senza",
+    "sempre", "molto", "poco", "tanto", "loro", "suoi", "sue", "essere", "avere", "fare", "solo", "dopo", "prima", "mentre",
+    "with", "that", "this", "from", "which", "what", "there", "their", "have",
+}
+
+
+def _content_words(text: str) -> set[str]:
+    plain = re.sub(r"\$[^$]*\$|['’`]", " ", str(text or ""))  # «l’Italia» → «l Italia»
+    return {word for word in fold_name(plain).split() if len(word) >= 4 and not word.isdigit() and word not in _STOPWORDS}
+
+
+def _alternatives(answer: str) -> list[str]:
+    return [fold_name(part) for part in re.split(r"[|;]", str(answer or "")) if len(fold_name(part)) >= 4]
+
+
+def leak_issues(task: str, spec: dict | None) -> list[str]:
+    """The task (or a clue) states the answer the exercise asks for."""
+    if not spec:
+        return []
+    kind = spec.get("kind")
+    task_words = _content_words(task)
+    folded_task = " " + fold_name(re.sub(r"['’`]", " ", task or "")) + " "
+    issues: list[str] = []
+    if kind == "choice":
+        options = [str(option) for option in (spec.get("options") or [])]
+        correct = {index for index in (spec.get("correct") or []) if isinstance(index, int) and 0 <= index < len(options)}
+        if options and 0 < len(correct) < len(options):
+            words = [_content_words(option) for option in options]
+            common = set.intersection(*words) if words else set()
+            named = [bool((option_words - common) & task_words) for option_words in words]
+            if all(named[index] for index in correct) and not any(named[index] for index in range(len(options)) if index not in correct):
+                shown = ", ".join(sorted({word for index in correct for word in (words[index] - common) & task_words}))
+                issues.append(f"la consegna nomina proprio le risposte giuste ({shown}): riscrivila senza svelarle")
+    for field in spec.get("fields") or []:
+        if isinstance(field, dict) and field.get("type") == "text":
+            if any(f" {alternative} " in folded_task for alternative in _alternatives(field.get("answer"))):
+                issues.append(f"la consegna contiene la risposta «{field.get('answer')}»")
+    if kind == "hangman":
+        word = fold_name(spec.get("word"))
+        if len(word) >= 4 and (f" {word} " in folded_task or f" {word} " in f" {fold_name(spec.get('clue'))} "):
+            issues.append("la consegna o l'indizio contengono la parola da indovinare")
+    if kind == "crossword":
+        for entry in spec.get("words") or []:
+            if isinstance(entry, dict):
+                answer = fold_name(entry.get("answer"))
+                if len(answer) >= 4 and f" {answer} " in f" {fold_name(entry.get('clue'))} ":
+                    issues.append(f"la definizione di «{entry.get('answer')}» contiene la parola stessa")
+    if kind == "map" and spec.get("mode") == "name":
+        for target in spec.get("targets") or []:
+            if any(f" {alternative} " in folded_task for alternative in _alternatives(target)):
+                issues.append(f"la consegna nomina «{target}», che lo studente deve scrivere")
+                break
+    return issues
+
+
+def _task_of(block) -> "BeautifulSoup | None":
+    return block.find_previous_sibling("div", attrs={"data-callout": "exercise"})
+
+
 def broken_specs(html: str) -> list[tuple[str, str, list[str]]]:
     """(task text, spec text, issues) of every exercise of a section that does not pass the checks."""
     soup = BeautifulSoup(html or "", "html.parser")
     out = []
     for block in soup.select('div[data-type="check-exercise"]'):
         text = block.get_text()
-        issues = spec_issues(load_spec(text))
+        spec = load_spec(text)
+        task = _task_of(block)
+        task_text = task.get_text(" ", strip=True)[:600] if task else ""
+        issues = spec_issues(spec) + leak_issues(task_text, spec)
         if issues:
-            task = block.find_previous_sibling("div", attrs={"data-callout": "exercise"})
-            out.append((task.get_text(" ", strip=True)[:600] if task else "", text, issues))
+            out.append((task_text, text, issues))
     return out
 
 
@@ -262,17 +510,69 @@ REPAIR_PROMPT = """Correggi esercizi di un eserciziario che non superano i contr
 il JSON e i problemi trovati. Restituisci SOLO un array JSON con un oggetto corretto per ogni esercizio, nello stesso ordine.
 Mantieni tipo e consegna; correggi le risposte con calcoli rigorosi. Scacchi: FEN valida e mosse UCI LEGALI (verifica casa per casa
 che il pezzo ci sia e possa muovere; per «matto» la posizione finale deve essere scacco matto); se non sei sicuro usa una posizione
-classica semplice coerente con la consegna (es. matto del corridoio: 6k1/5ppp/8/8/8/8/8/R5K1 w - - 0 1, mossa a1a8)."""
+classica semplice coerente con la consegna (es. matto del corridoio: 6k1/5ppp/8/8/8/8/8/R5K1 w - - 0 1, mossa a1a8).
+Se la consegna (o un indizio) SVELA LA RISPOSTA, aggiungi all'oggetto "_task": la nuova consegna (solo il testo di cosa fare,
+senza «Esercizio N · titolo») che chiede la stessa abilità senza nominare le risposte giuste (es. non «una per l'Italia e una per
+la Francia» ma «Seleziona le due coppie in cui bandiera e Stato corrispondono»); se serve cambia anche opzioni, indizi e definizioni."""
 
 
 def replace_specs(html: str, fixes: dict[str, dict]) -> str:
-    """Puts corrected specs in place of the broken ones (keyed by the original spec text) when they pass the checks."""
+    """Puts corrected specs in place of the broken ones (keyed by the original spec text) when they pass the checks.
+
+    A fix may carry "_task", the rewritten task of an exercise that gave its answer away: it replaces the task paragraphs
+    of the exercise box (its title stays)."""
     soup = BeautifulSoup(html or "", "html.parser")
     for pre in soup.select('div[data-type="check-exercise"] pre[data-part="spec"]'):
         fixed = fixes.get(pre.get_text())
-        if fixed is not None and not spec_issues(fixed):
-            pre.string = json.dumps(fixed, ensure_ascii=False)
+        if not isinstance(fixed, dict):
+            continue
+        fixed = dict(fixed)
+        new_task = str(fixed.pop("_task", "") or "").strip()
+        if spec_issues(fixed):
+            continue
+        block = pre.find_parent("div", attrs={"data-type": "check-exercise"})
+        task = _task_of(block) if block else None
+        title = task.find("p") if task else None
+        if new_task and task is not None:
+            title_text = title.get_text(" ", strip=True) if title else ""
+            if leak_issues(f"{title_text} {new_task}", fixed):
+                continue
+            for paragraph in list(task.children)[1 if title else 0:]:
+                paragraph.extract()
+            paragraph = soup.new_tag("p")
+            paragraph.string = new_task[:600]
+            task.append(paragraph)
+        elif task is not None and leak_issues(task.get_text(" ", strip=True), fixed):
+            continue
+        pre.string = json.dumps(fixed, ensure_ascii=False)
     return str(soup)
+
+
+_EXERCISE_TITLE = re.compile(r"^(\s*(?:Esercizio|Exercise)\s+)(\d+(?:\.\d+)?)(?=\s*(?:[·\-–—:.]|$))", re.I)
+
+
+def renumber_exercises(html: str, start: int = 1) -> tuple[str, int]:
+    """«Esercizio N · …» numbered in reading order from ``start`` (sections are written in parallel, each restarting or guessing
+    its numbers). Returns the html and the next number."""
+    number = start
+    if "data-callout" not in (html or ""):
+        return html, number
+    soup = BeautifulSoup(html, "html.parser")
+    changed = False
+    for box in soup.select('div[data-callout="exercise"]'):
+        first = box.find("p")
+        label = first.find(["strong", "b"]) if first else None
+        node = label or first
+        if node is None:
+            continue
+        for text in node.find_all(string=True):
+            match = _EXERCISE_TITLE.match(str(text))
+            if match:
+                text.replace_with(f"{match.group(1)}{number}{str(text)[match.end():]}")
+                number += 1
+                changed = True
+            break
+    return (str(soup) if changed else html), number
 
 
 def _printable(spec: dict) -> str:
@@ -314,6 +614,15 @@ def _printable(spec: dict) -> str:
         letters = " ".join("_" if ch.isalpha() else ch for ch in str(spec.get("word") or ""))
         clue = f"<p>{esc(spec.get('clue'))}</p>" if spec.get("clue") else ""
         return f"{clue}<p style=\"letter-spacing:4px\">{esc(letters)}</p>"
+    if kind == "map":
+        lines = ["<p><em>Esercizio sulla mappa: apri la versione online.</em></p>"]
+        if spec.get("mode") == "place":
+            lines.append("<p>Luoghi da collocare: " + esc(", ".join(str(p.get("name")) for p in spec.get("places") or [] if isinstance(p, dict))) + "</p>")
+        elif spec.get("mode") == "find":
+            lines.append("<p>Da trovare: " + esc(", ".join(str(t).split("|")[0] for t in spec.get("targets") or [])) + "</p>")
+        else:
+            lines += [f"<p>{n}. ______________</p>" for n in range(1, len(spec.get("targets") or []) + 1)]
+        return "".join(lines)
     if kind == "sudoku":
         return f"<p><em>Sudoku {esc(spec.get('size') or 9)}×{esc(spec.get('size') or 9)}: apri la versione online.</em></p>"
     return ""
