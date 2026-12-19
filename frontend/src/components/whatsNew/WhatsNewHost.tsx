@@ -128,6 +128,12 @@ export default function WhatsNewHost() {
   )
 }
 
+const CATEGORY_LABEL: Record<string, string> = {
+  new: 'Nuovo',
+  improved: 'Migliorato',
+  fixed: 'Corretto',
+}
+
 /** Same look as the support chat history: a recessed well of flat cards, one per guided section. */
 function WelcomeDialog({ release, onStart, onLater, onNever }: {
   release: ChangelogRelease
@@ -136,6 +142,8 @@ function WelcomeDialog({ release, onStart, onLater, onNever }: {
   onNever: () => void
 }) {
   const sections = tourSectionsOf(release)
+  // Releases written without guided sections still announce their news: list them instead of an empty tour.
+  const guided = sections.length > 0
   return (
     <Dialog open onOpenChange={open => { if (!open) onLater() }}>
       <DialogContent size="md" className="!gap-0 !p-0 overflow-hidden" showClose={false}>
@@ -152,19 +160,28 @@ function WelcomeDialog({ release, onStart, onLater, onNever }: {
 
         {release.summary && <p className="px-5 pt-2 text-[13px] leading-5 text-[var(--text-secondary)]">{release.summary}</p>}
 
-        <div className="px-4 pt-4">
-          <button type="button" onClick={() => onStart(0)} disabled={!sections.length}
+        {guided && <div className="px-4 pt-4">
+          <button type="button" onClick={() => onStart(0)}
             className="flex min-h-[var(--selection-height)] w-full items-center justify-center gap-2 rounded-[var(--selection-radius)] border-0 bg-[image:var(--selection-active-bg)] px-3 text-xs font-semibold text-[var(--selection-active-text)] shadow-[var(--selection-shadow)] transition-colors hover:bg-[var(--ds-control-hover)] disabled:opacity-50">
             <Play className="h-3.5 w-3.5" /> {tl("Inizia il tour guidato")}
           </button>
-        </div>
+        </div>}
 
         <div className="flex items-center justify-between px-5 pb-2 pt-5">
-          <span className="text-[11px] font-semibold text-[var(--text-muted)]">{tl("Sezioni")}</span>
-          <span className="text-[11px] font-semibold text-[var(--text-muted)]">{sections.length}</span>
+          <span className="text-[11px] font-semibold text-[var(--text-muted)]">{guided ? tl("Sezioni") : tl("Novità")}</span>
+          <span className="text-[11px] font-semibold text-[var(--text-muted)]">{guided ? sections.length : release.items.length}</span>
         </div>
 
         <div className="ds-board-col mx-3 max-h-[50vh] space-y-2.5 overflow-y-auto rounded-2xl bg-[var(--ds-well-tile)] p-2.5">
+          {!guided && release.items.map((item, index) => (
+            <Card key={`${item.title}-${index}`} className="ds-board-card px-3.5 py-3">
+              <span className="line-clamp-2 text-[13px] font-semibold leading-snug text-[var(--text-primary)]">{item.title}</span>
+              <span className="mt-1 block text-[11px] leading-4 text-[var(--text-secondary)]">{item.description}</span>
+              <span className="mt-2.5 inline-flex rounded-full bg-[var(--ds-well-tile)] px-2 py-0.5 text-[11px] font-semibold leading-4 text-[var(--text-secondary)]">
+                {tl(CATEGORY_LABEL[item.category] ?? CATEGORY_LABEL.improved)}
+              </span>
+            </Card>
+          ))}
           {sections.map((section, index) => (
             <Card key={section.key} className="ds-board-card group relative transition-colors">
               <button type="button" onClick={() => onStart(index)}
@@ -184,7 +201,9 @@ function WelcomeDialog({ release, onStart, onLater, onNever }: {
 
         <div className="flex items-center justify-between gap-2 px-4 py-3">
           <Button type="button" tone="neutral" surface="ghost" density="compact" onClick={onNever}>{tl("Non mostrare più")}</Button>
-          <Button type="button" tone="neutral" surface="ghost" density="compact" onClick={onLater}>{tl("Più tardi")}</Button>
+          {guided
+            ? <Button type="button" tone="neutral" surface="ghost" density="compact" onClick={onLater}>{tl("Più tardi")}</Button>
+            : <Button type="button" tone="accent" surface="solid" density="compact" onClick={onNever}>{tl("Ho capito")}</Button>}
         </div>
       </DialogContent>
     </Dialog>
