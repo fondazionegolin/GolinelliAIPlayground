@@ -8,7 +8,7 @@ import io
 import asyncio
 from pathlib import Path
 import logging
-from openai import AsyncOpenAI
+from openai import AsyncOpenAI, BadRequestError as OpenAIBadRequestError
 from anthropic import AsyncAnthropic
 from PIL import Image, ImageOps
 
@@ -20,6 +20,8 @@ logger = logging.getLogger(__name__)
 DEFAULT_OPENAI_CHAT_MODEL = "gpt-5.6-luna"
 # OpenAI families that take max_completion_tokens and no temperature (the gpt-6 family follows gpt-5).
 REASONING_OPENAI_PREFIXES = ("gpt-5", "gpt-6", "o1", "o3", "o4")
+# OpenRouter hosts that serve these open models at very low latency (measured 2026-12-18: whole short reply < 0.7 s).
+FAST_OPENROUTER_HOSTS: dict[str, tuple[str, ...]] = {"openai/gpt-oss-120b": ("groq", "cerebras")}
 LEGACY_OPENAI_CHAT_MODELS = {"gpt-5.4-mini", "gpt-5-mini", "gpt-5-nano"}
 GENERATED_IMAGE_MAX_SIDE = 1280
 GENERATED_IMAGE_WEBP_QUALITY = 82
@@ -526,6 +528,9 @@ class LLMService:
         # finish with zero answer text. thinking=False asks for minimal effort (some models refuse to
         # fully disable reasoning, so "low" rather than "enabled: false").
         extras = [{"reasoning": {"effort": "low"}}, {}] if thinking is False else [{"reasoning": {"effort": "high"}}, {}] if thinking is True else [{}]
+        if fast_hosts := FAST_OPENROUTER_HOSTS.get(model):
+            # Same model, served by low-latency inference hardware first (others stay as fallback).
+            extras = [{**extra, "provider": {"order": list(fast_hosts), "allow_fallbacks": True}} for extra in extras]
         stream = None
         for i, extra in enumerate(extras):
             try:
@@ -623,7 +628,7 @@ class LLMService:
                 system_prompt = await _with_search_results(system_prompt, messages)
 
         if provider == "openai":
-            source = self._stream_openai(messages, system_prompt, model, temperature, max_tokens, use_web_search)
+            source = self._stream_openai(messages, system_prompt, model, temperature, max_tokens, use_web_search, thinking)
         elif provider == "anthropic":
             source = self._stream_anthropic(messages, system_prompt, model, temperature, max_tokens, use_web_search)
         elif provider == "deepseek":
@@ -652,6 +657,7 @@ class LLMService:
         temperature: float,
         max_tokens: int,
         use_web_search: bool = False,
+        thinking: Optional[bool] = None,
     ) -> AsyncGenerator[str, None]:
         if not self.openai_client:
             raise RuntimeError("OpenAI client not configured")
@@ -685,12 +691,17 @@ class LLMService:
         is_o_series = model.startswith(REASONING_OPENAI_PREFIXES)
 
         if is_o_series:
-            stream = await self.openai_client.chat.completions.create(
-                model=model,
-                messages=formatted_messages,
-                max_completion_tokens=max_tokens,
-                stream=True,
-            )
+            request = {"model": model, "messages": formatted_messages, "max_completion_tokens": max_tokens, "stream": True}
+            if thinking is False:
+                # Live voice: no silent reasoning before the first word. Not every model accepts "none".
+                try:
+                    stream = await self.openai_client.chat.completions.create(**request, reasoning_effort="none")
+                except OpenAIBadRequestError as exc:
+                    if "reasoning_effort" not in str(exc):
+                        raise
+                    stream = await self.openai_client.chat.completions.create(**request)
+            else:
+                stream = await self.openai_client.chat.completions.create(**request)
         else:
             stream = await self.openai_client.chat.completions.create(
                 model=model,

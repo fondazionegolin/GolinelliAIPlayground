@@ -243,7 +243,7 @@ function DocumentThumbnail({ contentJson, type, title, className = '', showTypeB
     <div ref={frameRef} className={`pointer-events-none relative aspect-square overflow-hidden rounded-xl border border-slate-200 bg-white shadow-inner ${className}`} aria-label={tl("Anteprima di {0}", title)}>
       {content.previewImage ? <img src={content.previewImage} alt="" className="h-full w-full object-contain bg-slate-100" />
         : actualType === 'presentation' ? <SlidePreview content={content} title={title} />
-        : (actualType === 'document' || actualType === 'python' || actualType === 'workbook' || (actualType === 'pdf' && !content.url)) && html && !isFullHtml ? <DocumentPagePreview html={html} />
+        : (actualType === 'document' || actualType === 'python' || actualType === 'javascript' || actualType === 'workbook' || (actualType === 'pdf' && !content.url)) && html && !isFullHtml ? <DocumentPagePreview html={html} />
         : actualType === 'sheet' ? <SheetPreview data={content.data || []} />
         : !useLightweightPreview && actualType === 'pdf' && content.url ? <iframe src={`${content.url}#page=1&toolbar=0&navpanes=0`} title={title} className="h-full w-full border-0 bg-white" />
         : !useLightweightPreview && actualType === 'web' && (content.url || html) ? <iframe src={content.url} srcDoc={content.url ? undefined : html} sandbox="" title={title} className="h-full w-full border-0 bg-white" />

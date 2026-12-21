@@ -40,6 +40,17 @@ export const DEFAULT_BOT_AVATAR: BotAvatarStyle = {
 
 export const MARINO_AVATAR: BotAvatarStyle = { ...DEFAULT_BOT_AVATAR, model_id: MARINO_ID }
 
+/** How a 3D avatar moves: `speed` scales the pace of clips and gestures, `amplitude` how far gestures reach (1 = as animated). */
+export interface AvatarTemperament { speed: number; amplitude: number; fade: number }
+
+export const DEFAULT_TEMPERAMENT: AvatarTemperament = { speed: .65, amplitude: 1, fade: .25 }
+/** Marino is an elderly gentleman: slower, calmer, smaller gestures and softer transitions. */
+const ELDERLY_TEMPERAMENT: AvatarTemperament = { speed: .42, amplitude: .55, fade: .7 }
+
+export function avatarTemperament(style?: BotAvatarStyle | null): AvatarTemperament {
+  return style?.model_id === MARINO_ID ? ELDERLY_TEMPERAMENT : DEFAULT_TEMPERAMENT
+}
+
 // Keep in sync with app/services/avatar_persona.py.
 export const AVATAR_CUSTOMIZATION_ENABLED = false
 

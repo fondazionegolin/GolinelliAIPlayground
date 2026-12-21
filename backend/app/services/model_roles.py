@@ -47,6 +47,10 @@ class Role:
 ROLES: dict[str, Role] = {r.id: r for r in [
     Role("podcast.script", "voice", "Copione podcast", "Riassunti audio e podcast dal chatbot docente.", "text",
          (settings.DEFAULT_LLM_PROVIDER, settings.DEFAULT_LLM_MODEL), where=("Chatbot docente",)),
+    Role("chat.voice", "voice", "Risposte nelle chiamate vocali",
+         "Modello che scrive le risposte parlate nelle chiamate con l'assistente (Voce live). Conta la velocità: "
+         "gpt-oss-120b su OpenRouter viene servito da Groq o Cerebras e risponde in meno di un secondo.", "text",
+         ("openrouter", "openai/gpt-oss-120b"), where=("Supporto Docente",)),
     Role("chat.default", "chat", "Chatbot predefinito",
          "Modello di partenza di chat di sessione, chatbot docente, agenti e classificazione delle intenzioni.", "text",
          (settings.DEFAULT_LLM_PROVIDER, settings.DEFAULT_LLM_MODEL), provider_attr="DEFAULT_LLM_PROVIDER", model_attr="DEFAULT_LLM_MODEL",

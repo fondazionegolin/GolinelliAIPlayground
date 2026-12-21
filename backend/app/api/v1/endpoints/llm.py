@@ -707,7 +707,7 @@ async def _mint_realtime_voice_secret(
                         "type": "server_vad",
                         "threshold": 0.65,
                         "prefix_padding_ms": 350,
-                        "silence_duration_ms": 900,
+                        "silence_duration_ms": 700,
                         "create_response": False,
                         "interrupt_response": False,
                     } if automatic_turns else None,
@@ -1010,7 +1010,12 @@ async def synthesize_support_chat_speech(
     preferences = SupportChatSettings.model_validate(teacher.support_chat_settings or {})
     if preferences.eleven_voice_id:
         from app.services import voice_lab
-        if preferences.eleven_voice_id not in {voice["voice_id"] for voice in await voice_lab.visible_voices(db, teacher)}:
+        # Cached account voices (one lookup per sentence otherwise); a voice created meanwhile forces a refresh.
+        visible = {voice["voice_id"] for voice in await voice_lab.visible_voices(db, teacher, cached=True)}
+        if preferences.eleven_voice_id not in visible:
+            await voice_lab.cached_account_voices(fresh=True)
+            visible = {voice["voice_id"] for voice in await voice_lab.visible_voices(db, teacher, cached=True)}
+        if preferences.eleven_voice_id not in visible:
             raise HTTPException(404, "Voce non disponibile")
     speech = await call_tts.synthesize_timed(db, teacher, request.text, request.language.lower(),
         voice_id=preferences.eleven_voice_id, stability=preferences.eleven_stability, similarity=preferences.eleven_similarity)
@@ -5014,7 +5019,12 @@ async def teacher_chat_stream(
     provider = request.get("provider") or settings.DEFAULT_LLM_PROVIDER
     model = request.get("model") or default_model_for(provider)
     model = normalize_llm_model(provider, model) or default_model_for(provider)
-    agent_mode = request.get("agent_mode", "default")
+    # A turn of the live voice call: plain chat, short spoken reply (see generate_with_analytics_stream).
+    voice = request.get("voice") is True
+    if voice:
+        # Speed matters more than the chat's chosen model: the admin-assigned fast voice model answers.
+        provider, model = model_roles.pair_for("chat.voice")
+    agent_mode = "default" if voice else request.get("agent_mode", "default")
     max_tokens = min(int(request.get("max_tokens", 4096)), 16000)
     ui_language = get_ui_language(http_request)
 
@@ -5033,7 +5043,7 @@ async def teacher_chat_stream(
     # Resolved here, not inside the stream: the request's DB session is being closed while the stream starts.
     teacherbot_id = request.get("teacherbot_id")
     persona = await _teacher_persona(db, teacher, teacherbot_id, content)
-    if not teacherbot_id and request.get("conversation_id") and agent_mode == "default":
+    if not teacherbot_id and (request.get("conversation_id") or voice) and agent_mode == "default":
         avatar_context = support_avatar_instructions(SupportChatSettings.model_validate(teacher.support_chat_settings or {}))
         if avatar_context:
             prompt = teacher.support_chat_system_prompt or get_profile("teacher_support")["system_prompt"]
@@ -5152,13 +5162,22 @@ async def teacher_chat_stream(
 
                 session_id_str = view_session_id or request.get("session_id")
 
+                # Weather questions: real forecast data (Open-Meteo) instead of a slow, generic web search.
+                from app.services import weather_service
+                weather_wanted = weather_service.is_weather_request(content)
+
                 # Yield status immediately so NGINX/client know the connection is alive
-                if _needs_web_search(llm_messages):
+                if weather_wanted:
+                    yield f"data: {json.dumps({'type': 'status', 'message': '🌦️ Consulto le previsioni meteo...'})}\n\n"
+                elif _needs_web_search(llm_messages):
                     yield f"data: {json.dumps({'type': 'status', 'message': '🔍 Ricerca sul web in corso...'})}\n\n"
                 else:
                     yield f"data: {json.dumps({'type': 'status', 'message': '💬 Elaborazione risposta...'})}\n\n"
 
                 context, _ = await load_teacher_context(db, teacher)
+                weather_block = await weather_service.forecast_block(db, teacher, content) if weather_wanted else None
+                if weather_block:
+                    context = weather_block + "\n\n---\n\n" + context
 
                 async for frame in annotate_for_request(db, teacher, session_id_str, content):
                     yield frame
@@ -5199,6 +5218,8 @@ async def teacher_chat_stream(
                     custom_system_prompt=persona or teacher.support_chat_system_prompt or None,
                     ui_language=ui_language,
                     max_tokens=max_tokens,
+                    voice=voice,
+                    allow_web_search=not weather_block,
                 ):
                     full_content += chunk
                     yield f"data: {json.dumps({'type': 'chunk', 'content': chunk})}\n\n"

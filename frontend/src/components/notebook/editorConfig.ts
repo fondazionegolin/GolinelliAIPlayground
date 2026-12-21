@@ -324,8 +324,10 @@ export function getEditorExtensions(
   fontFamily: NotebookFontFamily,
   runKeys: Extension,
   fontWeight = 400,
+  /** Another language for the same editor setup (e.g. the HTML page of a JavaScript exercise). */
+  languageOverride?: Extension,
 ): Extension[] {
-  const language = projectType === 'python' || projectType === 'microbit'
+  const language = languageOverride ? languageOverride : projectType === 'python' || projectType === 'microbit'
     ? python()
     : javascript({ jsx: false, typescript: projectType === 'circuitplayground' })
 

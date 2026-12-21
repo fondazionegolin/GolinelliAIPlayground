@@ -441,9 +441,11 @@ def _context_block(context: dict) -> str:
         parts.append(f"TESTO SELEZIONATO:\n{selection}")
     kinds = context.get("exercises") if isinstance(context.get("exercises"), dict) else {}
     python_count, checked_count = int(_num(kinds.get("python"), 0, 999) or 0), int(_num(kinds.get("checked"), 0, 999) or 0)
-    if python_count or checked_count:
+    js_count = int(_num(kinds.get("javascript"), 0, 999) or 0)
+    if python_count or checked_count or js_count:
+        code_cells = f"{python_count} celle Python eseguibili, " + (f"{js_count} celle JavaScript eseguibili, " if js_count else "")
         parts.append(
-            f"ESERCIZI GIÀ NEL DOCUMENTO: {python_count} celle Python eseguibili, {checked_count} esercizi verificati in pagina "
+            f"ESERCIZI GIÀ NEL DOCUMENTO: {code_cells}{checked_count} esercizi verificati in pagina "
             "(nel testo sopra vedi solo le consegne). Ogni nuovo esercizio va scritto nello stesso modo: consegna nel box "
             "«Esercizio N · …» SUBITO SEGUITA dal suo blocco (python-exercise o check-exercise), mai solo testo. "
             "Continua la numerazione degli esercizi esistenti."
@@ -512,7 +514,7 @@ async def write_text(
     )
 
     python_doc, workbook = exercise_mode(instruction, context)
-    exercise_rules = check_exercises.exercise_rules(f"{instruction}{' python' if python_doc else ''}") if workbook else ""
+    exercise_rules = check_exercises.exercise_rules(f"{instruction}{' ' + code_language(instruction, context) if python_doc else ''}") if workbook else ""
     default_system = WRITE_SYSTEM_PROMPT + ("\n\n" + exercise_rules if exercise_rules else "")
     if not workbook and _ASKS_MAPS.search(instruction or ""):
         default_system += "\n\n" + check_exercises.MAP_RULES
@@ -616,6 +618,18 @@ async def write_text(
 _ASKS_EXERCISES = re.compile(r"\bes\w{0,3}[cs]?izi\w*|\bquiz\w*|\bexercis\w*|\bcruciverba\b|\bimpiccato\b|\bsudoku\b|\bscacch\w*", re.I)
 
 
+def code_language(instruction: str, context: dict) -> str:
+    """«python» or «javascript» for the code cells of a write: the one the request names, else the one the document already uses."""
+    if python_exercises.wants_javascript(instruction):
+        return "javascript"
+    if re.search(r"\bpython\b", instruction or "", re.I):
+        return "python"
+    kinds = context.get("exercises") if isinstance(context.get("exercises"), dict) else {}
+    if int(_num(kinds.get("javascript"), 0, 999) or 0) > int(_num(kinds.get("python"), 0, 999) or 0):
+        return "javascript"
+    return "javascript" if python_exercises.wants_javascript(str(context.get("title") or "")) else "python"
+
+
 def exercise_mode(instruction: str, context: dict) -> tuple[bool, bool]:
     """(python cells, checked exercises) for a Document Builder write.
 
@@ -625,8 +639,9 @@ def exercise_mode(instruction: str, context: dict) -> tuple[bool, bool]:
     title = str(context.get("title") or "")
     signal = f"{title}\n{instruction}"
     context_text = json.dumps(context, ensure_ascii=False)
-    python_doc = (bool(kinds.get("python")) or "python-exercise" in context_text or python_exercises.is_python_workbook(signal)
-                  or (bool(_ASKS_EXERCISES.search(instruction)) and bool(re.search(r"\b(?:python|coding|programm\w*)\b", signal, re.I))))
+    python_doc = (bool(kinds.get("python")) or bool(kinds.get("javascript")) or "python-exercise" in context_text
+                  or python_exercises.is_python_workbook(signal)
+                  or (bool(_ASKS_EXERCISES.search(instruction)) and bool(re.search(r"\b(?:python|javascript|js|coding|programm\w*)\b", signal, re.I))))
     checked_doc = (python_doc or bool(kinds.get("checked")) or "check-exercise" in context_text
                    or check_exercises.is_workbook(signal) or bool(_ASKS_EXERCISES.search(instruction)))
     return python_doc, checked_doc
@@ -827,12 +842,13 @@ async def generate_document_stream(
     if plan:
         workbook = True
         if workbook_plan.uses_python(plan):
-            brief = f"{brief}\nEsercizi di programmazione Python."
+            brief = f"{brief}\nEsercizi di programmazione {workbook_plan.code_language(plan)}."
     if workbook is None:
         workbook = check_exercises.is_workbook(f"{title_hint}\n{brief}")
     python_doc = workbook and python_exercises.is_python_workbook(f"{title_hint}\n{brief}")
     outline_system = GENERATE_OUTLINE_PROMPT + (
-        "\n" + check_exercises.WORKBOOK_OUTLINE_RULES + ("\n" + python_exercises.PY_OUTLINE_RULES if python_doc else "") if workbook else "")
+        "\n" + check_exercises.WORKBOOK_OUTLINE_RULES
+        + ("\n" + python_exercises.outline_rules_for(f"{title_hint}\n{brief}") if python_doc else "") if workbook else "")
     section_system = GENERATE_SECTION_PROMPT + (
         "\n\n" + check_exercises.exercise_rules(f"{title_hint}\n{brief}") + "\n\n" + check_exercises.WORKBOOK_SECTION_RULES if workbook else "")
     if images is None:

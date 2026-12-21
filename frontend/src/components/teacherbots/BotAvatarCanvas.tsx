@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
-import { MARINO_ID, type BotAvatarStyle } from '@/lib/botAvatar'
+import { MARINO_ID, avatarTemperament, type BotAvatarStyle } from '@/lib/botAvatar'
 import { createAvatarProps, createBotAvatarRig } from './botAvatarRig'
 import type { AvatarActivity, AvatarPose } from './botAvatarMotion'
 import type { loadMeshyAvatar } from './meshyAvatarRig'
@@ -35,7 +35,6 @@ interface Props {
 
 const ONE_SHOT_MS = 10000
 const IDLE_FRAME_MS = 32
-const MOTION_SPEED = .65
 const isClipAct = (act: AvatarAct | null) => !!act && (CLIP_ACTS as readonly string[]).includes(act)
 /** Avatars whose face detection was already attempted in this page (one try each). */
 const faceAttempts = new Set<string>()
@@ -105,6 +104,7 @@ export default function BotAvatarCanvas({ appearance, pose, activity, analyser, 
           }).catch(() => {})
       }
       remoteRig = loaded
+      loaded.setTemperament(temperament)
       setHasFacialRig(loaded.hasFacialRig)
       rig.root.visible = false
       scene.add(loaded.root)
@@ -151,6 +151,8 @@ export default function BotAvatarCanvas({ appearance, pose, activity, analyser, 
       controls.update()
     }
 
+    // Pace and reach of the movements: an elderly character (Marino) moves slower and calmer.
+    const temperament = avatarTemperament(input.current.appearance)
     const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
     let frame = 0
     let visible = true
@@ -254,7 +256,7 @@ export default function BotAvatarCanvas({ appearance, pose, activity, analyser, 
         sceneStartedAt = now
       }
       if (current.pose !== lastPose) { lastPose = current.pose; poseStartedAt = now }
-      const time = (sceneActivity ? now - sceneStartedAt : now - poseStartedAt) / 1000 * MOTION_SPEED
+      const time = (sceneActivity ? now - sceneStartedAt : now - poseStartedAt) / 1000 * temperament.speed
       const animated = remoteRig
         ? gentle || (facialOnly && remoteRig.hasFace) || (!reduced && (remoteRig.animated || remoteRig.hasFace || !!cueScene)) || (!!(remote || spoken) && remoteRig.hasFacialRig)
         : gentle || (!reduced && (!!sceneActivity || current.pose === 'thinking' || current.pose === 'speaking' || current.pose === 'listening'))
@@ -267,7 +269,7 @@ export default function BotAvatarCanvas({ appearance, pose, activity, analyser, 
       }
       if (remoteRig) {
         remoteRig.setExpression(current.expression ?? cueEmotion ?? (current.pose === 'thinking' ? 'thinking' : current.pose === 'listening' ? 'curious' : 'neutral'))
-        remoteRig.pose(current.pose, sceneActivity, time, loudness, rounding, blend, reduced, dt * MOTION_SPEED)
+        remoteRig.pose(current.pose, sceneActivity, time, loudness, rounding, blend, reduced, dt * temperament.speed)
         if (gentle) remoteRig.poseGentle(current.pose, time, loudness)
         props.show(remoteRig.hand ? sceneActivity : null, remoteRig.hand ?? remoteRig.root, time, lastCue?.scene)
       } else if (rig.root.visible) {

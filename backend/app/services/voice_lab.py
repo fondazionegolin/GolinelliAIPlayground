@@ -104,11 +104,34 @@ async def models() -> list[dict]:
              "languages": m.get("languages", [])} for m in data]
 
 
-async def visible_voices(db, teacher) -> list[dict]:
+_CACHE: dict[str, tuple[float, list[dict]]] = {}
+CATALOGUE_TTL = 600.0
+
+
+async def _cached(key: str, load, fresh: bool) -> list[dict]:
+    """The model catalogue and account voices change rarely; live speech reads them for every sentence."""
+    import time
+    hit = _CACHE.get(key)
+    if not fresh and hit and time.monotonic() - hit[0] < CATALOGUE_TTL:
+        return hit[1]
+    value = await load()
+    _CACHE[key] = (time.monotonic(), value)
+    return value
+
+
+async def cached_models(fresh: bool = False) -> list[dict]:
+    return await _cached("models", models, fresh)
+
+
+async def cached_account_voices(fresh: bool = False) -> list[dict]:
+    return await _cached("voices", account_voices, fresh)
+
+
+async def visible_voices(db, teacher, *, cached: bool = False) -> list[dict]:
     from sqlalchemy import select
     from app.models.voice_lab import VoiceLabItem
     records = (await db.execute(select(VoiceLabItem).where(VoiceLabItem.kind == "voice"))).scalars().all()
     private = {item.provider_id: item for item in records}
     return [{**v, "owned": v["voice_id"] in private, "item_id": str(private[v["voice_id"]].id) if v["voice_id"] in private else None}
-            for v in await account_voices()
+            for v in (await cached_account_voices() if cached else await account_voices())
             if v["voice_id"] not in private or (private[v["voice_id"]].owner_id == teacher.id and private[v["voice_id"]].tenant_id == teacher.tenant_id)]

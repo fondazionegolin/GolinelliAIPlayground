@@ -546,6 +546,7 @@ export default function RealtimeInterrogationPanel({
     let pending = ''
     let speechPrefix = ''
     let speechBlocked = false
+    let spoke = false
     try {
       const answer = await answerVoiceTurnRef.current!(text, history, controller.signal, {
         opening,
@@ -560,9 +561,11 @@ export default function RealtimeInterrogationPanel({
           const speakable = unsafe < 0 ? chunk : chunk.slice(0, unsafe)
           speechPrefix += speakable
           if (unsafe >= 0) speechBlocked = true
-          const result = takeSpeakable(pending + speakable, false)
+          // Until the first words are out, a long opening sentence is cut at a clause so the voice starts sooner.
+          const result = takeSpeakable(pending + speakable, false, !spoke)
           pending = result.rest
           if (result.chunks.length) {
+            spoke = true
             setVoiceStatus('')
             setVoiceProgress(previous => previous === 'speaking' ? previous : 'synthesizing')
             result.chunks.forEach(part => speechRef.current?.enqueue(part))

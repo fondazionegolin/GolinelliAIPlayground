@@ -6,7 +6,7 @@ import { KIND_COLOR_HEX, KIND_LABEL, type CheckKind } from '@/lib/checkExercise'
  * Guided «Eserciziario» (Documenti): the teacher sets the brief, the AI proposes the chapters (lesson points + planned
  * exercises), the teacher edits them, then the document generator writes exactly that plan. Backend: `workbook_plan.py`.
  */
-export type PlanKind = CheckKind | 'python'
+export type PlanKind = CheckKind | 'python' | 'javascript'
 
 export interface WorkbookBrief {
   topic: string
@@ -31,10 +31,10 @@ export const EMPTY_WORKBOOK_BRIEF: WorkbookBrief = {
   topic: '', audience: '', chapters: 4, exercises: 4, kinds: [], lesson: 'completa', images: false, source_text: '',
 }
 
-export const PLAN_KINDS: PlanKind[] = ['answer', 'choice', 'order', 'graph', 'geometry', 'map', 'cloze', 'crossword', 'hangman', 'chess', 'sudoku', 'python']
+export const PLAN_KINDS: PlanKind[] = ['answer', 'choice', 'order', 'graph', 'geometry', 'map', 'cloze', 'crossword', 'hangman', 'chess', 'sudoku', 'python', 'javascript']
 
-export const planKindLabel = (kind: PlanKind) => (kind === 'python' ? 'Python' : KIND_LABEL[kind])
-export const planKindColor = (kind: PlanKind) => (kind === 'python' ? '#0f766e' : KIND_COLOR_HEX[kind])
+export const planKindLabel = (kind: PlanKind) => (kind === 'python' ? 'Python' : kind === 'javascript' ? 'JavaScript' : KIND_LABEL[kind])
+export const planKindColor = (kind: PlanKind) => (kind === 'python' ? '#0f766e' : kind === 'javascript' ? '#a16207' : KIND_COLOR_HEX[kind])
 
 export const newPlanId = () => Math.random().toString(36).slice(2, 12)
 

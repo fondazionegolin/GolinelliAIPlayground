@@ -113,7 +113,7 @@ async def _ffmpeg_mp3(data: bytes, *, pcm: bool) -> bytes:
 
 async def eleven_model_for(language: str, preference: tuple[str, ...] = ELEVEN_MODEL_PREFERENCE) -> tuple[str, int]:
     """(model id, max characters per request) of the first preferred ElevenLabs model that speaks `language`."""
-    catalogue = [m for m in await eleven.models() if m["tts"]]
+    catalogue = [m for m in await eleven.cached_models() if m["tts"]]
     for wanted in preference:
         for model in catalogue:
             codes = {str(l.get("language_id", "")).lower() for l in model.get("languages") or []}
@@ -123,7 +123,7 @@ async def eleven_model_for(language: str, preference: tuple[str, ...] = ELEVEN_M
 
 
 async def default_eleven_voice() -> str:
-    voices = await eleven.account_voices()
+    voices = await eleven.cached_account_voices()
     if not voices:
         raise HTTPException(503, "Nessuna voce ElevenLabs disponibile")
     return voices[0]["voice_id"]

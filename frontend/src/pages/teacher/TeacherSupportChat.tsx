@@ -1548,6 +1548,8 @@ function TeacherSupportChatBase({ onMinimize, onClose, sidebarMode = false, dock
       onCalendarEvent?: (event: { id: string; title: string; event_date: string; event_time?: string; color: string }) => void
       onFallback?: () => void
       noFallbackAfterChunk?: boolean
+      /** Live voice call turn: short spoken reply, plain chat. */
+      voice?: boolean
     }
   ): Promise<{ content: string; provider?: string; model?: string; token_usage_json?: TokenUsageJson | null }> => {
     const modelInfo = availableModels.find(m => m.id === selectedModel)
@@ -1575,6 +1577,7 @@ function TeacherSupportChatBase({ onMinimize, onClose, sidebarMode = false, dock
           kb_project_ids: attachedNotebooks.map((n) => n.id),
           teacherbot_id: activeBotRef.current?.id ?? null,
           report_context: supportContextPayload(supportViewRef.current),
+          ...(opts?.voice ? { voice: true } : {}),
         })
       })
       notifyJobsChanged()
@@ -3943,7 +3946,7 @@ REGOLE IMPORTANTI:
             })()
             const result = await runStreamingRequest(text, history.map((turn, index) => ({
               id: `voice-history-${index}`, role: turn.role, content: turn.content, timestamp: new Date(),
-            })), { signal, sessionId, mode: voiceOptions?.opening ? 'default' : undefined,
+            })), { signal, sessionId, mode: 'default', voice: true,
               onChunk: voiceOptions?.onChunk, onStatus: voiceOptions?.onStatus, noFallbackAfterChunk: true })
             return result.content
           }}

@@ -106,7 +106,7 @@ mappa che li mostra, prima degli esercizi: 1-2 per capitolo, mai la soluzione di
 
 WORKBOOK_OUTLINE_RULES = """Questo documento è un «Eserciziario» a capitoli che verifica le competenze di chi lo usa:
 - Ogni sezione è un capitolo («Capitolo N · titolo»): breve spiegazione con esempi svolti, poi esercizi verificati in pagina
-  (in "elements" metti "exercise" e i tipi adatti tra answer, choice, order, graph, geometry, crossword, chess, sudoku, cloze, hangman, python_exercise),
+  (in "elements" metti "exercise" e i tipi adatti tra answer, choice, order, graph, geometry, crossword, chess, sudoku, cloze, hangman, python_exercise, javascript_exercise),
   dal più facile al più difficile; 3-6 esercizi per capitolo.
 - Chiudi ogni capitolo con la sottosezione «Verifica delle competenze»: un box con le competenze verificate («So …») e 2-3 esercizi di sintesi.
 - Una sezione = un capitolo completo (spiegazione + esercizi + verifica): MAI sezioni separate solo per gli esercizi; 3-6 capitoli.
@@ -135,8 +135,10 @@ TIPOGRAFIA (il quaderno deve sembrare un buon libro di testo):
 def exercise_rules(brief: str) -> str:
     """Rules for the section writer: checked exercises and maps, plus the Python cells when the workbook is about coding."""
     rules = CHECK_EXERCISE_RULES + "\n\n" + MAP_RULES
-    if python_exercises.is_python_workbook(brief or "") or re.search(r"\b(?:python|coding|programmazione)\b", brief or "", re.I):
-        rules += "\n\nPer la programmazione usa le celle Python (non check-exercise):\n" + python_exercises.PY_EXERCISE_RULES
+    if python_exercises.is_python_workbook(brief or "") or re.search(r"\b(?:python|javascript|js|coding|programmazione)\b", brief or "", re.I):
+        language = "JavaScript" if python_exercises.wants_javascript(brief or "") else "Python"
+        rules += (f"\n\nPer la programmazione usa le celle {language} (non check-exercise):\n"
+                  + python_exercises.exercise_rules_for(brief or ""))
     return rules
 
 

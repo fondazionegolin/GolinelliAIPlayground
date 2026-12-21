@@ -56,10 +56,10 @@ export function buildWritingContext(editor: Editor, title: string, target: { kin
   const { from, to } = resolveRange(editor, target)
   const outline: Array<{ level: number; text: string }> = []
   // Exercise blocks are atoms with no text: the writer must hear they exist, or it answers an «add exercises» with plain prose.
-  const exercises = { python: 0, checked: 0 }
+  const exercises = { python: 0, javascript: 0, checked: 0 }
   doc.descendants((node) => {
     if (node.type.name === 'heading') outline.push({ level: Number(node.attrs.level) || 1, text: node.textContent.trim().slice(0, 120) })
-    else if (node.type.name === 'pythonExercise') exercises.python += 1
+    else if (node.type.name === 'pythonExercise') exercises[node.attrs.lang === 'javascript' ? 'javascript' : 'python'] += 1
     else if (node.type.name === 'checkExercise') exercises.checked += 1
     return true
   })

@@ -25,6 +25,14 @@ describe('takeSpeakable', () => {
   it('merges very short sentences with the next one', () => {
     expect(takeSpeakable('Sì. Certo, te lo preparo subito per domani.', true).chunks).toEqual(['Sì. Certo, te lo preparo subito per domani.'])
   })
+  it('eagerly speaks the first clause of a long opening sentence', () => {
+    const text = 'Invita i più timidi a parlare in piccoli gruppi prima del dibattito, così si sentono più sicuri; poi chiedi un portavoce. Ancora'
+    expect(takeSpeakable(text, false, true)).toEqual({
+      chunks: ['Invita i più timidi a parlare in piccoli gruppi prima del dibattito,', 'così si sentono più sicuri; poi chiedi un portavoce.'],
+      rest: 'Ancora',
+    })
+    expect(takeSpeakable('Ciao, sono il tuo assistente. Posso', false, true).chunks).toEqual(['Ciao, sono il tuo assistente.'])
+  })
   it('cuts overlong text', () => {
     const { chunks } = takeSpeakable('parola '.repeat(200), true)
     expect(chunks.length).toBeGreaterThan(2)

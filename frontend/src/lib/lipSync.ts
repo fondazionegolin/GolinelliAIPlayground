@@ -55,8 +55,25 @@ const SENTENCE_END = /[.!?…]+["'”’)\]]*(?:\s+|$)|\n+/g
 const MIN_CHUNK = 28
 const MAX_CHUNK = 500
 
-/** Splits streamed text into speakable chunks. Without `flush`, the unfinished tail stays in `rest`. */
-export function takeSpeakable(buffer: string, flush: boolean): { chunks: string[]; rest: string } {
+const CLAUSE_END = /[,;:]\s/g
+const EAGER_MIN = 40
+
+/**
+ * Splits streamed text into speakable chunks. Without `flush`, the unfinished tail stays in `rest`.
+ * `eager`: nothing of the reply has been spoken yet, so a long first sentence may be cut at a clause
+ * (comma, semicolon, colon) to start the voice sooner.
+ */
+export function takeSpeakable(buffer: string, flush: boolean, eager = false): { chunks: string[]; rest: string } {
+  if (eager) {
+    const sentence = buffer.search(/[.!?…]/)
+    const head = sentence < 0 ? buffer : buffer.slice(0, sentence)
+    for (const match of head.matchAll(CLAUSE_END)) {
+      const end = match.index + match[0].length
+      if (end < EAGER_MIN) continue
+      const next = takeSpeakable(buffer.slice(end), flush)
+      return { chunks: [buffer.slice(0, end).trim(), ...next.chunks], rest: next.rest }
+    }
+  }
   const chunks: string[] = []
   let pending = ''
   let last = 0

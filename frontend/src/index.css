@@ -1463,6 +1463,7 @@ html, body { overflow-x: clip; }
 
 /* «Eserciziario Python»: outside the editor (thumbnails, static previews) an exercise shows only its starter code. */
 div[data-type="python-exercise"] > pre[data-part="solution"],
-div[data-type="python-exercise"] > pre[data-part="tests"] { display: none; }
+div[data-type="python-exercise"] > pre[data-part="tests"],
+div[data-type="python-exercise"] > pre[data-part="html"] { display: none; }
 /* CodeMirror's default dotted focus outline reads as stray lines inside the page. */
 .python-exercise .cm-editor.cm-focused { outline: none; }

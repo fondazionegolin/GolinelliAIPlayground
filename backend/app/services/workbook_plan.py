@@ -24,6 +24,7 @@ KINDS: dict[str, str] = {
     "hangman": "Impiccato",
     "map": "Mappa (trova regioni e paesi, nomina le aree, colloca città e luoghi)",
     "python": "Cella Python con test",
+    "javascript": "Cella JavaScript con test (console, o pagina web per DOM ed eventi)",
 }
 
 AUDIENCES = ("Scuola primaria", "Secondaria di I grado", "Secondaria di II grado", "Università", "Adulti")
@@ -47,7 +48,7 @@ Regole:
   imperfetto»). NON scrivere nel task opzioni A) B) C), trattini, spazi da riempire o lo svolgimento: li scrive l'autore.
 - Un cruciverba usa 4-9 parole del capitolo, mai una sola; esercizi dello stesso capitolo verificano cose diverse.
 - Scegli il tipo che verifica davvero l'abilità: matematica → answer, graph, geometry; concetti → choice, order;
-  lessico → crossword, hangman, cloze; grammatica e lingue → cloze; logica → chess, sudoku, order, choice; programmazione → python;
+  lessico → crossword, hangman, cloze; grammatica e lingue → cloze; logica → chess, sudoku, order, choice; programmazione → python, oppure javascript se il docente chiede JavaScript o pagine web;
   geografia e storia (regioni, stati, città, viaggi, imperi) → map, insieme a order (cronologie) e choice.
 - "check": true chiude il capitolo con «Verifica delle competenze» (2 esercizi di sintesi scritti dall'autore).
 - Niente soluzioni nelle consegne. Lingua: quella indicata.
@@ -158,7 +159,7 @@ def normalize_chapter(raw: Any, allowed: Optional[list[str]] = None) -> Optional
         if not isinstance(item, dict):
             continue
         kind = str(item.get("kind") or "").strip()
-        kind = "python" if kind in ("python_exercise", "code") else kind
+        kind = "python" if kind in ("python_exercise", "code") else "javascript" if kind in ("javascript_exercise", "js") else kind
         task = _clean(item.get("task"), 300)
         if kind not in KINDS or not task:
             continue
@@ -227,7 +228,8 @@ def chapter_instructions(item: dict) -> str:
     lines = []
     if exercises:
         lines.append("ESERCIZI DECISI DAL DOCENTE per la parte «Esercizi», in quest'ordine, uno per voce, con il tipo indicato "
-                     "(python = cella Python con test, gli altri = check-exercise con quel \"kind\"):")
+                     "(python = cella Python con test, javascript = cella JavaScript con test, "
+                     "gli altri = check-exercise con quel \"kind\"):")
         lines += [f"{n}. [{exercise['kind']}] {exercise['task']}" for n, exercise in enumerate(exercises, 1)]
         lines.append("Non aggiungerne altri in «Esercizi» e non toglierne: questo elenco prevale sul numero minimo delle regole generali.")
     if item.get("check", True):
@@ -237,5 +239,15 @@ def chapter_instructions(item: dict) -> str:
     return "\n".join(lines)
 
 
+def _planned_kinds(plan: dict) -> list[str]:
+    return [exercise.get("kind") for chapter in plan.get("chapters") or [] for exercise in chapter.get("exercises") or []]
+
+
 def uses_python(plan: dict) -> bool:
-    return any(exercise.get("kind") == "python" for chapter in plan.get("chapters") or [] for exercise in chapter.get("exercises") or [])
+    """The plan has code cells (Python or JavaScript)."""
+    return any(kind in ("python", "javascript") for kind in _planned_kinds(plan))
+
+
+def code_language(plan: dict) -> str:
+    kinds = _planned_kinds(plan)
+    return "JavaScript" if kinds.count("javascript") > kinds.count("python") else "Python"

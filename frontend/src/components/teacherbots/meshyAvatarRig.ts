@@ -141,6 +141,14 @@ export function meshyAvatarFromGltf(gltf: Awaited<ReturnType<GLTFLoader['parseAs
     }
   }
 
+  // Temperament: how far gestures reach (1 = as animated) and how long one gesture blends into the next, in seconds.
+  let amplitude = 1
+  let fade = .25
+  function setTemperament(next: { amplitude: number; fade: number }) {
+    amplitude = THREE.MathUtils.clamp(next.amplitude, 0, 1)
+    fade = Math.max(0, next.fade)
+  }
+
   // Keep the model's resting pose; offsets are reapplied to it each frame instead of accumulating.
   const gestureBones = [head, torso, ...arms.flatMap(({ upperBone, elbowBone }) => [upperBone, elbowBone])]
   let gestureRest: (THREE.Quaternion | null)[] | null = null
@@ -150,7 +158,7 @@ export function meshyAvatarFromGltf(gltf: Awaited<ReturnType<GLTFLoader['parseAs
     const apply = (index: number, x: number, y: number, z: number) => {
       const bone = gestureBones[index]
       const rest = gestureRest?.[index]
-      if (bone && rest) bone.quaternion.copy(rest).multiply(rotation.setFromEuler(euler.set(x, y, z)))
+      if (bone && rest) bone.quaternion.copy(rest).multiply(rotation.setFromEuler(euler.set(x * amplitude, y * amplitude, z * amplitude)))
     }
     apply(0, motion.head.x, motion.head.y, motion.head.z)
     apply(1, motion.torso.x, motion.torso.y, motion.torso.z)
@@ -180,9 +188,29 @@ export function meshyAvatarFromGltf(gltf: Awaited<ReturnType<GLTFLoader['parseAs
     mixer.addEventListener('finished', event => {
       if (performing && event.action === performing.action) performing = null
     })
+    // Calm reference: the first frame of the idle clip. A calmer temperament pulls every gesture part of the way back to it.
+    const idleAction = actions.get('idle')!
+    idleAction.play()
+    mixer.update(0)
+    const skeleton = [...bones.values()]
+    const calmRotations = skeleton.map(bone => bone.quaternion.clone())
+    const calmPositions = skeleton.map(bone => bone.position.clone())
+    idleAction.stop()
+    const animatedRotation = new THREE.Quaternion()
+    const animatedPosition = new THREE.Vector3()
+    function soften() {
+      if (amplitude >= 1) return
+      skeleton.forEach((bone, index) => {
+        animatedRotation.copy(bone.quaternion)
+        bone.quaternion.copy(calmRotations[index]).slerp(animatedRotation, amplitude)
+        animatedPosition.copy(bone.position)
+        bone.position.lerpVectors(calmPositions[index], animatedPosition, amplitude)
+      })
+    }
     return {
       root, height, hand, hasFacialRig, hasFace, setExpression, poseGentle, animated: true,
       get hasClips() { return hasClips },
+      setTemperament,
       /** Plays a library gesture (once, or looping until the next one); false when this avatar has no such clip. */
       perform(act: AvatarAct | null, loop: boolean) {
         const action = act ? actions.get(act) : undefined
@@ -214,13 +242,14 @@ export function meshyAvatarFromGltf(gltf: Awaited<ReturnType<GLTFLoader['parseAs
         const chosen = next ?? actions.get('idle')!
         if (reduced && !wasReduced) mixer.stopAllAction()
         if (chosen !== active || reduced !== wasReduced) {
-          if (!reduced && chosen !== active) active?.fadeOut(.25)
+          if (!reduced && chosen !== active) active?.fadeOut(fade)
           chosen.reset().setEffectiveWeight(1).play()
-          if (!reduced && active && !wasReduced) chosen.fadeIn(.25)
+          if (!reduced && active && !wasReduced) chosen.fadeIn(fade)
           active = chosen
           wasReduced = reduced
         }
         mixer.update(reduced ? 0 : dt)
+        if (!reduced) soften()
         if ((scene || (!reduced && !performing && mode === 'listening')) && arms.length === 2) overlayScene(mode, scene, time, loudness, reduced)
         poseMouth(loudness, rounding, blend)
       },
@@ -231,6 +260,7 @@ export function meshyAvatarFromGltf(gltf: Awaited<ReturnType<GLTFLoader['parseAs
     return {
       root, height, hand: null, dispose, animated: false, hasFace, setExpression, poseGentle, hasClips: false,
       perform: (_act: AvatarAct | null, _loop: boolean) => false,
+      setTemperament,
       hasFacialRig: hasFacialRig ? true : null,
       pose(_mode: AvatarPose, _activity: AvatarActivity | null, _time: number, loudness: number, rounding: number, blend: number) {
         poseMouth(loudness, rounding, blend)
@@ -273,6 +303,7 @@ export function meshyAvatarFromGltf(gltf: Awaited<ReturnType<GLTFLoader['parseAs
   return {
     root, height, hand, pose, dispose, hasFacialRig, hasFace, setExpression, poseGentle, animated: true, hasClips: false,
     perform: (_act: AvatarAct | null, _loop: boolean) => false,
+    setTemperament,
   }
 }
 

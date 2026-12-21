@@ -20,6 +20,59 @@ from app.schemas.content import (
 
 logger = logging.getLogger(__name__)
 
+VOICE_REPLY_RULES = """SEI IN UNA CHIAMATA VOCALE: ogni parola che scrivi viene letta ad alta voce subito.
+- Rispondi come in una conversazione parlata: di norma 2-4 frasi brevi, al massimo circa 80 parole.
+- La prima frase arriva dritta al punto ed è breve: niente premesse né ripetizioni della domanda.
+- Solo testo semplice: niente markdown, elenchi puntati, tabelle, titoli, emoji, link o codice (l'unico tag ammesso è CALENDAR_EVENT, in fondo e solo se richiesto).
+- Se servono più passaggi, raccontali a voce ("prima…, poi…") e offri di approfondire.
+- Non puoi creare contenuti, documenti o artefatti durante la chiamata: se il docente ne ha bisogno, proponi di farlo nella chat scritta.
+- Numeri, sigle e simboli scritti come si pronunciano."""
+
+# End of a sentence, confirmed by what follows (space or a new capitalised sentence: «oggi.Ciao!»).
+_SPOKEN_SENTENCE_END = re.compile(r'[.!?…]+["”’)]*(?=\s|[A-ZÀ-ÖØ-Ý])')
+
+
+class SpokenRepeatGuard:
+    """Releases a voice reply sentence by sentence and cuts it when the model starts the same reply over again
+    (seen with fast open models: «Ciao! Pronto a continuare… .Ciao! Pronto a proseguire…»)."""
+
+    def __init__(self) -> None:
+        self.pending = ""
+        self.spoken: list[list[str]] = []
+        self.stopped = False
+
+    @staticmethod
+    def _repeats(words: list[str], earlier: list[str]) -> bool:
+        if words and words == earlier:  # «Ciao!» … «Ciao!»
+            return True
+        if len(words) < 2 or words[:2] != earlier[:2]:
+            return False
+        a, b = set(words), set(earlier)
+        return len(a & b) / len(a | b) >= .5
+
+    def _release(self, sentence: str) -> str:
+        words = re.findall(r"\w+", sentence.lower())
+        if any(self._repeats(words, earlier) for earlier in self.spoken):
+            self.stopped = True
+            return ""
+        self.spoken.append(words)
+        return sentence
+
+    def feed(self, chunk: str) -> str:
+        if self.stopped:
+            return ""
+        self.pending += chunk
+        out = ""
+        while not self.stopped and (match := _SPOKEN_SENTENCE_END.search(self.pending)):
+            sentence, self.pending = self.pending[:match.end()], self.pending[match.end():]
+            out += self._release(sentence)
+        return out
+
+    def flush(self) -> str:
+        rest, self.pending = self.pending, ""
+        return "" if self.stopped or not rest.strip() else self._release(rest)
+
+
 SUPPORT_ARTIFACT_SPEC = """
 ARTEFATTI NEL CHATBOT DI SUPPORTO (vale per QUALSIASI modello e provider):
 - Puoi produrre pagine interattive, simulazioni, mini-app e giochi direttamente nel pannello laterale della chat.
@@ -1618,15 +1671,48 @@ async def generate_with_analytics_stream(
     custom_system_prompt: Optional[str] = None,
     ui_language: str = "it",
     max_tokens: int = 4096,
+    voice: bool = False,
+    allow_web_search: bool = True,
 ) -> AsyncGenerator[str, None]:
     """
     Streaming version of generate_with_analytics.
     Yields text chunks as they arrive from the LLM.
+    `voice`: a turn of the live voice call. The reply is spoken sentence by sentence, so it must start fast
+    and be short plain speech: no written-chat formats, no hidden reasoning phase.
     """
     from app.services.chatbot_profiles import get_profile
 
     profile = get_profile("teacher_support")
     base_prompt = custom_system_prompt if custom_system_prompt else profile["system_prompt"]
+
+    if voice:
+        voice_prompt = apply_output_language_instruction(f"""{base_prompt}
+
+{PLATFORM_KNOWLEDGE_BASE}
+
+DATI REALI DEL DOCENTE:
+
+{context}
+
+{VOICE_REPLY_RULES}""", ui_language)
+        guard = SpokenRepeatGuard()
+        try:
+            async with asyncio.timeout(120):
+                async for chunk in llm_service.generate_stream(
+                    messages=messages, system_prompt=voice_prompt, provider=provider, model=model,
+                    temperature=0.7, max_tokens=min(max_tokens, 600), thinking=False,
+                    allow_web_search=allow_web_search,
+                ):
+                    if text := guard.feed(chunk):
+                        yield text
+                    if guard.stopped:
+                        logger.info("voice reply of %s/%s started over: repetition dropped", provider, model)
+                        break
+            if text := guard.flush():
+                yield text
+        except TimeoutError as exc:
+            raise RuntimeError("Il modello non ha risposto in tempo. Riprova.") from exc
+        return
 
     enhanced_prompt = f"""{base_prompt}
 
@@ -1677,6 +1763,7 @@ LINEE GUIDA PER RISPOSTE CHIARE E TRASPARENTI:
                 model=model,
                 temperature=0.7,
                 max_tokens=max_tokens,
+                allow_web_search=allow_web_search,
             ):
                 yield chunk
     except TimeoutError as exc:

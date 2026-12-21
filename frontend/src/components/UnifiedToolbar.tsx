@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef, useCallback, type ReactNode } from 'react'
 import { PYTHON_EXERCISE_TEMPLATE } from '@/lib/pythonExercise'
+import { JS_EXERCISE_TEMPLATE, JS_WEB_EXERCISE_TEMPLATE } from '@/lib/jsExercise'
 import { CHECK_TEMPLATES, type CheckKind } from '@/lib/checkExercise'
 import { DOC_MAP_TEMPLATE } from '@/components/documents/DocMapNode'
 import { ColorPicker } from '@/components/ui/ColorPicker'
@@ -411,6 +412,20 @@ export function UnifiedToolbar({
                       closeSection()
                       const count = editor.getHTML().split('data-type="python-exercise"').length
                       editor.chain().focus().insertContent(PYTHON_EXERCISE_TEMPLATE(count)).run()
+                    }} />
+                  )}
+                  {editor.schema.nodes.pythonExercise && (
+                    <MenuRow label={tl("JavaScript · console")} onClick={() => {
+                      closeSection()
+                      const count = editor.getHTML().split('data-type="python-exercise"').length
+                      editor.chain().focus().insertContent(JS_EXERCISE_TEMPLATE(count)).run()
+                    }} />
+                  )}
+                  {editor.schema.nodes.pythonExercise && (
+                    <MenuRow label={tl("JavaScript · pagina web")} onClick={() => {
+                      closeSection()
+                      const count = editor.getHTML().split('data-type="python-exercise"').length
+                      editor.chain().focus().insertContent(JS_WEB_EXERCISE_TEMPLATE(count)).run()
                     }} />
                   )}
                 </div>}

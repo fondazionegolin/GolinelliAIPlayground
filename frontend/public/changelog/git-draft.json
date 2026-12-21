@@ -1,9 +1,9 @@
 {
-  "generated_at": "2026-12-14T11:36:34.866088+00:00",
-  "version_label": "2026.12.14-ad8b1646",
+  "generated_at": "2026-12-18T11:53:11.920151+00:00",
+  "version_label": "2026.12.18-c58176de",
   "title": "Aggiornamenti branch interactive-voice",
-  "summary": "Bozza generata automaticamente da 68 commit dall'ultima release pubblicata.",
-  "git_ref": "ad8b16467e85bc93c0c220f13c08e809d4e5709b",
+  "summary": "Bozza generata automaticamente da 71 commit dall'ultima release pubblicata.",
+  "git_ref": "c58176dee3f994cd0d9893f499a526ed9ce2e1a2",
   "items": [
     {
       "category": "new",
@@ -344,6 +344,21 @@
       "category": "new",
       "title": "Support chat writes real documents, rich document formatting, lighter chat page",
       "description": "Support chat writes real documents, rich document formatting, lighter chat page"
+    },
+    {
+      "category": "improved",
+      "title": "Limit chat mascots to Marino and hide avatar creation",
+      "description": "Limit chat mascots to Marino and hide avatar creation"
+    },
+    {
+      "category": "new",
+      "title": "Research reports, workbook exercises, update mails, static site data",
+      "description": "Research reports, workbook exercises, update mails, static site data"
+    },
+    {
+      "category": "fixed",
+      "title": "Keep dirty numeric columns numeric in Dataflow encoding",
+      "description": "Keep dirty numeric columns numeric in Dataflow encoding"
     }
   ]
 }

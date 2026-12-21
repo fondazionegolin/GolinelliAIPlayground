@@ -2,7 +2,7 @@ import { FileCode2, FileSpreadsheet, ListChecks, FileText, Globe2, MonitorPlay, 
 import { useTranslation } from 'react-i18next'
 import { tl } from '@/i18n/tl'
 
-export type DocumentKind = 'presentation' | 'document' | 'sheet' | 'canvas' | 'pdf' | 'web' | 'python' | 'workbook'
+export type DocumentKind = 'presentation' | 'document' | 'sheet' | 'canvas' | 'pdf' | 'web' | 'python' | 'javascript' | 'workbook'
 
 type ParsedForKind = {
   type?: string
@@ -21,6 +21,7 @@ const KIND_META: Record<DocumentKind, { icon: LucideIcon; it: string; en: string
   canvas: { icon: PenTool, it: tl("Lavagna"), en: 'Board', badge: 'bg-amber-500 text-white', soft: 'bg-amber-50 text-amber-600' },
   pdf: { icon: FileText, it: 'PDF', en: 'PDF', badge: 'bg-rose-600 text-white', soft: 'bg-rose-50 text-rose-600' },
   python: { icon: FileCode2, it: tl("Eserciziario Python"), en: 'Python workbook', badge: 'bg-teal-600 text-white', soft: 'bg-teal-50 text-teal-600' },
+  javascript: { icon: FileCode2, it: tl("Eserciziario JavaScript"), en: 'JavaScript workbook', badge: 'bg-yellow-500 text-white', soft: 'bg-yellow-50 text-yellow-700' },
   workbook: { icon: ListChecks, it: tl("Eserciziario"), en: 'Workbook', badge: 'bg-amber-500 text-white', soft: 'bg-amber-50 text-amber-600' },
   web: { icon: Globe2, it: tl("Pagina web"), en: 'Web page', badge: 'bg-fuchsia-600 text-white', soft: 'bg-fuchsia-50 text-fuchsia-600' },
 }
@@ -35,7 +36,11 @@ export function resolveDocumentKind(content: ParsedForKind, declared: DocumentKi
   // A document with exercises checked in the page is an «Eserciziario» («Eserciziario Python» when they are all Python cells).
   const html = content.htmlContent || content.content || ''
   if ((declared === 'document' || !declared) && /data-type="check-exercise"/.test(html)) return 'workbook'
-  if ((declared === 'document' || !declared) && /data-type="python-exercise"/.test(html)) return 'python'
+  if ((declared === 'document' || !declared) && /data-type="python-exercise"/.test(html)) {
+    // JavaScript cells are the same block with data-lang="javascript": a workbook with only those is «Eserciziario JavaScript».
+    const cells = html.match(/<div[^>]*data-type="python-exercise"[^>]*>/g) || []
+    return cells.every(tag => /data-lang="javascript"/.test(tag)) ? 'javascript' : 'python'
+  }
   return declared
 }
 
