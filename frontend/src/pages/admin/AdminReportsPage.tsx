@@ -339,7 +339,7 @@ function Overview({ report, series }: { report: Report; series: Row[] }) {
             </BarChart>
           </ResponsiveContainer>
         </AdminSection>
-        <AdminSection title={tl('Crediti per settimana')} description={tl('100 crediti = 1 €.')}>
+        <AdminSection title={tl('Crediti per settimana')} description={tl('Crediti utilizzati dai servizi IA.')}>
           <ResponsiveContainer width="100%" height={220}>
             <BarChart data={series} margin={{ top: 8, right: 12, bottom: 0, left: -8 }}>
               <CartesianGrid stroke="var(--admin-line)" vertical={false} />
@@ -397,7 +397,7 @@ function Usage({ report }: { report: Report }) {
     <div className="space-y-6">
       <AdminStatGrid className="sm:!grid-cols-4">
         <AdminStat label={tl('Chiamate IA')} value={fmtNum(u.calls)} />
-        <AdminStat label={tl('Crediti totali')} value={fmtNum(u.credits, 1)} hint={tl('≈ {0} €', fmtNum(u.credits / 100, 2))} />
+        <AdminStat label={tl('Crediti totali')} value={fmtNum(u.credits, 1)} />
         <AdminStat label={tl('Crediti studenti')} value={fmtNum(u.credits_students, 1)} hint={fmtPct(u.credits ? (100 * u.credits_students) / u.credits : null)} />
         <AdminStat label={tl('Crediti docenti')} value={fmtNum(u.credits_teachers, 1)} hint={fmtPct(u.credits ? (100 * u.credits_teachers) / u.credits : null)} />
       </AdminStatGrid>
@@ -442,7 +442,7 @@ function Usage({ report }: { report: Report }) {
         <BarList items={d.session_modules.map((m: Row) => ({ label: m.module, value: m.sessions, pct: m.pct_of_sessions }))} />
       </AdminSection>
 
-      <AdminSection title={tl('Modelli IA')} description={tl('I 25 più usati per costo.')}>
+      <AdminSection title={tl('Modelli IA')} description={tl('I 25 più usati per crediti.')}>
         <DataTable csvName="utilizzo-per-modello" maxHeight="22rem" cols={[
           { key: 'provider', label: tl('Provider') }, { key: 'model', label: tl('Modello') }, { key: 'calls', label: tl('Chiamate'), align: 'right', fmt: n0 },
           { key: 'credits', label: tl('Crediti'), align: 'right', fmt: (v) => fmtNum(v, 1) }, { key: 'prompt_tokens', label: tl('Token in'), align: 'right', fmt: n0 }, { key: 'completion_tokens', label: tl('Token out'), align: 'right', fmt: n0 },
@@ -509,7 +509,7 @@ function Schools({ report }: { report: Report }) {
         { key: 'name', label: tl('Organizzazione') }, { key: 'type', label: tl('Tipo') }, { key: 'mechanographic_code', label: tl('Cod. meccanografico') },
         { key: 'teachers', label: tl('Docenti'), align: 'right', fmt: n0 }, { key: 'classes', label: tl('Classi'), align: 'right', fmt: n0 }, { key: 'sessions', label: tl('Sessioni'), align: 'right', fmt: n0 },
         { key: 'students', label: tl('Studenti'), align: 'right', fmt: n0 }, { key: 'student_messages', label: tl('Msg studenti'), align: 'right', fmt: n0 }, { key: 'teacher_messages', label: tl('Msg docenti'), align: 'right', fmt: n0 },
-        { key: 'credits', label: tl('Crediti'), align: 'right', fmt: (v) => fmtNum(v, 1) }, { key: 'license_expires_at', label: tl('Licenza fino al'), fmt: fmtDate }, { key: 'status', label: tl('Stato') },
+        { key: 'credits', label: tl('Crediti'), align: 'right', fmt: (v) => fmtNum(v, 1) }, { key: 'status', label: tl('Stato') },
       ]} rows={report.schools} dense />
     </AdminSection>
   )
@@ -852,7 +852,7 @@ function ExperimentKpis({ report }: { report: Report }) {
 
       <KpiArea n={5} title={tl('Utilizzo dei servizi AI')} kind={tl('Quantitativo')} indicators={tl('Quantità di crediti utilizzati, anche in relazione alle tipologie di servizi impiegate.')}>
         <AdminStatGrid className="sm:!grid-cols-2 lg:!grid-cols-4">
-          <AdminStat label={tl('Crediti utilizzati')} value={fmtNum(ai.credits, 1)} hint={tl('{0} chiamate IA · ≈ {1} €', fmtNum(ai.calls), fmtNum((ai.credits ?? 0) / 100, 2))} />
+          <AdminStat label={tl('Crediti utilizzati')} value={fmtNum(ai.credits, 1)} hint={tl('{0} chiamate IA', fmtNum(ai.calls))} />
           <AdminStat label={tl('Crediti dei docenti')} value={fmtNum(ai.credits_teachers, 1)} hint={tl('{0} per docente attivo', fmtNum(ai.credits_per_active_teacher, 1))} />
           <AdminStat label={tl('Crediti degli studenti')} value={fmtNum(ai.credits_students, 1)} hint={tl('{0} per studente attivo', fmtNum(ai.credits_per_active_student, 1))} />
           <AdminStat label={tl('Tipologie di servizio usate')} value={fmtNum(ai.by_kind.length)} />

@@ -1,9 +1,9 @@
 {
-  "generated_at": "2026-12-21T09:28:08.659701+00:00",
-  "version_label": "2026.12.21-ed258320",
+  "generated_at": "2026-12-22T15:27:59.075041+00:00",
+  "version_label": "2026.12.22-fcf08c75",
   "title": "Aggiornamenti branch interactive-voice",
-  "summary": "Bozza generata automaticamente da 74 commit dall'ultima release pubblicata.",
-  "git_ref": "ed2583202488fd6b47615fbdd3a42eff6e4a51ed",
+  "summary": "Bozza generata automaticamente da 75 commit dall'ultima release pubblicata.",
+  "git_ref": "fcf08c75412a1c9cfdd5512894f83f9b0735eb88",
   "items": [
     {
       "category": "new",
@@ -374,6 +374,11 @@
       "category": "new",
       "title": "Faster live voice, JavaScript exercises, weather tool, avatar lip sync",
       "description": "Faster live voice, JavaScript exercises, weather tool, avatar lip sync"
+    },
+    {
+      "category": "new",
+      "title": "Research KPI report, anonymous exports, presence tracking, board updates",
+      "description": "Research KPI report, anonymous exports, presence tracking, board updates"
     }
   ]
 }

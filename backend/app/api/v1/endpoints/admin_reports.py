@@ -664,7 +664,7 @@ async def _school_rows(db: AsyncSession, since: datetime, until: datetime, exclu
             "status": tenant.status.value if hasattr(tenant.status, "value") else str(tenant.status),
             "mechanographic_code": None if anonymize else tenant.mechanographic_code, "teachers": teachers.get(tid, 0), "classes": classes.get(tid, 0), "sessions": sessions.get(tid, 0),
             "students": students.get(tid, 0), "student_messages": msgs.get(tid, 0), "teacher_messages": tmsgs.get(tid, 0), "credits": _round(credits.get(tid, 0.0), 1),
-            "license_expires_at": _iso(tenant.license_expires_at), "created_at": _iso(tenant.created_at),
+            "created_at": _iso(tenant.created_at),
         })
     rows = [r for r in rows if r["teachers"] or r["students"] or r["credits"]]
     rows.sort(key=lambda r: (-(r["student_messages"] + r["teacher_messages"]), r["name"]))
@@ -1132,7 +1132,7 @@ async def build_report(
     ]
     definitions = [
         "«Attivo» = ha svolto almeno un'azione con l'IA nel periodo; «presente» (studenti) = ha aperto la piattaforma (ultimo accesso).",
-        "I crediti sono costi reali di chiamata IA convertiti a 100 crediti per 1 €; le transazioni dei test di carico sono escluse.",
+        "I crediti misurano il consumo dei servizi IA (chiamate a modelli di testo, immagini, voce, video, 3D); le transazioni dei test di carico sono escluse.",
         "La coorte «Pilota 2025-26» è dedotta dalla data di creazione dell'account (prima del 1 settembre 2026); i gruppi «Gruppo: …» vengono dal tag impostato negli inviti docente.",
         "L'indice di regia pedagogica somma 5 segnali (0/1 ciascuno): teacherbot creato, compito assegnato, live avviata, moduli abilitati nelle sessioni, studenti che usano l'IA nelle sue sessioni.",
         "L'analisi dei testi è lessicale (conteggi, termini frequenti, regole su parole chiave): descrive, non interpreta.",
