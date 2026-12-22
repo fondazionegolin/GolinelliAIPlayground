@@ -1,9 +1,9 @@
 {
-  "generated_at": "2026-12-18T11:53:11.920151+00:00",
-  "version_label": "2026.12.18-c58176de",
+  "generated_at": "2026-12-21T09:28:08.659701+00:00",
+  "version_label": "2026.12.21-ed258320",
   "title": "Aggiornamenti branch interactive-voice",
-  "summary": "Bozza generata automaticamente da 71 commit dall'ultima release pubblicata.",
-  "git_ref": "c58176dee3f994cd0d9893f499a526ed9ce2e1a2",
+  "summary": "Bozza generata automaticamente da 74 commit dall'ultima release pubblicata.",
+  "git_ref": "ed2583202488fd6b47615fbdd3a42eff6e4a51ed",
   "items": [
     {
       "category": "new",
@@ -359,6 +359,21 @@
       "category": "fixed",
       "title": "Keep dirty numeric columns numeric in Dataflow encoding",
       "description": "Keep dirty numeric columns numeric in Dataflow encoding"
+    },
+    {
+      "category": "fixed",
+      "title": "Show release news when a what's-new release has no guided tour",
+      "description": "Show release news when a what's-new release has no guided tour"
+    },
+    {
+      "category": "new",
+      "title": "Workbook maps, AI illustrations, answer-leak checks and typography",
+      "description": "Workbook maps, AI illustrations, answer-leak checks and typography"
+    },
+    {
+      "category": "new",
+      "title": "Faster live voice, JavaScript exercises, weather tool, avatar lip sync",
+      "description": "Faster live voice, JavaScript exercises, weather tool, avatar lip sync"
     }
   ]
 }

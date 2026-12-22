@@ -22,7 +22,7 @@ from app.models.enums import UserRole
 from app.models.invitation import ClassTeacher, SessionTeacher
 from app.models.session import Class, Session, SessionModule, SessionStudent
 from app.models.user import User
-from app.realtime.gateway import sio
+from app.realtime.gateway import broadcast_board_updated, sio
 from app.services import background_jobs
 from app.board_sprints import ensure_weekly_sprints
 from app.services.credit_service import credit_service
@@ -163,6 +163,7 @@ class CardUpdate(BaseModel):
     title: Optional[str] = None
     description: Optional[str] = None
     column_id: Optional[str] = None
+    move_contents: bool = False
     color: Optional[str] = None
     coding_project_id: Optional[str] = None
     coding_status: Optional[str] = None
@@ -336,9 +337,11 @@ def _serialize_board(
     share: Optional[BoardShare] = None,
     session_title: Optional[str] = None,
     column_counts: Optional[dict[str, int]] = None,
+    column_preview_colors: Optional[dict[str, list[Optional[str]]]] = None,
 ) -> dict:
     return {
         "column_counts": column_counts,
+        "column_preview_colors": column_preview_colors,
         "id": str(board.id),
         "tenant_id": str(board.tenant_id),
         "session_id": str(board.session_id) if board.session_id else None,
@@ -398,8 +401,13 @@ async def _actor_share(db: AsyncSession, board_id: uuid.UUID, actor: StudentOrTe
     return result.scalar_one_or_none()
 
 
-async def _get_board_for_actor(db: AsyncSession, board_id: str, actor: StudentOrTeacher) -> tuple[Board, Optional[BoardShare]]:
-    result = await db.execute(select(Board).where(Board.id == _parse_uuid(board_id, "Board non valida")))
+async def _get_board_for_actor(
+    db: AsyncSession, board_id: str, actor: StudentOrTeacher, *, lock: bool = False
+) -> tuple[Board, Optional[BoardShare]]:
+    statement = select(Board).where(Board.id == _parse_uuid(board_id, "Board non valida"))
+    if lock:
+        statement = statement.with_for_update()
+    result = await db.execute(statement)
     board = result.scalar_one_or_none()
     if not board:
         raise HTTPException(status_code=404, detail="Board non trovata")
@@ -549,6 +557,27 @@ async def _resolve_parent(
     return parent.id
 
 
+async def _move_folder_contents(db: AsyncSession, card: BoardCard, column_id: str, actor_name: str) -> None:
+    # Follow the same nesting as the board, including cards hidden by filters.
+    # If a child has already been moved to another column, its branch is displayed there.
+    parents = {card.id: _CARD_RANK[card.card_type]}
+    while parents:
+        children = (await db.execute(select(BoardCard).where(
+            BoardCard.board_id == card.board_id,
+            BoardCard.column_id == card.column_id,
+            BoardCard.parent_card_id.in_(parents),
+        ))).scalars()
+        next_parents = {}
+        for child in children:
+            rank = _CARD_RANK.get(child.card_type or "task", 2)
+            if rank > parents[child.parent_card_id]:
+                child.column_id = column_id
+                child.last_actor_display_name = actor_name
+                if rank < _CARD_RANK["task"]:
+                    next_parents[child.id] = rank
+        parents = next_parents
+
+
 def _clean_points(value) -> Optional[int]:
     try:
         points = int(value)
@@ -627,13 +656,34 @@ async def list_boards(
     ordered = sorted(boards.values(), key=lambda pair: pair[0].updated_at, reverse=True)
     titles = await _session_titles(db, {b.session_id for b, _ in ordered if b.session_id})
     counts: dict[uuid.UUID, dict[str, int]] = {}
+    previews: dict[uuid.UUID, dict[str, list[Optional[str]]]] = {}
     if ordered:
+        partition = (BoardCard.board_id, BoardCard.column_id)
+        ranked_cards = select(
+            BoardCard.board_id,
+            BoardCard.column_id,
+            BoardCard.color,
+            func.count().over(partition_by=partition).label("total"),
+            func.row_number().over(
+                partition_by=partition,
+                order_by=(BoardCard.created_at, BoardCard.sort_order, BoardCard.id),
+            ).label("position"),
+        ).where(BoardCard.board_id.in_(boards)).subquery()
         rows = await db.execute(
-            select(BoardCard.board_id, BoardCard.column_id, func.count())
-            .where(BoardCard.board_id.in_([b.id for b, _ in ordered])).group_by(BoardCard.board_id, BoardCard.column_id))
-        for board_id, column_id, total in rows.all():
+            select(ranked_cards.c.board_id, ranked_cards.c.column_id, ranked_cards.c.color, ranked_cards.c.total)
+            .where(ranked_cards.c.position <= 9)
+            .order_by(ranked_cards.c.position)
+        )
+        for board_id, column_id, color, total in rows:
             counts.setdefault(board_id, {})[column_id] = int(total)
-    return [_serialize_board(b, actor=actor, share=s, session_title=titles.get(b.session_id), column_counts=counts.get(b.id, {})) for b, s in ordered]
+            previews.setdefault(board_id, {}).setdefault(column_id, []).append(color)
+    return [
+        _serialize_board(
+            b, actor=actor, share=s, session_title=titles.get(b.session_id),
+            column_counts=counts.get(b.id, {}), column_preview_colors=previews.get(b.id, {}),
+        )
+        for b, s in ordered
+    ]
 
 
 async def _resolve_create_session(db: AsyncSession, actor: StudentOrTeacher, session_id: Optional[str]) -> Optional[uuid.UUID]:
@@ -707,12 +757,15 @@ async def get_board(
     board, share = await _get_board_for_actor(db, board_id, actor)
     if board.auto_sprint_weekly:
         # Lock before checking dates, so simultaneous viewers cannot add duplicate weeks.
-        board = (await db.execute(select(Board).where(Board.id == board.id).with_for_update())).scalar_one()
+        board = (await db.execute(
+            select(Board).where(Board.id == board.id).with_for_update().execution_options(populate_existing=True)
+        )).scalar_one()
         current = _normalize_sprints(board.sprints_json)
         updated = ensure_weekly_sprints(current, datetime.now(ZoneInfo("Europe/Rome")).date())
         if updated != current:
             board.sprints_json = updated
             await db.commit()
+            await broadcast_board_updated(board.id)
     result = await db.execute(
         select(BoardCard).where(BoardCard.board_id == board.id).order_by(BoardCard.created_at, BoardCard.sort_order)
     )
@@ -727,7 +780,7 @@ async def update_board(
     db: Annotated[AsyncSession, Depends(get_db)],
     actor: Annotated[StudentOrTeacher, Depends(get_student_or_teacher)],
 ):
-    board, share = await _get_board_for_actor(db, board_id, actor)
+    board, share = await _get_board_for_actor(db, board_id, actor, lock=True)
     if not _can_manage_board(board, actor):
         raise HTTPException(status_code=403, detail="Modifica non consentita")
     if body.title is not None:
@@ -820,6 +873,7 @@ async def update_board(
     if body.coding_project_id is not None:
         board.coding_project_id = uuid.UUID(body.coding_project_id) if body.coding_project_id else None
     await db.commit()
+    await broadcast_board_updated(board.id, settings_changed=True)
     await db.refresh(board)
     if actor.is_teacher and previous_visibility != "session_shared":
         await _notify_board_shared(board)
@@ -833,11 +887,12 @@ async def delete_board(
     db: Annotated[AsyncSession, Depends(get_db)],
     actor: Annotated[StudentOrTeacher, Depends(get_student_or_teacher)],
 ):
-    board, _ = await _get_board_for_actor(db, board_id, actor)
+    board, _ = await _get_board_for_actor(db, board_id, actor, lock=True)
     if not _can_manage_board(board, actor):
         raise HTTPException(status_code=403, detail="Eliminazione non consentita")
     await db.delete(board)
     await db.commit()
+    await broadcast_board_updated(board.id, settings_changed=True)
     return None
 
 
@@ -898,7 +953,7 @@ async def replace_shares(
     db: Annotated[AsyncSession, Depends(get_db)],
     actor: Annotated[StudentOrTeacher, Depends(get_student_or_teacher)],
 ):
-    board, _ = await _get_board_for_actor(db, board_id, actor)
+    board, _ = await _get_board_for_actor(db, board_id, actor, lock=True)
     if not _can_manage_board(board, actor):
         raise HTTPException(status_code=403, detail="Solo il proprietario gestisce la condivisione")
     if body.teachers and actor.is_student:
@@ -946,6 +1001,7 @@ async def replace_shares(
             db.add(BoardShare(board_id=board.id, student_id=student_id, can_edit=bool(can_edit)))
             added_students = True
     await db.commit()
+    await broadcast_board_updated(board.id, settings_changed=True)
     if added_students and board.session_id:
         await sio.emit("board_shared", {"board_id": str(board.id), "title": board.title}, room=f"session:{board.session_id}")
     return await list_shares(board_id, db, actor)
@@ -958,7 +1014,7 @@ async def create_card(
     db: Annotated[AsyncSession, Depends(get_db)],
     actor: Annotated[StudentOrTeacher, Depends(get_student_or_teacher)],
 ):
-    board, share = await _get_board_for_actor(db, board_id, actor)
+    board, share = await _get_board_for_actor(db, board_id, actor, lock=True)
     if not _can_edit_board(board, actor, share):
         raise HTTPException(status_code=403, detail="Modifica non consentita")
     if not body.title.strip():
@@ -987,6 +1043,7 @@ async def create_card(
     )
     db.add(card)
     await db.commit()
+    await broadcast_board_updated(board.id)
     await db.refresh(card)
     return _serialize_card(card)
 
@@ -999,7 +1056,7 @@ async def update_card(
     db: Annotated[AsyncSession, Depends(get_db)],
     actor: Annotated[StudentOrTeacher, Depends(get_student_or_teacher)],
 ):
-    board, share = await _get_board_for_actor(db, board_id, actor)
+    board, share = await _get_board_for_actor(db, board_id, actor, lock=True)
     if not _can_edit_board(board, actor, share):
         raise HTTPException(status_code=403, detail="Modifica non consentita")
     result = await db.execute(select(BoardCard).where(BoardCard.id == _parse_uuid(card_id, "Card non valida"), BoardCard.board_id == board.id))
@@ -1007,6 +1064,9 @@ async def update_card(
     if not card:
         raise HTTPException(status_code=404, detail="Card non trovata")
     fields = body.model_fields_set
+    actor_name = _actor_name(actor)
+    if body.move_contents and (card.card_type not in ("epic", "story") or body.column_id is None):
+        raise HTTPException(status_code=400, detail="Per spostare un blocco serve un’epic o una user story e una colonna")
     if body.title is not None:
         card.title = body.title.strip()[:220] or card.title
     if body.description is not None:
@@ -1016,6 +1076,8 @@ async def update_card(
     if body.column_id is not None:
         if body.column_id not in {c["id"] for c in _normalize_columns(board.columns_json)}:
             raise HTTPException(status_code=400, detail="Colonna non valida")
+        if body.move_contents and body.column_id != card.column_id:
+            await _move_folder_contents(db, card, body.column_id, actor_name)
         card.column_id = body.column_id
     if body.coding_project_id is not None:
         card.coding_project_id = uuid.UUID(body.coding_project_id) if body.coding_project_id else None
@@ -1046,8 +1108,9 @@ async def update_card(
         card.parent_card_id = await _resolve_parent(db, board, card.card_type, body.parent_card_id, card.id)
     if "sprint_id" in fields:
         card.sprint_id = _clean_sprint_id(board, body.sprint_id)
-    card.last_actor_display_name = _actor_name(actor)
+    card.last_actor_display_name = actor_name
     await db.commit()
+    await broadcast_board_updated(board.id)
     await db.refresh(card)
     return _serialize_card(card)
 
@@ -1059,7 +1122,7 @@ async def delete_card(
     db: Annotated[AsyncSession, Depends(get_db)],
     actor: Annotated[StudentOrTeacher, Depends(get_student_or_teacher)],
 ):
-    board, share = await _get_board_for_actor(db, board_id, actor)
+    board, share = await _get_board_for_actor(db, board_id, actor, lock=True)
     if not _can_edit_board(board, actor, share):
         raise HTTPException(status_code=403, detail="Eliminazione non consentita")
     result = await db.execute(select(BoardCard).where(BoardCard.id == _parse_uuid(card_id, "Card non valida"), BoardCard.board_id == board.id))
@@ -1068,6 +1131,7 @@ async def delete_card(
         raise HTTPException(status_code=404, detail="Card non trovata")
     await db.delete(card)
     await db.commit()
+    await broadcast_board_updated(board.id)
     return None
 
 
@@ -1173,6 +1237,7 @@ async def run_auto_label(db: AsyncSession, actor: StudentOrTeacher, board: Board
         labeled += 1
     board.labels_json = labels
     await db.commit()
+    await broadcast_board_updated(board.id)
     await _track_llm_usage(db, actor, response, "board_auto_label", board.id)
     return {"cards_labeled": labeled, "labels_created": created}
 
@@ -1200,7 +1265,7 @@ async def create_cards_bulk(
     db: Annotated[AsyncSession, Depends(get_db)],
     actor: Annotated[StudentOrTeacher, Depends(get_student_or_teacher)],
 ):
-    board, share = await _get_board_for_actor(db, board_id, actor)
+    board, share = await _get_board_for_actor(db, board_id, actor, lock=True)
     if not _can_edit_board(board, actor, share):
         raise HTTPException(status_code=403, detail="Modifica non consentita")
     columns = _normalize_columns(board.columns_json)
@@ -1230,6 +1295,8 @@ async def create_cards_bulk(
         db.add(card)
         created.append(card)
     await db.commit()
+    if created:
+        await broadcast_board_updated(board.id)
     for card in created:
         await db.refresh(card)
     return [_serialize_card(card) for card in created]

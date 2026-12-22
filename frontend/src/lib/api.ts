@@ -233,13 +233,19 @@ export const authApi = {
     api.post('/auth/forgot-password', { email }),
 }
 
+/** Foreground presence of signed-in teachers: «accessi e permanenza» of the admin research report. */
+export const presenceApi = {
+  ping: () => api.post('/presence/ping'),
+}
+
 export const studentApi = {
   checkAccess: (join_code: string, nickname: string) =>
     api.post('/student/check-access', { join_code, nickname }),
   join: (join_code: string, nickname: string, password: string) =>
     api.post('/student/join', { join_code, nickname, password }),
   getSession: () => api.get('/student/session'),
-  heartbeat: () => api.post('/student/heartbeat'),
+  // active=false while the tab is hidden: keeps the student online but does not count as time on the platform.
+  heartbeat: (active = true) => api.post('/student/heartbeat', { active }),
   getTasks: () => api.get('/student/tasks'),
   submitTask: (taskId: string, content?: string, content_json?: string) =>
     api.post(`/student/tasks/${taskId}/submit`, null, { params: { content, content_json } }),
@@ -2096,6 +2102,7 @@ export type BoardCardFields = {
   title?: string
   description?: string
   column_id?: string
+  move_contents?: boolean
   color?: string
   coding_project_id?: string | null
   coding_status?: string | null
@@ -2135,7 +2142,7 @@ export const boardsApi = {
     for (const file of data.files || []) form.append('files', file)
     return api.post<{ job_id: string }>('/boards/generate', form, { headers: { 'Content-Type': 'multipart/form-data' }, timeout: 60000 })
   },
-  get: (id: string) => api.get(`/boards/${id}`),
+  get: (id: string, signal?: AbortSignal) => api.get(`/boards/${id}`, { signal }),
   delete: (id: string) => api.delete(`/boards/${id}`),
   update: (id: string, data: {
     title?: string

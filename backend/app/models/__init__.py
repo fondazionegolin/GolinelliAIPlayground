@@ -33,6 +33,7 @@ from app.models.calendar import CalendarEvent, CalendarEventTarget, SessionCalen
 from app.models.voice_call import VoiceCall, VoiceCallAnalysis, VoiceCallRecording, VoiceCallRecordingSegment
 from app.models.changelog import PlatformChangelogRelease
 from app.models.update_mail import UpdateMail, UpdateMailDelivery
+from app.models.platform_visit import PlatformVisit
 from app.models.live_interaction import LiveEscapeParticipant, LiveInteraction, LiveInteractionResponse, LiveInteractionRun
 from app.models.toy_lm import ToyLMJob, ToyLMJobPublication
 from app.models.presentation_style import PresentationStyle

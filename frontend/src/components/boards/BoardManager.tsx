@@ -1,5 +1,5 @@
 import { SectionHeading } from '@/design/primitives/SectionHeading'
-import { Fragment, useEffect, useMemo, useState, useRef, type ReactNode } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useState, useRef, type DragEvent, type ReactNode } from 'react'
 import { takeHandoff } from '@/lib/platformHandoff'
 import { useLocation } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -7,7 +7,7 @@ import { boardsApi, type BackgroundJob, type BoardCardFields, type BoardSprintIn
 import { findActiveJob, notifyJobsChanged, useTicker, waitForJob } from '@/lib/backgroundJobs'
 import { ArrowLeft, CalendarRange, CheckSquare, Square, ListChecks, GanttChartSquare, Edit2, FileUp, GripVertical, KanbanSquare, LayoutTemplate, Loader2, Lock, Palette, Plus, Share2, Sparkles, Tags, Trash2, UserRound, Users, X } from '@/components/icons'
 import { useToast } from '@/components/ui/use-toast'
-import { Button, Input, LibraryCard, LibraryEmpty, LibraryGrid, LibraryHeader, LibraryLoading, LibraryPage, LibraryPill, LibrarySearch, Select, SearchPill, SegmentedControl, ToolbarButton } from '@/design'
+import { Button, IconButton, Input, LibraryCard, LibraryEmpty, LibraryGrid, LibraryHeader, LibraryLoading, LibraryPage, LibraryPill, LibrarySearch, Select, SearchPill, SegmentedControl, ToolbarButton } from '@/design'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/design/primitives/Dialog'
 import { useMobile } from '@/hooks/useMobile'
 import BoardShareDialog from './BoardShareDialog'
@@ -70,6 +70,7 @@ type Board = {
   cards?: BoardCard[] | null
   /** Task per column id, sent by the board list (the list does not carry the cards). */
   column_counts?: Record<string, number> | null
+  column_preview_colors?: Record<string, (string | null)[]> | null
 }
 type Template = { id: string; label: string; columns: BoardColumn[] }
 type BoardPatch = {
@@ -90,6 +91,13 @@ type BoardPatch = {
 }
 
 const TASK_COLORS = ['#0ea5e9', '#10b981', '#f59e0b', '#ef4444', '#a855f7', '#737373']
+const PREVIEW_COLORS = TASK_COLORS.slice(0, -1)
+
+function previewTaskColor(color: string | null | undefined, index: number) {
+  const hex = color?.toLowerCase().match(/^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/)
+  const customColor = hex && (hex[1] !== hex[2] || hex[2] !== hex[3])
+  return `color-mix(in srgb, ${customColor ? color : PREVIEW_COLORS[index % PREVIEW_COLORS.length]} 70%, var(--ds-surface-raised))`
+}
 const PRIORITY_STYLE: Record<Priority, { label: string; className: string }> = {
   alta: { label: tl("Alta"), className: 'bg-red-50 text-red-700' },
   media: { label: tl("Media"), className: 'bg-amber-50 text-amber-700' },
@@ -138,7 +146,7 @@ export default function BoardManager({ sessionId, isStudent = false }: { session
   const { toast } = useToast()
   const { isMobile } = useMobile()
   const queryClient = useQueryClient()
-  const draggedCard = useRef<string | null>(null)
+  const draggedCard = useRef<{ id: string; moveContents: boolean } | null>(null)
   const draggedColumn = useRef<string | null>(null)
   const cancelColumnEdit = useRef(false)
   // Navbar quick access links here with ?board=<id>.
@@ -209,7 +217,7 @@ export default function BoardManager({ sessionId, isStudent = false }: { session
   const { data: selectedBoard } = useQuery({
     queryKey: ['board', selectedSummary?.id],
     enabled: Boolean(selectedSummary?.id),
-    queryFn: async () => (await boardsApi.get(selectedSummary!.id)).data as Board,
+    queryFn: async ({ signal }) => (await boardsApi.get(selectedSummary!.id, signal)).data as Board,
   })
   const board = selectedBoard || selectedSummary
   const columns = board?.columns || []
@@ -238,7 +246,17 @@ export default function BoardManager({ sessionId, isStudent = false }: { session
   })
   const labelById = useMemo(() => Object.fromEntries(labels.map((label) => [label.id, label])), [labels])
   const openCard = cards.find((card) => card.id === openCardId) || null
-  const boardPresence = useResourcePresence('board', board?.id, isStudent ? 'student' : 'teacher')
+  const refreshBoard = useCallback((boardId: string, settingsChanged: boolean) => {
+    const boardQuery = { queryKey: ['board', boardId] }
+    // A request started before the socket notification may still return the previous state.
+    void queryClient.cancelQueries(boardQuery).then(() => queryClient.invalidateQueries(boardQuery))
+    void queryClient.invalidateQueries({ queryKey: ['boards'] })
+    if (settingsChanged) {
+      void queryClient.invalidateQueries({ queryKey: ['board-members', boardId] })
+      void queryClient.invalidateQueries({ queryKey: ['board-shares', boardId] })
+    }
+  }, [queryClient])
+  const boardPresence = useResourcePresence('board', board?.id, isStudent ? 'student' : 'teacher', refreshBoard)
   // Who the board is shared with (direct shares + the class), shown in the header; external people are only named, not shared with.
   const sharedPeople = useMemo(() => members.filter((member) => member.direct), [members])
   const sharedWithClass = board?.visibility === 'session_shared'
@@ -410,10 +428,14 @@ export default function BoardManager({ sessionId, isStudent = false }: { session
   })
 
   const moveCard = useMutation({
-    mutationFn: ({ cardId, columnId }: { cardId: string; columnId: string }) => boardsApi.updateCard(board!.id, cardId, { column_id: columnId }),
+    mutationFn: ({ cardId, columnId, moveContents }: { cardId: string; columnId: string; moveContents?: boolean }) =>
+      boardsApi.updateCard(board!.id, cardId, { column_id: columnId, move_contents: moveContents }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['board', board!.id] })
       queryClient.invalidateQueries({ queryKey: ['boards'] })
+    },
+    onError: (error: unknown) => {
+      toast({ title: tl("Spostamento non riuscito"), description: apiErrorText(error, tl("Riprova tra poco.")), variant: 'destructive' })
     },
   })
 
@@ -584,6 +606,34 @@ export default function BoardManager({ sessionId, isStudent = false }: { session
     return out
   }, [grouped])
   const cardsById = useMemo(() => Object.fromEntries(cards.map((card) => [card.id, card])), [cards])
+  const occupiedColumns = useMemo(() => new Set(cards.map((card) => card.column_id)), [cards])
+
+  const startCard = (columnId: string, parent?: Pick<BoardCard, 'id' | 'sprint_id'>, cardType: CardType = 'task') => {
+    const filteredSprint = activeSprintFilter && activeSprintFilter !== 'none' ? activeSprintFilter : ''
+    setInlineDraft({
+      ...emptyDraft(parent ? TYPE_META[cardType].color : TASK_COLORS[0]),
+      columnId,
+      cardType,
+      parentId: parent?.id || '',
+      sprintId: parent ? parent.sprint_id || '' : filteredSprint,
+    })
+    setInlineColumnId(columnId)
+  }
+
+  const startCardDrag = (event: DragEvent<HTMLElement>, card: BoardCard, moveContents: boolean) => {
+    if (event.target !== event.currentTarget) return
+    event.stopPropagation()
+    draggedCard.current = { id: card.id, moveContents }
+    setDraggingCardId(card.id)
+    event.dataTransfer.effectAllowed = 'move'
+    event.dataTransfer.setData('text/plain', card.id)
+  }
+
+  const endCardDrag = () => {
+    draggedCard.current = null
+    setDraggingCardId(null)
+    setDragOverCol(null)
+  }
 
   const renderNode = (node: TreeNode): ReactNode => {
     const card = node.card
@@ -592,6 +642,9 @@ export default function BoardManager({ sessionId, isStudent = false }: { session
     const parentCard = card.parent_card_id ? cardsById[card.parent_card_id] : undefined
     const crumb = parentCard && !isNested(node, parentCard) ? parentCard : null
     const counts = type === 'task' ? null : countDescendants(cards, card.id)
+    const isFolder = type !== 'task'
+    const canDrag = Boolean(!isMobile && board?.can_edit && !selectMode)
+    const canAddTask = isFolder && board?.can_edit && !selectMode
     const summary = counts && (counts.story || counts.task)
       ? [counts.story ? `${counts.story} ${counts.story === 1 ? 'story' : 'story'}` : '', counts.task ? `${counts.task} task` : ''].filter(Boolean).join(' · ')
       : null
@@ -609,24 +662,18 @@ export default function BoardManager({ sessionId, isStudent = false }: { session
             else setOpenCardId(card.id)
           }
         }}
-        draggable={Boolean(!isMobile && board?.can_edit && !selectMode)}
-        onDragStart={(event) => {
-          if (!board?.can_edit || (event.target as HTMLElement).closest('button, input, textarea')) {
-            event.preventDefault()
-            return
-          }
-          draggedCard.current = card.id
-          setDraggingCardId(card.id)
-          event.dataTransfer.effectAllowed = 'move'
-        }}
-        onDragEnd={() => {
-          draggedCard.current = null
-          setDraggingCardId(null)
-          setDragOverCol(null)
-        }}
-        className={`group/card ui-card ui-card-interactive ds-board-card w-full shrink-0 cursor-pointer ${type === 'epic' ? 'p-4' : 'p-3'} outline-none focus-visible:ring-2 focus-visible:ring-slate-400 ${draggingCardId === card.id ? 'opacity-50' : ''} ${selectMode && pickedIds.has(card.id) ? 'ring-2 ring-[var(--logo-violet)]' : ''}`}
+        draggable={canDrag && !isFolder}
+        onDragStart={canDrag && !isFolder ? (event) => startCardDrag(event, card, false) : undefined}
+        onDragEnd={canDrag && !isFolder ? endCardDrag : undefined}
+        className={`group/card ui-card ui-card-interactive ds-board-card w-full shrink-0 cursor-pointer ${type === 'epic' ? 'p-4' : 'p-3'} outline-none focus-visible:ring-2 focus-visible:ring-slate-400 ${!isFolder && draggingCardId === card.id ? 'opacity-50' : ''} ${selectMode && pickedIds.has(card.id) ? 'ring-2 ring-[var(--logo-violet)]' : ''}`}
       >
-        <div className="flex items-start gap-2">
+        <div
+          draggable={canDrag && isFolder}
+          onDragStart={canDrag && isFolder ? (event) => startCardDrag(event, card, true) : undefined}
+          onDragEnd={canDrag && isFolder ? endCardDrag : undefined}
+          className={`flex items-start gap-2 ${canDrag && isFolder ? 'cursor-grab select-none active:cursor-grabbing' : ''} ${canAddTask ? 'pr-8' : ''}`}
+        >
+          {canDrag && isFolder && <GripVertical className="mt-0.5 h-4 w-4 shrink-0 text-[var(--text-secondary)]" aria-hidden="true" />}
           {selectMode && (pickedIds.has(card.id) ? <CheckSquare className="mt-0.5 h-4 w-4 shrink-0 text-[var(--logo-violet)]" aria-hidden="true" /> : <Square className="mt-0.5 h-4 w-4 shrink-0 text-slate-400" aria-hidden="true" />)}
           <h4 className={`min-w-0 flex-1 leading-5 text-slate-900 ${type === 'epic' ? 'text-base font-bold leading-6' : 'text-sm font-semibold'}`}>{card.title}</h4>
           <span className="mt-1 h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: card.color || '#d4d4d4' }} aria-hidden="true" />
@@ -667,10 +714,24 @@ export default function BoardManager({ sessionId, isStudent = false }: { session
         )}
       </article>
     )
-    if (type === 'task') return <Fragment key={card.id}>{article}</Fragment>
+    if (!isFolder) return <Fragment key={card.id}>{article}</Fragment>
     return (
-      <div key={card.id} className={`w-full shrink-0 rounded-[22px] p-2 ${meta.tile}`}>
+      <div key={card.id} className={`relative w-full shrink-0 rounded-[22px] p-2 ${meta.tile} ${draggingCardId === card.id ? 'opacity-50' : ''}`}>
         {article}
+        {canAddTask && (
+          <IconButton
+            type="button"
+            tone="neutral"
+            surface="ghost"
+            size="sm"
+            className="absolute right-3 top-3"
+            onClick={() => startCard(card.column_id, card)}
+            aria-label={tl("Aggiungi task a {0}", card.title)}
+            title={tl("Aggiungi task")}
+          >
+            <Plus className="h-4 w-4" />
+          </IconButton>
+        )}
         {node.children.length > 0 && (
           <div className={`ml-3 mt-2 flex flex-col gap-2 border-l-2 pl-2.5 ${meta.rail}`}>
             {node.children.map((child) => renderNode(child))}
@@ -697,12 +758,15 @@ export default function BoardManager({ sessionId, isStudent = false }: { session
                 return (
                   <LibraryCard key={item.id} title={item.title} onOpen={() => setSelectedId(item.id)}
                     preview={<div className="flex h-full items-stretch gap-1.5 p-3" aria-hidden="true">
-                      {item.columns.slice(0, 8).map((column) => {
-                        const inColumn = item.column_counts?.[column.id] ?? (item.cards || []).filter((card) => card.column_id === column.id).length
+                      {item.columns.slice(0, 8).map((column, columnIndex) => {
+                        const taskColors = item.column_preview_colors?.[column.id] ?? (item.cards || []).filter((card) => card.column_id === column.id).map((card) => card.color)
+                        const inColumn = item.column_counts?.[column.id] ?? taskColors.length
                         return (
                           <div key={column.id} className="flex min-w-0 flex-1 flex-col gap-1 overflow-hidden rounded-md bg-[var(--ds-surface-raised)] p-1">
                             <span className="mb-0.5 h-1 w-2/3 shrink-0 rounded-full bg-[var(--app-accent)] opacity-70" />
-                            {Array.from({ length: Math.min(inColumn, 9) }).map((_, index) => <span key={index} className="h-2 shrink-0 rounded-[3px] bg-[var(--app-accent-soft-strong)]" />)}
+                            {Array.from({ length: Math.min(inColumn, 9) }, (_, index) => (
+                              <span key={index} className="h-2 shrink-0 rounded-[3px]" style={{ backgroundColor: previewTaskColor(taskColors[index], columnIndex + index) }} />
+                            ))}
                             {inColumn > 9 && <span className="text-[8px] font-bold leading-none text-[var(--text-secondary)]">+{inColumn - 9}</span>}
                           </div>
                         )
@@ -959,11 +1023,14 @@ export default function BoardManager({ sessionId, isStudent = false }: { session
                 <section
                   key={column.id}
                   onDragOver={(e) => {
+                    if (!draggedColumn.current && !draggedCard.current) return
                     e.preventDefault()
+                    e.dataTransfer.dropEffect = 'move'
                     if (draggedColumn.current) setColumnDragOver(column.id)
                     else if (draggedCard.current) setDragOverCol(column.id)
                   }}
                   onDrop={(e) => {
+                    if (!draggedColumn.current && !draggedCard.current) return
                     e.preventDefault()
                     if (draggedColumn.current) {
                       moveColumn(column.id)
@@ -972,11 +1039,11 @@ export default function BoardManager({ sessionId, isStudent = false }: { session
                       setColumnDragOver(null)
                       return
                     }
-                    const cardId = draggedCard.current
-                    draggedCard.current = null
-                    setDraggingCardId(null)
-                    setDragOverCol(null)
-                    if (cardId && board.can_edit) moveCard.mutate({ cardId, columnId: column.id })
+                    const drag = draggedCard.current
+                    endCardDrag()
+                    if (drag && board.can_edit && cardsById[drag.id] && cardsById[drag.id].column_id !== column.id) {
+                      moveCard.mutate({ cardId: drag.id, columnId: column.id, moveContents: drag.moveContents })
+                    }
                   }}
                   className={`ds-panel ds-board-col group flex min-h-0 w-full shrink-0 flex-col overflow-hidden rounded-[var(--ds-radius-panel)] transition lg:h-full lg:w-[300px] ${
                     dragOverCol === column.id
@@ -1076,10 +1143,7 @@ export default function BoardManager({ sessionId, isStudent = false }: { session
                     {board.can_edit && !selectMode && (
                       <button
                         type="button"
-                        onClick={() => {
-                          setInlineColumnId(column.id)
-                          setInlineDraft({ ...emptyDraft(), columnId: column.id, sprintId: activeSprintFilter && activeSprintFilter !== 'none' ? activeSprintFilter : '' })
-                        }}
+                        onClick={() => startCard(column.id)}
                         className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-white/85 text-slate-600 opacity-100 shadow-[var(--ds-shadow-1)] transition hover:border-slate-400 hover:text-slate-900 md:h-7 md:w-7 md:rounded-full md:opacity-0 md:group-hover:opacity-100 md:focus-visible:opacity-100"
                         aria-label={tl("Crea in {0}", column.label)}
                         title={tl("Crea epic, user story o task in {0}", column.label)}
@@ -1088,10 +1152,13 @@ export default function BoardManager({ sessionId, isStudent = false }: { session
                       </button>
                     )}
                   </div>
-                  <div className="flex min-w-0 flex-1 flex-col items-stretch gap-2 overflow-x-hidden overflow-y-auto bg-slate-50/40 p-2 lg:min-h-0">
+                  <div
+                    className="flex min-w-0 flex-1 flex-col items-stretch gap-2 overflow-x-hidden overflow-y-auto bg-slate-50/40 p-2 lg:min-h-0"
+                    onDoubleClick={selectedBoard && board.can_edit && !selectMode && !occupiedColumns.has(column.id) ? () => startCard(column.id) : undefined}
+                  >
                     {(tree[column.id] || []).map((node) => renderNode(node))}
                     {(grouped[column.id] || []).length === 0 && (
-                      <div className={`flex min-w-[180px] flex-1 items-center justify-center text-xs ${draggingCardId ? 'font-semibold text-sky-600' : 'text-slate-300'}`}>
+                      <div className={`flex min-h-24 min-w-[180px] flex-1 items-center justify-center text-xs lg:min-h-0 ${draggingCardId ? 'font-semibold text-sky-600' : 'text-slate-300'}`}>
                         <LayoutTemplate className="mr-1 h-3 w-3" />
                         {draggingCardId ? tl("Rilascia qui") : searchQuery ? tl("Nessun risultato") : tl("Nessun task")}
                       </div>
@@ -1158,10 +1225,8 @@ export default function BoardManager({ sessionId, isStudent = false }: { session
           deletePending={deleteCard.isPending}
           onOpenCard={(id) => setOpenCardId(id)}
           onAddChild={(parent) => {
-            const childType: CardType = typeOf(parent) === 'epic' ? 'story' : 'task'
-            setInlineDraft({ ...emptyDraft(TYPE_META[childType].color), cardType: childType, parentId: parent.id, columnId: parent.column_id, sprintId: parent.sprint_id || '' })
+            startCard(parent.column_id, parent, typeOf(parent) === 'epic' ? 'story' : 'task')
             setOpenCardId(null)
-            setInlineColumnId(parent.column_id)
           }}
           onClose={() => setOpenCardId(null)}
         />
@@ -1316,7 +1381,7 @@ function NewCardDialog({ boardId, draft, onChange, columns, cards, labels, membe
           className="grid gap-6 md:grid-cols-[minmax(0,1fr)_300px]"
           onSubmit={(event) => {
             event.preventDefault()
-            if (draft.title.trim()) onSubmit()
+            if (!pending && draft.title.trim()) onSubmit()
           }}
         >
           <div className="flex min-w-0 flex-col gap-4">

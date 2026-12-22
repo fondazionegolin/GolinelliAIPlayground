@@ -508,7 +508,7 @@ export default function StudentDashboard() {
     fetchSession()
 
     const interval = setInterval(() => {
-      studentApi.heartbeat().catch((error: any) => {
+      studentApi.heartbeat(document.visibilityState === 'visible').catch((error: any) => {
         const status = error?.response?.status
         if (status === 401 || status === 403) {
           exitStudentSession()

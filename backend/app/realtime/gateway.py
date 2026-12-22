@@ -2,8 +2,10 @@ import time
 import socketio
 from datetime import datetime, timedelta, timezone
 from typing import Optional
+from uuid import UUID
 import json
 
+from fastapi import HTTPException
 from app.core.security import decode_token
 from app.core.config import settings
 from app.core.database import AsyncSessionLocal
@@ -12,7 +14,7 @@ from app.services.avatar_service import safe_avatar_url
 from app.models.session import SessionStudent, Session, Class, SessionModule
 from app.models.invitation import ClassTeacher, SessionTeacher
 from app.models.user import User
-from app.models.enums import SessionStatus
+from app.models.enums import SessionStatus, UserRole
 from app.models.session_canvas import SessionCanvas, normalize_canvas_key
 
 sio = socketio.AsyncServer(
@@ -1810,7 +1812,6 @@ resource_viewers: dict[tuple[str, str], dict[str, dict]] = {}
 
 
 async def _can_access_resource(user: dict, kind: str, resource_id: str) -> bool:
-    from uuid import UUID
     try:
         rid = UUID(resource_id)
     except (ValueError, TypeError):
@@ -1820,18 +1821,23 @@ async def _can_access_resource(user: dict, kind: str, resource_id: str) -> bool:
     try:
         async with AsyncSessionLocal() as db:
             if kind == "board":
-                from app.models.board import Board, BoardShare
-                board = (await db.execute(select(Board).where(Board.id == rid))).scalar_one_or_none()
-                if board is None:
-                    return False
-                if str(board.owner_student_id if is_student else board.owner_user_id or "") == uid:
-                    return True
-                share_col = BoardShare.student_id if is_student else BoardShare.user_id
-                if (await db.execute(select(BoardShare.id).where(BoardShare.board_id == rid, share_col == uid))).first():
-                    return True
-                if board.session_id and board.visibility == "session_shared":
-                    return await can_user_access_session(user, str(board.session_id))
-                return False
+                from app.api.deps import StudentOrTeacher
+                from app.api.v1.endpoints.boards import _get_board_for_actor
+                if is_student:
+                    student = await db.get(SessionStudent, UUID(uid))
+                    if not student or student.is_frozen or str(student.session_id) != user.get("session_id"):
+                        return False
+                    session_status = await db.scalar(select(Session.status).where(Session.id == student.session_id))
+                    if session_status != SessionStatus.ACTIVE:
+                        return False
+                    actor = StudentOrTeacher(student=student)
+                else:
+                    teacher = await db.get(User, UUID(uid))
+                    if not teacher or not teacher.is_active or teacher.role not in (UserRole.TEACHER, UserRole.ADMIN):
+                        return False
+                    actor = StudentOrTeacher(teacher=teacher)
+                await _get_board_for_actor(db, str(rid), actor)
+                return True
             if kind == "document":
                 from app.models.document_draft import DocumentDraft
                 draft = (await db.execute(select(DocumentDraft).where(DocumentDraft.id == rid))).scalar_one_or_none()
@@ -1849,6 +1855,8 @@ async def _can_access_resource(user: dict, kind: str, resource_id: str) -> bool:
                 if uid in {str(model.owner_id or ""), str(model.owner_student_id or "")}:
                     return True
                 return bool(model.shared_class_ids) and str(model.tenant_id) == str(user.get("tenant_id") or "")
+    except HTTPException:
+        return False
     except Exception as e:
         print(f"[Gateway] resource access check failed: {e}")
     return False
@@ -1900,14 +1908,28 @@ async def resource_presence(sid, data):
         await sio.leave_room(sid, room)
         return {"success": True}
     known = resource_viewers.get(key, {}).get(sid)
-    if not known and not await _can_access_resource(user, kind, resource_id):
+    if (kind == "board" or not known) and not await _can_access_resource(user, kind, resource_id):
+        resource_viewers.get(key, {}).pop(sid, None)
+        await sio.leave_room(sid, room)
+        if known:
+            await _broadcast_resource_viewers(key)
         return {"error": "Forbidden"}
+    known = resource_viewers.get(key, {}).get(sid)
     viewer = known or await _canvas_viewer(user)
     resource_viewers.setdefault(key, {})[sid] = {**viewer, "seen": datetime.now(timezone.utc).timestamp()}
     if not known:
         await sio.enter_room(sid, room)
         await _broadcast_resource_viewers(key)
     return {"success": True, "viewers": _resource_viewer_list(key)}
+
+
+async def broadcast_board_updated(board_id: UUID, *, settings_changed: bool = False) -> None:
+    # Keep the event independent of each viewer's permissions. The API serves the current state.
+    await sio.emit(
+        "board_updated",
+        {"board_id": str(board_id), "settings_changed": settings_changed},
+        room=f"res:board:{board_id}",
+    )
 
 
 # Helper function to broadcast from API endpoints

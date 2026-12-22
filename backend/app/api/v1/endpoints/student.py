@@ -27,6 +27,7 @@ from app.models.tenant import Tenant
 from app.schemas.document_draft import DocumentDraftCreate, DocumentDraftUpdate
 from app.models.enums import SessionStatus
 from app.services.credit_service import credit_service
+from app.services.platform_presence import record_presence
 from app.services.slide_sanitizer import sanitize_document_draft_content_json
 from app.core.task_dates import task_due_at_iso
 from app.schemas.auth import (
@@ -409,12 +410,20 @@ async def update_profile(
     }
 
 
+class HeartbeatBody(BaseModel):
+    # False while the page is hidden: the student stays «online» for the session but the time is not counted as presence.
+    active: bool = True
+
+
 @router.post("/heartbeat")
 async def heartbeat(
     db: Annotated[AsyncSession, Depends(get_db)],
     student: Annotated[SessionStudent, Depends(get_current_student)],
+    body: HeartbeatBody | None = None,
 ):
     student.last_seen_at = datetime.utcnow()
+    if body is None or body.active:
+        await record_presence(db, actor_type="student", student_id=student.id, tenant_id=student.tenant_id, session_id=student.session_id)
     await db.commit()
     return {"status": "ok", "last_seen_at": student.last_seen_at.isoformat()}
 

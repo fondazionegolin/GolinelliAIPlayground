@@ -72,6 +72,7 @@ import { getTeacherAccentTheme, type TeacherAccentId } from '@/lib/teacherAccent
 import { type StudentAccentId } from '@/lib/studentAccent'
 import { getAppBackgroundGradient } from '@/lib/theme'
 import { useMobile } from '@/hooks/useMobile'
+import { usePlatformPresence } from '@/hooks/usePlatformPresence'
 import { useTeacherProfile } from '@/hooks/useTeacherProfile'
 import { FloatingHelper } from '@/components/FloatingHelper'
 import { FloatingClassChat } from '@/components/FloatingClassChat'
@@ -96,6 +97,7 @@ export default function TeacherDashboard() {
   const { isMobile } = useMobile()
   const authStore = useAuthStore()
   const { toast } = useToast()
+  usePlatformPresence()
 
   const { data: teacherProfileData } = useTeacherProfile()
   useUiThemeScope(teacherProfileData?.uiTheme)

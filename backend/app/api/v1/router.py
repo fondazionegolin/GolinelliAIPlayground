@@ -17,7 +17,7 @@ from app.api.v1.endpoints import teaching_protocol
 from app.api.v1.endpoints import vibe_platform
 from app.api.v1.endpoints import session_insights
 from app.api.v1.endpoints import authenticated_writing, avatar_scenes
-from app.api.v1.endpoints import admin_update_mails, admin_reports
+from app.api.v1.endpoints import admin_update_mails, admin_reports, presence
 
 api_router = APIRouter()
 api_router.include_router(avatar_scenes.router, prefix="/avatar-scenes", tags=["avatar-scenes"])
@@ -39,6 +39,7 @@ api_router.include_router(admin_models.router, prefix="/admin/models", tags=["ad
 api_router.include_router(admin_chatbots.router, prefix="/admin/chatbots", tags=["admin-chatbots"])
 api_router.include_router(admin_activity.router, prefix="/admin/activity", tags=["admin-activity"])
 api_router.include_router(admin_reports.router, prefix="/admin/reports", tags=["admin-reports"])
+api_router.include_router(presence.router, prefix="/presence", tags=["presence"])
 api_router.include_router(video_studio.router, prefix="/admin/video-studio", tags=["video-studio"])
 api_router.include_router(visual_comprehension.router, prefix="/admin/visual-comprehension", tags=["admin-visual-comprehension"])
 api_router.include_router(visual_sessions.router, prefix="/admin/visual-comprehension/sessions", tags=["admin-visual-sessions"])
